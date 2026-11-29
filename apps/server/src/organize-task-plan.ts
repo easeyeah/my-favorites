@@ -20,11 +20,12 @@ import {
   classifyMaterialKind,
 } from "@mf/shared";
 import { isLlmContentModeration } from "@mf/ai/llm-client";
+import { sha256Text } from "./hash";
 import type { BookmarkRow, OrganizeTaskItemRow, OrganizeTaskRow, Store } from "./store";
 
 /** 单次主题发现的条目上限（并按模型上下文预算约束） */
 export const PLAN_BATCH = 30;
-/** 内容型判定批量（只送标题/网址/正文前 400 字） */
+/** 内容型判定批量（只送标题/网址/正文前 1200 字） */
 const JUDGE_BATCH = 10;
 /** move 初始门槛：既有与新目录同标准（待隔离样本验证的产品默认，不代表准确率） */
 export const MOVE_CONFIDENCE = 0.8;
@@ -158,7 +159,9 @@ interface JudgeCandidate {
   type: string;
   signals: string[];
   excerpt: string;
-  evidence: "cache" | "crawl" | "url_rule";
+  evidence: "cache" | "crawl" | "url_rule" | "verdict_cache";
+  /** 正文指纹（sha256）；url_rule 条目无正文为 null——判定写回仅对有指纹的条目生效 */
+  fingerprint: string | null;
 }
 
 function chunk<T>(list: T[], size: number): T[][] {
@@ -292,9 +295,11 @@ function nameTokens(s: string): Set<string> {
 
 function judgeSystem(): string {
   return (
-    "你是资料整理助手。判断每个网页是否属于「资料」：有实质正文、值得保存下来阅读、检索或引用的文章、教程、文档、报告等；工具首页、登录页、导航站、搜索结果、列表页等内容壳不属于资料。\n" +
+    "你是资料整理助手。判断每个网页是否属于「资料」：有独立完整内容、值得保存下来阅读、检索或引用的文章、教程、具体文档内容页、报告等；" +
+    "产品官网/工具/文档站的入口页（首页、产品主页、语言入口）、登录页、导航站、搜索结果、列表页、论坛首页等内容壳不属于资料——入口页即使文字量大（营销文案、特性列表）也是入口，不是一篇可以独立阅读的内容。\n" +
     `对属于资料的条目给出内容分类路径 category：最多两级，每级不超过 ${CATEGORY_LEVEL_MAX} 个字，概括内容主题（如 ["技术开发","容器部署"]），不要用「文章」「资料」「其他」这类无意义名称。existingCategories 是用户已有的资料分类，语义一致时优先原样复用其中一项。\n` +
-    "knownMaterial 为 true 的条目已按网址形态确认是视频或图片资料，只需给出分类，material 固定为 true。\n" +
+    "knownMaterial 为 true 的条目已确认是资料（网址形态或既有判定），只需给出分类，material 固定为 true。\n" +
+    "confidence 表示对 material 与分类判断的把握（0 到 1）；把握不足就给低分，宁可保守。\n" +
     '只返回 JSON：{"results":[{"index":0,"material":true,"confidence":0.9,"category":["一级","二级"]}]}，必须覆盖每一个 index。'
   );
 }
@@ -662,7 +667,7 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
       continue;
     }
     if (cls.kind === "video" || cls.kind === "image") {
-      toJudge.push({ it, bm, type: cls.kind, signals: cls.signals, excerpt: "", evidence: "url_rule" });
+      toJudge.push({ it, bm, type: cls.kind, signals: cls.signals, excerpt: "", evidence: "url_rule", fingerprint: null });
       continue;
     }
     if (!host.privacyAllowed(bm, "call_model")) {
@@ -689,7 +694,20 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
       v.use = "site";
       continue;
     }
-    toJudge.push({ it, bm, type: cls.kind, signals: cls.signals, excerpt: text.slice(0, 400), evidence });
+    // 判定缓存优先：同一正文（指纹一致）沿用既有结论，不重问模型（防翻转、省成本）。
+    // entry → 留书签参与归位；content → 视同已知资料，只让模型补分类（knownMaterial 语义）。
+    const fingerprint = sha256Text(text);
+    const cachedVerdict = store.getPageVerdict(it.bookmark_id, fingerprint);
+    if (cachedVerdict === "entry") {
+      v.use = "site";
+      continue;
+    }
+    toJudge.push({
+      it, bm, type: cls.kind, signals: cls.signals,
+      excerpt: text.slice(0, 1200),
+      evidence: cachedVerdict === "content" ? "verdict_cache" : evidence,
+      fingerprint,
+    });
   }
 
   const existingCategories = store.materialFacets(false).categories.map((c) => c.category);
@@ -713,7 +731,7 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
               title: c.bm.title.slice(0, 200),
               url: safeUrl(c.bm.url_canonical),
               excerpt: c.excerpt,
-              knownMaterial: c.evidence === "url_rule",
+              knownMaterial: c.evidence === "url_rule" || c.evidence === "verdict_cache",
             })),
           }),
         },
@@ -734,18 +752,22 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
         plans.set(c.it.bookmark_id, fail(c.it, "model_output_incomplete", 1));
         continue;
       }
-      // 网址形态已确认的媒体资料无需内容判定；其余必须由模型明确判为内容型（漏判不视为肯定）
-      const material = c.evidence === "url_rule" ? true : raw.material === true;
-      if (c.evidence !== "url_rule" && typeof raw.material !== "boolean") {
+      const known = c.evidence === "url_rule" || c.evidence === "verdict_cache";
+      // 网址形态/既有判定已确认的资料无需内容判定；其余必须由模型明确判为内容型（漏判不视为肯定）
+      const material = known ? true : raw.material === true;
+      if (!known && typeof raw.material !== "boolean") {
         plans.set(c.it.bookmark_id, fail(c.it, "invalid_model_output", 1));
         continue;
       }
       if (!material) {
         v.use = "site";
+        if (c.fingerprint) store.setPageVerdict(c.it.bookmark_id, c.fingerprint, "entry", Number(raw.confidence ?? 0), "organize");
         continue;
       }
       if (!(Number(raw.confidence) >= CONVERT_CONFIDENCE)) {
         plans.set(c.it.bookmark_id, keep(c.it, "insufficient_evidence"));
+        // 方向保守：模型说「是」但把握不足 → 保留书签，结论落库避免下轮翻转
+        if (c.fingerprint) store.setPageVerdict(c.it.bookmark_id, c.fingerprint, "entry", Number(raw.confidence ?? 0), "organize");
         continue;
       }
       const category = cleanCategory(raw.category);
@@ -753,6 +775,7 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
         plans.set(c.it.bookmark_id, fail(c.it, "category_invalid", 1));
         continue;
       }
+      if (c.fingerprint) store.setPageVerdict(c.it.bookmark_id, c.fingerprint, "content", Number(raw.confidence ?? 0), "organize");
       plans.set(c.it.bookmark_id, {
         itemId: c.it.id, bookmarkId: c.it.bookmark_id, decision: "convert", targetKey: null, category,
         materialType: c.type, reason: "content_page", retryable: 0, kind: "material", evidenceRef: c.evidence,

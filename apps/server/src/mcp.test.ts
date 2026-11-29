@@ -43,6 +43,8 @@ beforeAll(async () => {
     keywords: [],
     fetchedVia: "extension_capture",
   });
+  // 判定入库等价物：捕获不再自动入库（判定通道统一），MCP 测试只关心消费面
+  env.store.upsertMaterial({ bookmarkId: bm.id, type: "article", signals: [], meta: { textLen: longText.length } });
   const mat = env.store.getMaterialByBookmark(bm.id);
   if (mat) env.store.setMaterialCategory(mat.id, ["技术开发", "前端"]);
   await env.app.request("/api/v1/bookmarks", {

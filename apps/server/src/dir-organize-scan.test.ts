@@ -251,7 +251,7 @@ describe("D89 目录资料扫描（内容页转资料 + 失败建议丢弃）", 
           const user = messages.find((m) => m.role === "user")?.content ?? "[]";
           const items = JSON.parse(user) as Array<{ index: number; title: string }>;
           return {
-            results: items.map((it) => ({ index: it.index, material: !/工具/.test(it.title) })),
+            results: items.map((it) => ({ index: it.index, material: !/工具/.test(it.title), confidence: 0.9 })),
           };
         }
         if (sys.includes("摘要助手")) {

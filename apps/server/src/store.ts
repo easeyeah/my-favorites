@@ -949,6 +949,35 @@ export class Store {
     return row;
   }
 
+  /**
+   * v19 资料判定落库：AI 内容判定结果随正文指纹持久化——四条入库通道共用同一份判定，
+   * 正文未变（指纹一致）不再重问模型，杜绝「这轮留书签、下轮转资料」的结论翻转。
+   * 只在指纹匹配时返回（正文已变更 → 视为未判定）。
+   */
+  getPageVerdict(bookmarkId: string, fingerprint: string): "content" | "entry" | null {
+    const row = this.db
+      .prepare("SELECT page_kind, page_kind_fingerprint FROM content_cache WHERE bookmark_id = ?")
+      .get(bookmarkId) as { page_kind?: string; page_kind_fingerprint?: string } | undefined;
+    if (!row || row.page_kind_fingerprint !== fingerprint) return null;
+    return row.page_kind === "content" || row.page_kind === "entry" ? row.page_kind : null;
+  }
+
+  /** 判定写回（正文缓存行不存在时跳过——没有正文的判定无从复用）；正文重捕获后指纹失配自动失效。 */
+  setPageVerdict(
+    bookmarkId: string,
+    fingerprint: string,
+    kind: "content" | "entry",
+    confidence: number,
+    via: string,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE content_cache SET page_kind = ?, page_kind_fingerprint = ?, page_kind_confidence = ?,
+         page_kind_at = ?, page_kind_via = ? WHERE bookmark_id = ?`,
+      )
+      .run(kind, fingerprint, confidence, now(), via, bookmarkId);
+  }
+
   bookmarksMissingContent(limit = 20): BookmarkRow[] {
     return this.db
       .prepare(

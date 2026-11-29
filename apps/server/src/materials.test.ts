@@ -55,7 +55,7 @@ const post = async (path: string, body: unknown): Promise<Record<string, unknown
 };
 
 describe("D61 资料库：识别入库与读取面", () => {
-  it("文章已存全文 → 入库显性化；列表/详情/导出全链路", async () => {
+  it("文章已存全文不再自动入库（拆直通车）；判定入库后列表/详情/导出全链路", async () => {
     const bm = (await post("/api/v1/bookmarks", {
       url: "https://example.com/blog/long-article",
       title: "一篇长文章",
@@ -67,6 +67,14 @@ describe("D61 资料库：识别入库与读取面", () => {
     });
     expect(cap.status).toBe(200);
 
+    // 捕获本身不再把 article 送进资料库——官网/文章的判别一律等 AI 内容判定（判定通道统一）
+    const before = (await json(
+      await env.app.request("/api/v1/materials?type=article"),
+    )) as { items: Array<Record<string, unknown>> };
+    expect(before.items.find((i) => i.bookmark_id === bm.id)).toBeUndefined();
+
+    // 判定「内容页」后的入库等价物（scanOne / 目录扫描判定通过时同样直接 upsertMaterial）
+    env.store.upsertMaterial({ bookmarkId: bm.id, type: "article", signals: [], meta: { textLen: longText.length } });
     const list = (await json(
       await env.app.request("/api/v1/materials?type=article"),
     )) as { items: Array<Record<string, unknown>>; counts: Record<string, number> };
@@ -256,6 +264,8 @@ describe("D61 资料库：识别入库与读取面", () => {
       keywords: [],
       fetchedVia: "extension_capture",
     });
+    // 判定入库等价物：捕获不再自动入库（判定通道统一），资料行由判定通过后写入
+    env.store.upsertMaterial({ bookmarkId: bm.id, type: "article", signals: [], meta: { textLen: longText.length } });
     // AI 分类写入（模拟摘要顺带产出）
     const mat = env.store.getMaterialByBookmark(bm.id)!;
     env.store.setMaterialCategory(mat.id, ["技术开发", "前端"]);

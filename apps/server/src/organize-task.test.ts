@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LlmClient } from "@mf/ai/llm-client";
 import { makeEnv, type TestEnv } from "./test-env";
 import { OrganizeTaskService } from "./organize-task";
+import { sha256Text } from "./hash";
 import type { ChatMessage } from "./organize-task-plan";
 
 let env: TestEnv;
@@ -1086,6 +1087,52 @@ describe("D92 冲突与失败：不漏不假成功", () => {
     expect(env.store.getActiveMaterialByBookmark(gone.id)).toBeUndefined();
     expect((await itemsOf(t.id, "skipped")).items[0]).toMatchObject({ reason: "material_dismissed" });
     expect((await itemsOf(t.id, "unchanged")).items[0]).toMatchObject({ reason: "insufficient_evidence" });
+  });
+
+  it("判定缓存（v19）：已判 entry 的不转资料也不重问模型；已判 content 的直接转资料——同一正文结论不翻转", async () => {
+    const { client, calls } = scriptedLlm();
+    env = makeEnv(client);
+    await ingest([
+      { url: "https://cache-entry.example.com/p", title: "[content:部署] 已判入口页", folderPath: ["收藏"] },
+      { url: "https://cache-content.example.com/p", title: "[content:部署] 已判内容页", folderPath: ["收藏"] },
+    ]);
+    const rows = bookmarksSync();
+    const entryBm = byTitle(rows, "已判入口页");
+    const contentBm = byTitle(rows, "已判内容页");
+    env.store.upsertCache({ bookmarkId: entryBm.id, l2Text: longText, fetchedVia: "extension_capture" });
+    env.store.upsertCache({ bookmarkId: contentBm.id, l2Text: longText, fetchedVia: "extension_capture" });
+    const fp = sha256Text(longText); // 与缓存正文指纹一致 → 判定可复用
+    env.store.setPageVerdict(entryBm.id, fp, "entry", 0.9, "scan");
+    env.store.setPageVerdict(contentBm.id, fp, "content", 0.9, "scan");
+
+    const root = folderByName(await folders(), "收藏");
+    const t = await runTask(root.id);
+    // entry 缓存 → 按书签参与归位（本轮模型即便想转也不转）；content 缓存 → 视同已知资料，只让模型补分类
+    expect(t.converted).toBe(1);
+    expect(env.store.getActiveMaterialByBookmark(entryBm.id)).toBeUndefined();
+    expect(env.store.getBookmark(contentBm.id)?.materialized_at).not.toBeNull();
+    // 判定缓存命中：entry 条目不再进内容判定；content 条目以 knownMaterial 进分类（不重问 material）
+    const judgeUsers = calls.filter((c) => c.kind === "judge").map((c) => c.user);
+    expect(judgeUsers.some((u) => u.includes("已判入口页"))).toBe(false);
+    expect(judgeUsers.some((u) => u.includes("已判内容页"))).toBe(true);
+  });
+
+  it("判定缓存与正文指纹绑定：正文变更后旧判定失效，重新进内容判定", async () => {
+    const { client, calls } = scriptedLlm();
+    env = makeEnv(client);
+    await ingest([{ url: "https://cache-stale.example.com/p", title: "[content:部署] 正文已变的文章", folderPath: ["收藏"] }]);
+    const bm = byTitle(bookmarksSync(), "正文已变的文章");
+    const oldText = longText;
+    env.store.upsertCache({ bookmarkId: bm.id, l2Text: oldText, fetchedVia: "extension_capture" });
+    env.store.setPageVerdict(bm.id, sha256Text(oldText), "entry", 0.9, "scan");
+    // 用户再次捕获，正文换成了新版本 → 指纹失配，旧判定不再约束本轮
+    const newText = "重写后的新版本正文内容。".repeat(40);
+    env.store.upsertCache({ bookmarkId: bm.id, l2Text: newText, fetchedVia: "extension_capture" });
+
+    const root = folderByName(await folders(), "收藏");
+    await runTask(root.id);
+    const judgeUsers = calls.filter((c) => c.kind === "judge").map((c) => c.user);
+    expect(judgeUsers.some((u) => u.includes("正文已变的文章"))).toBe(true);
   });
 
   it("模型故障如实计失败（可重试）；重试失败项后完成", async () => {

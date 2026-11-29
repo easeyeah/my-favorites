@@ -11,7 +11,7 @@
  */
 import { mkdirSync, writeFileSync, existsSync, readdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
-import { isPrivacyDomain, MATERIAL_ARTICLE_MIN_TEXT, classifyMaterialKind } from "@mf/shared";
+import { isPrivacyDomain, classifyMaterialKind } from "@mf/shared";
 import { guardedFetch, fetchGuardConfigFromEnv, type FetchGuardConfig } from "./fetch-guard";
 import { sniffImageMime } from "./favicon";
 import type { Store } from "./store";
@@ -96,7 +96,8 @@ export function sweepOrphanCovers(dataDir: string, store: Store): number {
 
 /**
  * 存量回灌（一次性，纯本地）：对全部书签做三级分类并入库。
- * 视频/图片按 URL 形态无条件入库；文章仅在已存全文（l2_text ≥ 阈值）时入库。
+ * 视频/图片按 URL 形态无条件入库；article 不再回灌——「有全文」≠「是内容页」（官网文字量轻松过任何
+ * 字数门槛），article 入库必须经 AI 内容判定，纯本地回灌不做字数猜测（判定通道已统一，见 pipeline）。
  * 零网络、零封面下载（封面由后续 capture/crawl 增量补齐）。
  */
 export function backfillMaterials(store: Store): { scanned: number; created: number } {
@@ -112,11 +113,7 @@ export function backfillMaterials(store: Store): { scanned: number; created: num
     if (isPrivacyDomain(bm.url_raw, { patterns })) continue; // 隐私域名：仅存 URL 原则，不入内容库
     const cls = classifyMaterialKind(bm.url_canonical);
     if (!cls) continue;
-    if (cls.kind === "article") {
-      const cache = store.getCache(bm.id);
-      const l2Len = typeof cache?.l2_text === "string" ? (cache.l2_text as string).length : 0;
-      if (l2Len < MATERIAL_ARTICLE_MIN_TEXT) continue; // 未存全文的文章不显性化
-    }
+    if (cls.kind === "article") continue; // article 入库必须过 AI 内容判定，回灌不开字数直通车
     store.upsertMaterial({ bookmarkId: bm.id, type: cls.kind, signals: cls.signals });
     created += 1;
   }

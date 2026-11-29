@@ -748,6 +748,36 @@ export const MIGRATION_V18_ORGANIZE_TASK: Migration = {
   },
 };
 
+/**
+ * v19（资料判定落库）：
+ *  - 背景：官网/工具首页被误转资料的根因有三——捕获链路对 article「有全文即入库」零判定、
+ *    D89 扫描在模型不可用/漏判时用 ≥800 字兜底、判定结果不落库（同一 URL 反复问、结论可翻转）。
+ *  - content_cache 增列 page_kind_*：AI 内容判定结果随正文指纹（sha256）持久化——
+ *    捕获/候选扫描/目录扫描/整理任务四条通道共用同一份判定，正文未变不再重问模型，结论不再翻转。
+ *  - page_kind = 'content'（判定为内容页，可转资料）| 'entry'（判定为入口页/把握不足，保留书签）；
+ *    page_kind_via 记录判定来源通道；正文变更（指纹不匹配）自动失效重新判定。
+ */
+export const MIGRATION_V19_MATERIAL_PAGE_VERDICT: Migration = {
+  version: 19,
+  name: "material_page_verdict",
+  up: (db) => {
+    const addColumn = (table: string, column: string, declaration: string): void => {
+      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === column)) {
+        db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`).run();
+      }
+    };
+    addColumn("content_cache", "page_kind", "TEXT");
+    addColumn("content_cache", "page_kind_fingerprint", "TEXT");
+    addColumn("content_cache", "page_kind_confidence", "REAL");
+    addColumn("content_cache", "page_kind_at", "TEXT");
+    addColumn("content_cache", "page_kind_via", "TEXT");
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_content_cache_page_kind ON content_cache(page_kind, page_kind_fingerprint)",
+    );
+  },
+};
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
   BASELINE_MIGRATION,
@@ -768,6 +798,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_V16_FOLDER_REVISION,
   MIGRATION_V17_MATERIAL_CONVERT,
   MIGRATION_V18_ORGANIZE_TASK,
+  MIGRATION_V19_MATERIAL_PAGE_VERDICT,
 ];
 
 export function appliedVersions(db: DatabaseSync): Set<number> {
