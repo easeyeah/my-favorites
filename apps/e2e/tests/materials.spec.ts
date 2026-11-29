@@ -7,6 +7,7 @@
 import { expect, test, chromium, type Browser } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
@@ -15,10 +16,47 @@ const PORT = 3212;
 const BASE = `http://127.0.0.1:${PORT}`;
 let server: ChildProcess | null = null;
 let browser: Browser;
+let llmMock: http.Server | null = null;
+let llmPort = 0;
 
 const LONG = "资料库端到端验证正文。".repeat(40); // > 200 字，满足「已存全文」阈值
 
 test.beforeAll(async () => {
+  // D96 判定通道统一：article 不再凭「有全文」自动入库，被测服务端需要 LLM 判定。
+  // 进程内 OpenAI 兼容桩：内容判定恒 material=true（置信度 0.9），摘要/其余调用给无害形状。
+  llmMock = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      if (!req.url?.endsWith("/chat/completions")) {
+        res.writeHead(404).end();
+        return;
+      }
+      const payload = body ? (JSON.parse(body) as { messages?: Array<{ role: string; content: string }> }) : {};
+      const system = payload.messages?.find((m) => m.role === "system")?.content ?? "";
+      let result: unknown = {};
+      if (system.includes("判断每个网页")) {
+        const user = payload.messages?.find((m) => m.role === "user")?.content ?? "[]";
+        const items = JSON.parse(user) as Array<{ index: number }>;
+        result = { results: items.map((it) => ({ index: it.index, material: true, confidence: 0.9 })) };
+      } else if (system.includes("摘要助手")) {
+        result = { summary: "端到端摘要", tags: ["端到端"], keywords: [], category: ["技术开发"] };
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: `mock-${Date.now()}`,
+          object: "chat.completion",
+          model: "mock-chat",
+          choices: [{ message: { role: "assistant", content: JSON.stringify(result) }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => llmMock!.listen(0, "127.0.0.1", resolve));
+  llmPort = (llmMock.address() as { port: number }).port;
+
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "mf-materials-"));
   server = spawn("node", [path.resolve(here, "../../server/dist/index.js")], {
     env: {
@@ -27,6 +65,7 @@ test.beforeAll(async () => {
       PORT: String(PORT),
       MF_ENV: "test",
       WEB_DIST_DIR: path.resolve(here, "../../web/dist"),
+      LLM_BASE_URL: `http://127.0.0.1:${llmPort}/v1`,
     },
     stdio: "ignore",
   });
@@ -60,6 +99,12 @@ test.beforeAll(async () => {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ bookmarkId: article.id, l2Text: LONG }),
   });
+  // D96：捕获不再自动入库 article——跑一次目录提取资料（LLM 桩判内容页）显式转入
+  await fetch(`${BASE}/api/v1/materials/scan/stream?folderId=${folderId}&includeSubfolders=0&limit=30`, {
+    headers: { accept: "text/event-stream" },
+  }).then(async (res) => {
+    await res.text(); // SSE 读尽即完成（无 LLM 依赖剩余断言）
+  });
   await fetch(`${BASE}/api/v1/bookmarks`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -76,6 +121,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await browser?.close();
   server?.kill();
+  llmMock?.close();
 });
 
 const row = (page: import("@playwright/test").Page, title: string) =>
