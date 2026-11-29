@@ -192,7 +192,7 @@ describe("D58 令牌与配置审计", () => {
     expect(pv.status).toBe(201);
     const pf = await env.app.request("/api/v1/settings/prefs", {
       method: "PATCH",
-      body: JSON.stringify({ notifyStyle: "card" }),
+      body: JSON.stringify({ notifyStyle: "silent" }),
       headers: { "content-type": "application/json" },
     });
     expect(pf.status).toBe(200);

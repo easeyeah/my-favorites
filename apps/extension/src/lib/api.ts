@@ -13,8 +13,8 @@ export interface ServerEntry {
   mode?: "self" | "cloud";
 }
 
-/** 整理通知方式：统一在管理台设置；card 目前与 toast 使用相同提示，silent 仅保留版本记录。 */
-export type NotifyStyle = "toast" | "card" | "silent";
+/** 整理通知方式：统一在管理台设置（D107 起只有 toast / silent 两档）；silent 仅保留版本记录。 */
+export type NotifyStyle = "toast" | "silent";
 
 export interface ExtensionConfig {
   serverUrl: string;
@@ -122,7 +122,7 @@ export async function getServerNotifyStyle(
       const prefs = (await res.json()) as { notifyStyle?: unknown } | null;
       if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) {
         reason = "invalid_response";
-      } else if (prefs.notifyStyle === "toast" || prefs.notifyStyle === "card" || prefs.notifyStyle === "silent") {
+      } else if (prefs.notifyStyle === "toast" || prefs.notifyStyle === "silent") {
         style = prefs.notifyStyle;
       } else if (prefs.notifyStyle !== undefined) {
         reason = "invalid_notify_style";

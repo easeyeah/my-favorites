@@ -113,8 +113,9 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
     c.json({
       topCategories: store.topCategories(),
       adoption: store.getPref("category_adoption") ?? {},
-      // D28 通知方式（管理台侧）：toast 轻提示（默认）/ card 通知卡 / silent 静默仅版本记录
-      notifyStyle: store.getPref("notify_style") ?? "toast",
+      // D28 通知方式（管理台侧）：toast 轻提示（默认）/ silent 静默仅版本记录。
+      // D107 砍档：card 通知卡从未实现（等同 toast），存量偏好降级返回 toast
+      notifyStyle: store.getPref("notify_style") === "card" ? "toast" : (store.getPref("notify_style") ?? "toast"),
       // D101 转资料后书签处理：remove（默认，软移出隐藏）/ keep（保留在原目录，双份并存）
       materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
       // 原型 12：整理偏好记忆（用户可查看/删除的规则，如「同一文档多版本共存时不合并」）
@@ -129,7 +130,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       organizeRules?: unknown;
       materialBookmarkPolicy?: unknown;
     };
-    if (body.notifyStyle !== undefined && !["toast", "card", "silent"].includes(body.notifyStyle as string)) {
+    if (body.notifyStyle !== undefined && !["toast", "silent"].includes(body.notifyStyle as string)) {
       return c.json({ error: "invalid_notify_style" }, 400);
     }
     if (body.notifyStyle !== undefined) store.setPref("notify_style", body.notifyStyle);

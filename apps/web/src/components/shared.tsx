@@ -199,7 +199,8 @@ export const toast = {
 // ---------- 整理通知方式（D28 三档：toast 轻提示（默认）/ card 通知卡 / silent 静默仅版本记录） ----------
 // 管理台侧偏好存服务端 prefs；boot 时同步进内存缓存，整理成功提示统一走 tidyNotify（静默档不弹）。
 
-export type NotifyStyle = "toast" | "card" | "silent";
+// D107 砍档：card 通知卡从未实现（选了等同 toast），通知方式只有 toast / silent 两档
+export type NotifyStyle = "toast" | "silent";
 
 let notifyStyleCache: NotifyStyle = "toast";
 

@@ -94,7 +94,7 @@ interface MockDb {
   registrationOpen: boolean;
   users: SystemUser[];
   /** D28 整理通知方式（管理台侧演示态） */
-  notifyStyle: "toast" | "card" | "silent";
+  notifyStyle: "toast" | "silent";
   /** 原型 12 整理偏好规则（演示态） */
   organizeRules: string[];
   /** D101 转资料后书签处理策略（演示态） */
@@ -828,7 +828,7 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   }
   if (method === "PATCH" && path === "/settings/prefs") {
     const body = (ctx.body ?? {}) as { notifyStyle?: string; organizeRules?: string[]; materialBookmarkPolicy?: string };
-    if (body.notifyStyle === "toast" || body.notifyStyle === "card" || body.notifyStyle === "silent") db.notifyStyle = body.notifyStyle;
+    if (body.notifyStyle === "toast" || body.notifyStyle === "silent") db.notifyStyle = body.notifyStyle;
     if (Array.isArray(body.organizeRules)) db.organizeRules = body.organizeRules;
     if (body.materialBookmarkPolicy === "remove" || body.materialBookmarkPolicy === "keep") db.materialBookmarkPolicy = body.materialBookmarkPolicy;
     return { ok: true, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy };
@@ -1497,6 +1497,23 @@ export function mockRootPost(path: string, body: unknown): unknown {
 /** 导出类接口：返回真实 blob，可下载打开 */
 export function mockBlob(path: string): Blob {
   const p = path.split("?")[0] ?? "";
+  // §10⑪ 快照净化查看（演示态）：演示专用净化页——结构与真实查看器一致（无脚本、内联样式）
+  const snapView = p.match(/^\/snapshots\/([\w-]+)\/view$/);
+  if (snapView) {
+    const html = [
+      '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+      '<title>演示快照（?mock）</title></head>',
+      '<body style="font:15px/1.7 -apple-system,sans-serif;max-width:720px;margin:40px auto;padding:0 24px;color:#27272a">',
+      '<div style="color:#a1a1aa;font-size:13px;margin-bottom:16px">📸 演示模式 · 净化视图（禁脚本/禁外联）</div>',
+      '<h1 style="font-size:22px;margin:0 0 12px">这是一份演示快照</h1>',
+      `<p>快照 <code>${snapView[1]}</code> 的真实内容需要在已连接服务端的实例中查看；`,
+      '演示模式下展示此占位净化页。</p>',
+      '<p style="color:#71717a">真实快照由扩展 <code>chrome.pageCapture.captureMHTML</code> 捕获，',
+      '服务端解析并消毒后在此展示——原始页面脚本与外联资源均被移除。</p>',
+      '</body></html>',
+    ].join("\n");
+    return new Blob([html], { type: "text/html" });
+  }
   // D61 资料库封面（演示态：确定性 SVG 占位图）与 Markdown 导出
   const coverMatch = p.match(/^\/api\/v1\/materials\/([\w-]+)\/cover$/) ?? p.match(/^\/materials\/([\w-]+)\/cover$/);
   if (coverMatch) {

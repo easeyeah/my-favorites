@@ -225,11 +225,10 @@ function OrganizeRulesCard() {
 
 // ---------- 通知偏好（统一服务端用户偏好；管理台提示与扩展归位角标共用） ----------
 
-type NotifyStyle = "toast" | "card" | "silent";
+type NotifyStyle = "toast" | "silent";
 
 const NOTIFY_OPTIONS: Array<{ key: NotifyStyle; title: string; desc: string }> = [
   { key: "toast", title: "轻提示", desc: "整理完成后短暂提示；扩展显示工具栏归位角标（默认）" },
-  { key: "card", title: "通知卡", desc: "目前与轻提示相同，独立通知卡尚未实现" },
   { key: "silent", title: "静默", desc: "不打扰——变更只记入版本历史，随时可去版本历史撤销" },
 ];
 
