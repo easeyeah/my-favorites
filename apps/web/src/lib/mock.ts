@@ -95,6 +95,8 @@ interface MockDb {
   notifyStyle: "toast" | "card" | "silent";
   /** 原型 12 整理偏好规则（演示态） */
   organizeRules: string[];
+  /** D101 转资料后书签处理策略（演示态） */
+  materialBookmarkPolicy: "remove" | "keep";
   privacy: string[];
   webhooks: Array<{ id: string; url: string; events: string[]; enabled: boolean }>;
   /** D58 操作审计日志（演示态） */
@@ -349,6 +351,7 @@ function seed(): MockDb {
     ],
     notifyStyle: "toast",
     organizeRules: ["同一文档的多个版本共存时不合并"],
+    materialBookmarkPolicy: "remove",
     privacy: ["*.12306.cn", "*.alipay.com", "*.icbc.com.cn", "*.gov.cn", "*.dianping.com", "*.bank-of-china.com"],
     webhooks: [
       { id: "wh-1", url: "https://hooks.example.com/mf", events: ["bookmark.added"], enabled: true },
@@ -815,13 +818,14 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   if (method === "GET" && path === "/settings/providers") return db.providers;
   // D28 通知偏好（管理台侧）：读 + 改（演示态存内存）
   if (method === "GET" && path === "/settings/prefs") {
-    return { topCategories: ["开发", "工具", "阅读清单"], adoption: {}, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules };
+    return { topCategories: ["开发", "工具", "阅读清单"], adoption: {}, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy };
   }
   if (method === "PATCH" && path === "/settings/prefs") {
-    const body = (ctx.body ?? {}) as { notifyStyle?: string; organizeRules?: string[] };
+    const body = (ctx.body ?? {}) as { notifyStyle?: string; organizeRules?: string[]; materialBookmarkPolicy?: string };
     if (body.notifyStyle === "toast" || body.notifyStyle === "card" || body.notifyStyle === "silent") db.notifyStyle = body.notifyStyle;
     if (Array.isArray(body.organizeRules)) db.organizeRules = body.organizeRules;
-    return { ok: true, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules };
+    if (body.materialBookmarkPolicy === "remove" || body.materialBookmarkPolicy === "keep") db.materialBookmarkPolicy = body.materialBookmarkPolicy;
+    return { ok: true, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy };
   }
   // 在线模型列表（演示：模拟供应商 /models 响应）
   if (method === "GET" && seg[0] === "settings" && seg[1] === "providers" && seg[2] && seg[3] === "models") {

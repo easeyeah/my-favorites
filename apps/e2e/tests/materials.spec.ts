@@ -176,7 +176,8 @@ test("移出资料库：行消失且书签仍在库", async () => {
   await page.waitForLoadState("domcontentloaded");
   const imageRow = row(page, "一张直链图片");
   await expect(imageRow).toBeVisible({ timeout: 15_000 });
-  await imageRow.getByTitle("移出资料库（书签保留）").click();
+  // D101：materialized 行的移出 title 按书签去向区分（回原目录 / 保留），正则匹配两种形态
+  await imageRow.getByTitle(/移出资料库/).click();
   await expect(row(page, "一张直链图片")).toHaveCount(0, { timeout: 10_000 });
 
   // 书签本体不动：书签库仍可搜到

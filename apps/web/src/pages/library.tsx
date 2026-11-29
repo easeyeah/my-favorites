@@ -806,7 +806,7 @@ export function Library() {
             reloadView()
         } catch (e) {
             const reason = e instanceof ApiError ? e.message : String(e)
-            toast.err(`转资料失败：${CONVERT_FAIL_TEXT[reason] ?? reason}`)
+            toast.err(`转资料失败：${convertFailText(reason)}`)
         } finally {
             setConverting(false)
         }
@@ -2836,6 +2836,13 @@ function scanReasonLabel(reason: string): string {
     if (r === 'forum_page') return '论坛 / 社区页'
     if (r === 'ambiguous') return '页面形态不明确：保守保留书签'
     return r
+}
+
+/** D100 显式转资料失败原因 → 可读文案（前缀形态的抓取失败先人话化再查表） */
+function convertFailText(reason: string): string {
+    if (/BodyTooLargeError/i.test(reason)) return "页面超过抓取大小上限——已用放宽预算重抓仍超限；可在浏览器打开该页让扩展捕获正文后再转"
+    if (/^crawl_failed:/i.test(reason)) return `抓取失败：${reason.slice("crawl_failed:".length, 80)}`
+    return CONVERT_FAIL_TEXT[reason] ?? reason
 }
 
 /** D100 显式转资料失败原因 → 可读文案 */
