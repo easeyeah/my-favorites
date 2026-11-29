@@ -156,6 +156,8 @@ export function Library() {
     const [editing, setEditing] = useState(false)
     const [editForm, setEditForm] = useState({ title: '', url: '', description: '' })
     const [savingEdit, setSavingEdit] = useState(false)
+    // D100 显式转资料在途态（跳过判定直接入库，meta.user_forced，可从资料页移出撤销）
+    const [converting, setConverting] = useState(false)
     const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; b: Bookmark } | null>(null)
     // ---- D89 目录右键菜单（与书签行右键同款轻量浮层；收纳盒行另有专属菜单）----
     const [folderCtx, setFolderCtx] = useState<{ x: number; y: number; folder: FolderTreeNode } | null>(null)
@@ -752,6 +754,11 @@ export function Library() {
                 run: () => void patch(b.id, { status: 'archived' }, '已归档（可恢复）'),
             },
         {
+            label: '转资料',
+            icon: <BookMarked className="size-3.5" />,
+            run: () => void convertMaterial(b),
+        },
+        {
             label: '复制链接',
             icon: <Check className="size-3.5" />,
             run: () => {
@@ -784,6 +791,24 @@ export function Library() {
             refreshBadges()
         } catch (e) {
             toast.err(`删除失败：${e instanceof ApiError ? e.message : String(e)}`)
+        }
+    }
+
+    /** D100 显式即入库：跳过内容判定直接转资料；失败原因如实提示，绝不凭空造资料 */
+    const convertMaterial = async (b: Bookmark) => {
+        setConverting(true)
+        try {
+            const r = await apiCall<{ status: 'created' | 'already'; type: string }>(cfg, '/materials/convert', {
+                method: 'POST',
+                body: JSON.stringify({ bookmarkId: b.id }),
+            })
+            toast.ok(r.status === 'created' ? '已转入资料库' : '已在资料库')
+            reloadView()
+        } catch (e) {
+            const reason = e instanceof ApiError ? e.message : String(e)
+            toast.err(`转资料失败：${CONVERT_FAIL_TEXT[reason] ?? reason}`)
+        } finally {
+            setConverting(false)
         }
     }
 
@@ -2047,6 +2072,13 @@ export function Library() {
                                                                         >
                                                                             <Pencil className="size-3.5" /> 编辑
                                                                         </button>
+                                                                        <button
+                                                                            className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
+                                                                            disabled={converting}
+                                                                            onClick={() => void convertMaterial(detail)}
+                                                                        >
+                                                                            {converting ? <Loader2 className="size-3.5 animate-spin" /> : <BookMarked className="size-3.5" />} 转资料
+                                                                        </button>
                                                                     </div>
                                                                 )}
                                                             </div>
@@ -2796,7 +2828,25 @@ function scanReasonLabel(reason: string): string {
     if (r === 'judge_llm_unavailable') return 'AI 不可用：未判定，书签保留原位'
     if (r === 'model_output_incomplete') return '模型输出不完整：未判定，书签保留原位'
     if (r === 'low_confidence_kept_bookmark') return '把握不足：保留书签（不转资料）'
+    // D100 判定理由码（material-judge 结构化判定产出，随 page_kind_reason 落库）
+    if (r === 'repo_entry') return '代码仓库页：README 是项目入口，非独立成篇内容（可右键显式转资料）'
+    if (r === 'home_entry') return '官网/工具首页：内容壳'
+    if (r === 'list_page') return '列表 / 导航 / 搜索结果页'
+    if (r === 'login_page') return '登录页'
+    if (r === 'forum_page') return '论坛 / 社区页'
+    if (r === 'ambiguous') return '页面形态不明确：保守保留书签'
     return r
+}
+
+/** D100 显式转资料失败原因 → 可读文案 */
+const CONVERT_FAIL_TEXT: Record<string, string> = {
+    privacy_domain: '隐私域名/私密书签：永不抓取，不转资料',
+    content_too_thin: '抓不到足够正文（可能需要先在浏览器打开该页让扩展捕获）',
+    material_dismissed: '这条此前被移出过资料库（可在资料页「恢复」）',
+    bookmark_archived: '书签已归档，先取消归档再转资料',
+    not_found: '书签不存在（可能已被删除）',
+    invalid_url: '链接无法解析，不是可转资料的形态',
+    materialize_failed: '资料入库失败，请重试',
 }
 
 /**
