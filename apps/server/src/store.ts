@@ -871,7 +871,8 @@ export class Store {
     status?: string;
     siteType?: string;
     hasSnapshot?: boolean;
-    limit?: number;
+    /** D104："all" = 全库无截断（整理/查重这类承诺全库的操作专用）；缺省 1000 供分页列表 */
+    limit?: number | "all";
     offset?: number;
   }): BookmarkRow[] {
     const conds: string[] = [];
@@ -911,9 +912,11 @@ export class Store {
     const limit = filter?.limit ?? 1000;
     // 追加 id 保证分页稳定排序（同 added_at 时不错位）；A3-5：软归档书签不出现在常规列表
     const offset = filter?.offset ?? 0;
+    // D104：limit="all" 不拼 LIMIT/OFFSET——全库操作（整理/查重/合并）不允许静默窗口
+    const page = filter?.limit === "all" ? "" : ` LIMIT ${limit} OFFSET ${offset}`;
     const sql = wantSuspect
-      ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + " AND" : "WHERE"} b.archived_into IS NULL AND b.materialized_at IS NULL ORDER BY b.pinned DESC, b.added_at DESC, b.id LIMIT ${limit} OFFSET ${offset}`
-      : `SELECT * FROM bookmarks ${where ? where + " AND" : "WHERE"} archived_into IS NULL AND materialized_at IS NULL ORDER BY pinned DESC, added_at DESC, id LIMIT ${limit} OFFSET ${offset}`;
+      ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + " AND" : "WHERE"} b.archived_into IS NULL AND b.materialized_at IS NULL ORDER BY b.pinned DESC, b.added_at DESC, b.id${page}`
+      : `SELECT * FROM bookmarks ${where ? where + " AND" : "WHERE"} archived_into IS NULL AND materialized_at IS NULL ORDER BY pinned DESC, added_at DESC, id${page}`;
     return this.db.prepare(sql).all(...args) as unknown as BookmarkRow[];
   }
 
@@ -2256,9 +2259,15 @@ export class Store {
       .all() as unknown as BookmarkRow[];
   }
 
-  /** 查重候选：同域同名分组（跳过私密） */
+  /** 查重候选：同域同名分组（跳过私密）
+   *  D104：全库无截断——本方法是「重复页签报告 + 合并全部执行」共同消费的唯一口径，
+   *  任何窗口常数（曾 10000）都会让更大的库静默漏组（D103 的彻底化，用户拍板去掉全部扫描窗口）。 */
   duplicateGroups(): Array<{ key: string; items: BookmarkRow[] }> {
-    const all = this.listBookmarks({ limit: 10000 }).filter((b) => !b.is_private);
+    const all = this.db
+      .prepare(
+        "SELECT * FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL AND is_private = 0",
+      )
+      .all() as unknown as BookmarkRow[];
     const groups = new Map<string, BookmarkRow[]>();
     for (const bm of all) {
       const parsed = canonicalizeUrl(bm.url_canonical);

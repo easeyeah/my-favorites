@@ -1,6 +1,7 @@
 /** A3 事务/冲突/回滚/软归档验收：无部分提交 / 回滚不破坏用户后改 / 合并恢复关联可用 */
 import { afterEach, describe, expect, it } from "vitest";
 import { makeEnv, type TestEnv } from "./test-env";
+import type { ChatMessage, LlmClient } from "@mf/ai/llm-client";
 
 let env: TestEnv;
 afterEach(() => env?.cleanup());
@@ -240,5 +241,97 @@ describe("D103 报告与执行同源：合并全部覆盖全库而非前 500 条
       await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
     ).json()) as { groups: number };
     expect(after.groups).toBe(0);
+  });
+});
+
+/** D104 全库无截断：报告/合并/整理一律全库扫描——扫描窗口常数（500/10000）全部废除 */
+describe("D104 全库无截断", () => {
+  /** 直插书签（不经 ingest 管线，避免万级数据拖慢用例） */
+  function rawInsert(
+    env: TestEnv,
+    id: string,
+    url: string,
+    title: string,
+    addedAt: string,
+  ): void {
+    const folder = env.store.ensurePath(["杂项"]);
+    env.store.db
+      .prepare(
+        "INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, status, added_at, pinned, is_private, created_at) VALUES (?,?,?,?,?,'normal',?,0,0,?)",
+      )
+      .run(id, folder.id, url, url, title, addedAt, addedAt);
+  }
+
+  it("重复组落在第 10000 条之外：报告仍报得出、合并全部仍合得掉（旧 10000 窗口回归）", async () => {
+    env = makeEnv(null);
+    env.store.db.exec("BEGIN");
+    for (let i = 0; i < 10018; i++) {
+      rawInsert(env, `bm-big-${i}`, `https://big-${i}.example/p`, `大库页 ${i}`, "2026-01-01T00:00:00.000Z");
+    }
+    // 重复对 added_at 最旧 → 按列表排序（added_at DESC）落在最新 10000 条之外
+    rawInsert(env, "bm-far-old", "https://dup-far.example.com/a", "万条之外重复页", "2019-01-01T00:00:00.000Z");
+    rawInsert(env, "bm-far-new", "https://dup-far.example.com/b", "万条之外重复页", "2019-06-01T00:00:00.000Z");
+    env.store.db.exec("COMMIT");
+
+    // 复现缺陷前提：旧 duplicateGroups 的 10000 窗口看不到这组
+    expect(env.store.listBookmarks({ limit: 10000 }).some((b) => b.title === "万条之外重复页")).toBe(false);
+
+    const report = (await (
+      await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
+    ).json()) as { groups: number };
+    expect(report.groups).toBe(1);
+
+    const applied = await run(env, "合并重复");
+    expect(applied.status).toBe("applied");
+    expect(applied.applied).toBe(1);
+    expect(env.store.getBookmark("bm-far-new")?.archived_into).toBe("bm-far-old");
+
+    const after = (await (
+      await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
+    ).json()) as { groups: number };
+    expect(after.groups).toBe(0);
+  });
+
+  it("整理整个库超过 500 条：末尾条目同样被规则归位（旧 MAX_SCOPE 回归）", async () => {
+    env = makeEnv(null);
+    env.store.db.exec("BEGIN");
+    for (let i = 0; i < 520; i++) {
+      rawInsert(env, `bm-pad-${i}`, `https://pad-${i}.example/p`, `填充页 ${i}`, "2026-01-01T00:00:00.000Z");
+    }
+    // GitHub 书签拨到最旧 → 落在第 500 条之外；规则（github.com→开发）应照样命中
+    rawInsert(env, "bm-tail-gh", "https://github.com/d104/repo", "GitHub 仓库 D104", "2019-01-01T00:00:00.000Z");
+    env.store.db.exec("COMMIT");
+    expect(env.store.listBookmarks({ limit: 500 }).some((b) => b.id === "bm-tail-gh")).toBe(false);
+
+    const applied = await run(env, "整理整个库");
+    expect(applied.status).toBe("applied");
+    const dev = env.store.findFolderByName("开发")!;
+    expect(env.store.getBookmark("bm-tail-gh")?.folder_id).toBe(dev.id);
+  });
+
+  it("LLM 分类按批次串行：90 条全库整理 = 3 次调用（40+40+10），不再单调用一把梭", async () => {
+    const calls: number[] = [];
+    const llm = {
+      chatJson: async (messages: ChatMessage[]) => {
+        const items = JSON.parse(messages[1]?.content ?? "[]") as Array<{ index: number; url: string }>;
+        calls.push(items.length);
+        return { results: items.map((i) => ({ index: i.index, category: "阅读清单", confidence: 0.9 })) };
+      },
+    } as unknown as LlmClient;
+    env = makeEnv(llm, true);
+    env.store.db.exec("BEGIN");
+    for (let i = 0; i < 90; i++) {
+      rawInsert(env, `bm-llm-${i}`, `https://llm-${i}.example/p`, `待分类页 ${i}`, "2026-01-01T00:00:00.000Z");
+    }
+    env.store.db.exec("COMMIT");
+
+    const applied = await run(env, "整理整个库");
+    expect(applied.status).toBe("applied");
+    expect(calls).toEqual([40, 40, 10]); // LLM_CLASSIFY_BATCH=40 分批串行
+    const reading = env.store.findFolderByName("阅读清单")!;
+    const moved = env.store
+      .listBookmarks({ folderId: reading.id, limit: "all" })
+      .filter((b) => b.id.startsWith("bm-llm-"));
+    expect(moved.length).toBe(90);
   });
 });

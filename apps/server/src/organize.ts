@@ -36,8 +36,13 @@ import { isLlmContentModeration, type LlmClient } from "@mf/ai/llm-client";
 import type { Store, BookmarkRow } from "./store";
 import { now, newId } from "./db";
 
-const MAX_SCOPE = 500;
-/** D43 二分隔离的额外 LLM 调用预算上限（一颗毒丸 ≈ log2(批量) 次调用；防雪崩） */
+/** D104：LLM 分类批次大小（常数即决策：单条 title+url+摘要 ≈ 200–300 字符，40 条 ≈ 10KB prompt，
+ *  稳在供应商上下文与单调用时延内；全库整理按此串行分批——此前因「一把梭单调用」的顾虑
+ *  把范围静默截前 500 条，用户拍板两者都不要：分批保住全库，批次保住单调用）。 */
+const LLM_CLASSIFY_BATCH = 40;
+/** D43 二分隔离的额外 LLM 调用预算上限（仅审核拒收后的二分定位调用计入：
+ *  40 条批次内定位一颗毒丸 ≈ log2(40) ≈ 6 次失败重试，预算 12 支持两颗；
+ *  全局共享，防「每批都有毒丸」的审核风暴雪崩；耗尽后剩余批次如实计入失败不静默）。 */
 const MAX_ISOLATE_CALLS = 12;
 
 interface PendingItem {
@@ -238,7 +243,7 @@ export class OrganizeService {
     const subtreeIds = includeSubfolders ? this.store.folderSubtreeIds(folderId) : [folderId];
     // 已归档条目不在当前管理视图内，目录级整理不打扰（状态保持归档）
     const scope = this.store
-      .listBookmarks({ folderIds: subtreeIds, limit: MAX_SCOPE })
+      .listBookmarks({ folderIds: subtreeIds, limit: "all" })
       .filter((b) => b.status !== "archived");
     const subtreeIdSet = new Set(subtreeIds);
     const allowed = this.store
@@ -360,13 +365,13 @@ export class OrganizeService {
     scope: Array<{ id: string }>;
     baseRevisions: Record<string, number>;
   }> {
-    let scope = this.store.listBookmarks({ limit: MAX_SCOPE });
+    let scope = this.store.listBookmarks({ limit: "all" });
     if (scopeFolder) {
       const folder = this.store.findFolderByName(scopeFolder);
       if (!folder) {
         return { proposal: [], summary: `未找到文件夹「${scopeFolder}」`, scope: [], baseRevisions: {} };
       }
-      scope = this.store.listBookmarks({ folderId: folder.id, limit: MAX_SCOPE });
+      scope = this.store.listBookmarks({ folderId: folder.id, limit: "all" });
     }
     const { proposal, summary, baseRevisions } = await this.planReclassifyRows(scope, {
       scopeLabel: scopeFolder ?? "全库",
@@ -437,8 +442,10 @@ export class OrganizeService {
     // F3.8 偏好记忆注入 + LLM 批量分类（无 LLM 时保留原位并在 summary 说明）
     const llm = this.llmFor("organize");
     const prefs = this.store.topCategories();
-    let quarantined: PendingItem[] = [];
+    const quarantined: PendingItem[] = [];
     // D92：模型故障不再静默吞掉——未完成的判断如实计入说明，不能包装成「分类一致」
+    // D104：按 LLM_CLASSIFY_BATCH 串行分批——全库整理既不再截前 500 条，也不一把梭单调用；
+    // 单批失败（故障/限流/审核预算耗尽）只损失该批并如实计入 llmFailed，其余批次照常。
     let llmFailed = 0;
     if (pending.length > 0 && llm) {
       const folderNames = opts.allowedFolderIds
@@ -447,51 +454,55 @@ export class OrganizeService {
             .listFolders()
             .filter((f) => !f.is_system_inbox)
             .map((f) => f.name);
-      try {
-        const userRules = this.store.getOrganizeRules();
-        const budget = { calls: 0 };
-        const { classified, quarantined: isolated } = await this.classifyPending(
-          llm,
-          pending,
-          folderNames,
-          prefs,
-          userRules,
-          budget,
-          opts.folderContext?.context,
-          opts.scopeLabel,
-        );
-        for (const { item, category } of classified) {
-          const categoryName = category.trim();
-          // 目录名卫生：拒绝路径形态/超长/空名（模型偶尔返回「一级/二级」或整句），不据此建目录
-          if (!categoryName || categoryName.includes("/") || categoryName.length > 40) continue;
-          // 目录级：模型可能自拟新目录名（允许在其下新建）；已有目录名必须在子树内
-          if (allowedNames && !allowedNames.has(categoryName) && this.store.findFolderByName(categoryName)) {
-            continue;
+      const userRules = this.store.getOrganizeRules();
+      const budget = { calls: 0 };
+      for (let i = 0; i < pending.length; i += LLM_CLASSIFY_BATCH) {
+        const slice = pending.slice(i, i + LLM_CLASSIFY_BATCH);
+        try {
+          const { classified, quarantined: isolated, unprocessed } = await this.classifyPending(
+            llm,
+            slice,
+            folderNames,
+            prefs,
+            userRules,
+            budget,
+            opts.folderContext?.context,
+            opts.scopeLabel,
+          );
+          for (const { item, category } of classified) {
+            const categoryName = category.trim();
+            // 目录名卫生：拒绝路径形态/超长/空名（模型偶尔返回「一级/二级」或整句），不据此建目录
+            if (!categoryName || categoryName.includes("/") || categoryName.length > 40) continue;
+            // 目录级：模型可能自拟新目录名（允许在其下新建）；已有目录名必须在子树内
+            if (allowedNames && !allowedNames.has(categoryName) && this.store.findFolderByName(categoryName)) {
+              continue;
+            }
+            const target = this.ensureFolder(categoryName, proposal, opts.createParentId ?? null, opts.allowedFolderIds);
+            const targetName = this.store.getFolder(target)?.name ?? categoryName;
+            const from = this.store.getFolder(item.folderId);
+            // D99：按目录 id 判 no-op，move 标签写实际落点目录名（复用编号前缀目录时不谎报类目原词）
+            if (from && from.id !== target) {
+              proposal.push({
+                type: "move",
+                bookmarkId: item.id,
+                bookmarkTitle: item.title,
+                fromFolder: from.name,
+                toFolder: targetName,
+                plannedFolderId: target,
+              });
+            }
           }
-          const target = this.ensureFolder(categoryName, proposal, opts.createParentId ?? null, opts.allowedFolderIds);
-          const targetName = this.store.getFolder(target)?.name ?? categoryName;
-          const from = this.store.getFolder(item.folderId);
-          // D99：按目录 id 判 no-op，move 标签写实际落点目录名（复用编号前缀目录时不谎报类目原词）
-          if (from && from.id !== target) {
-            proposal.push({
-              type: "move",
-              bookmarkId: item.id,
-              bookmarkTitle: item.title,
-              fromFolder: from.name,
-              toFolder: targetName,
-              plannedFolderId: target,
-            });
+          // D43 事后隔离：审核单点拒收定位到的肇因项 → 标私密并移入「私人收藏」，整次整理不再因它失败
+          quarantined.push(...isolated);
+          for (const item of isolated) {
+            proposal.push(this.markPrivateView(item, proposal));
           }
+          llmFailed += unprocessed.length;
+        } catch (err) {
+          // LLM 故障/限流/返回无效：本批保持原位并如实说明，其余批次不受牵连
+          llmFailed += slice.length;
+          console.warn("[organize] llm classify failed:", String(err).slice(0, 160));
         }
-        // D43 事后隔离：审核单点拒收定位到的肇因项 → 标私密并移入「私人收藏」，整次整理不再因它失败
-        quarantined = isolated;
-        for (const item of isolated) {
-          proposal.push(this.markPrivateView(item, proposal));
-        }
-      } catch (err) {
-        // LLM 故障/限流/返回无效：规则结果已入 proposal，其余保持原位并如实说明
-        llmFailed = pending.length;
-        console.warn("[organize] llm classify failed:", String(err).slice(0, 160));
       }
     }
 
@@ -516,8 +527,10 @@ export class OrganizeService {
    * - 正常批次：一次调用返回全部结果（index 为本批内相对序号）。
    * - 审核类错误（isLlmContentModeration）：批量 >1 → 对半拆成两次串行重试（预算封顶
    *   MAX_ISOLATE_CALLS，防雪崩）；批量 =1 → 该条即肇因项，隔离返回。
-   * - 预算耗尽：本块放弃（不隔离、不误伤），已收集的分块结果照常返回。
-   * - 非审核错误（故障/限流）原样上抛，由调用方按旧语义整批保持原位。
+   *   D104：预算只计「拒收后的二分定位调用」——正常批次调用不计入，否则 D104 分批后
+   *   第一批就会把预算烧光，后续批次的毒丸再也无法隔离。
+   * - 预算耗尽：本块放弃（不隔离、不误伤），放弃条目进 unprocessed 如实上报（不再静默消失）。
+   * - 非审核错误（故障/限流）原样上抛，由调用方按批保持原位并计入失败。
    */
   private async classifyPending(
     llm: LlmClient,
@@ -528,10 +541,14 @@ export class OrganizeService {
     budget: { calls: number },
     folderContext?: string,
     scopeLabel?: string,
-  ): Promise<{ classified: Array<{ item: PendingItem; category: string }>; quarantined: PendingItem[] }> {
-    if (items.length === 0) return { classified: [], quarantined: [] };
+  ): Promise<{
+    classified: Array<{ item: PendingItem; category: string }>;
+    quarantined: PendingItem[];
+    /** 隔离预算耗尽时放弃的条目：调用方计入 llmFailed（D104：失败必须可数） */
+    unprocessed: PendingItem[];
+  }> {
+    if (items.length === 0) return { classified: [], quarantined: [], unprocessed: [] };
     try {
-      budget.calls++;
       const out = await llm.chatJson<{
         results: Array<{ index: number; category: string; confidence: number }>;
       }>([
@@ -566,23 +583,25 @@ export class OrganizeService {
         }
         classified.push({ item, category: r.category });
       }
-      return { classified, quarantined: [] };
+      return { classified, quarantined: [], unprocessed: [] };
     } catch (err) {
       if (!isLlmContentModeration(err)) throw err;
       if (items.length === 1) {
         // 词表漏网的肇因项定位成功：隔离（上层负责标私密 + 移入私人收藏）
-        return { classified: [], quarantined: items };
+        return { classified: [], quarantined: items, unprocessed: [] };
       }
       if (budget.calls >= MAX_ISOLATE_CALLS) {
-        // 隔离预算耗尽：宁可不处理，也不误伤整块
-        return { classified: [], quarantined: [] };
+        // 隔离预算耗尽：宁可不处理，也不误伤整块；条目如实上报为未处理
+        return { classified: [], quarantined: [], unprocessed: items };
       }
+      budget.calls++;
       const mid = Math.ceil(items.length / 2);
       const left = await this.classifyPending(llm, items.slice(0, mid), folderNames, prefs, userRules, budget, folderContext, scopeLabel);
       const right = await this.classifyPending(llm, items.slice(mid), folderNames, prefs, userRules, budget, folderContext, scopeLabel);
       return {
         classified: [...left.classified, ...right.classified],
         quarantined: [...left.quarantined, ...right.quarantined],
+        unprocessed: [...left.unprocessed, ...right.unprocessed],
       };
     }
   }
@@ -651,9 +670,9 @@ export class OrganizeService {
     summary: string;
   } {
     // D103：与「重复」页签同源——store.duplicateGroups 是重复判定的唯一实现
-    // （registrableDomain+title 分组、跳过私密、全库窗口），此处不再自抄第二份。
-    // 此前本处自建分组且 listBookmarks 截前 MAX_SCOPE(500) 条，报告窗口 10000：
-    // 大库里重复组落在 500 条之外 → 报告 7 组、执行 0 组，「合并全部」点了没反应。
+    // （registrableDomain+title 分组、跳过私密；D104 起全库无截断），此处不再自抄第二份。
+    // 此前本处自建分组且只扫最新 500 条，报告却扫 10000：大库重复组落在窗口外
+    // → 报告 7 组、执行 0 组，「合并全部」点了没反应。
     const groups = this.store.duplicateGroups();
     const proposal: OrganizeActionView[] = [];
     for (const g of groups) {
