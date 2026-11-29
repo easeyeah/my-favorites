@@ -29,7 +29,7 @@ import {
   type HealthInfo,
 } from "@/lib/api";
 
-export const TAB_KEYS = ["overview", "bookmarks", "materials", "inbox", "nav", "settings"] as const;
+export const TAB_KEYS = ["overview", "bookmarks", "materials", "nav", "settings"] as const;
 export type TabKey = (typeof TAB_KEYS)[number];
 
 export interface Route {
@@ -187,10 +187,9 @@ export function Shell({
     void syncNotifyStyle(cfg);
   }, [cfg]);
 
-  const badgeOf = (key: TabKey): number | null => {
-    if (key === "inbox") return badges.inbox > 0 ? badges.inbox : null;
-    return null;
-  };
+  // 角标机制保留（refreshBadges 广播钩子仍被各页调用）；当前无挂载点——
+  // 收纳盒待处理数挂在书签库左树「📥 收纳盒」节点上（library 自己计算）
+  const badgeOf = (_key: TabKey): number | null => null;
 
   const navBtn = (key: TabKey, label: string, Icon: typeof House) => {
     const n = badgeOf(key);
@@ -210,10 +209,7 @@ export function Shell({
         <span>{label}</span>
         {n !== null && (
           <span
-            className={cn(
-              "rounded-full px-1.5 text-center text-[10px] leading-4 font-bold",
-              key === "inbox" ? "bg-foreground text-background" : "bg-destructive/10 text-destructive",
-            )}
+            className="rounded-full bg-destructive/10 px-1.5 text-center text-[10px] leading-4 font-bold text-destructive"
           >
             {n}
           </span>

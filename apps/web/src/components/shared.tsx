@@ -63,33 +63,6 @@ export function NumberedPagination({ page, total, pageSize, onPageChange, disabl
 
 // ---------- 分节（首页同款：小标题 + 内容，无边框无卡片） ----------
 
-export function Card({
-  title,
-  right,
-  children,
-  className,
-  bodyClassName,
-}: {
-  title?: ReactNode;
-  right?: ReactNode;
-  children: ReactNode;
-  className?: string;
-  bodyClassName?: string;
-}) {
-  return (
-    <section className={cn("mb-7", className)}>
-      {title !== undefined && (
-        <div className="mb-1.5 flex w-full items-center gap-2 text-sm font-semibold">
-          {/* preflight 把 svg 设为 block，标题内的行内图标需恢复 inline 才与文字同行 */}
-          <span className="min-w-0 flex-1 truncate [&>svg]:inline [&>svg]:translate-y-px">{title}</span>
-          {right}
-        </div>
-      )}
-      <div className={bodyClassName}>{children}</div>
-    </section>
-  );
-}
-
 export function PageHeader({ title, sub, right, icon }: { title: string; sub?: ReactNode; right?: ReactNode; icon?: ReactNode }) {
   return (
     <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -122,50 +95,7 @@ export function todayLabel(): string {
 
 // ---------- 数字卡（全部可钻取，不是死数字——用户已反馈的需求） ----------
 
-export function Stat({
-  num,
-  label,
-  bad,
-  warn,
-  onClick,
-  hint,
-}: {
-  num: number | string;
-  label: string;
-  bad?: boolean;
-  warn?: boolean;
-  onClick?: () => void;
-  hint?: string;
-}) {
-  const clickable = Boolean(onClick);
-  return (
-    <div
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onClick={onClick}
-      onKeyDown={(e) => clickable && e.key === "Enter" && onClick?.()}
-      title={hint}
-      className={cn("tabular py-2 outline-none transition-opacity", clickable && "cursor-pointer hover:opacity-70")}
-    >
-      <div className={cn("text-xl font-semibold", bad && "text-red-500", warn && "text-amber-500")}>{num}</div>
-      <div className="text-muted-foreground mt-0.5 text-xs">{label}</div>
-    </div>
-  );
-}
-
 // ---------- 反馈条（行内 busy 提示；完成/失败用 toast） ----------
-
-export type Msg = { kind: "ok" | "err" | "busy"; text: string } | null;
-
-export function FeedbackBar({ msg }: { msg: Msg }) {
-  if (!msg) return null;
-  const conf = {
-    ok: { icon: <CheckCircle2 className="size-4 shrink-0" />, cls: "text-emerald-600 dark:text-emerald-400" },
-    err: { icon: <AlertCircle className="size-4 shrink-0" />, cls: "text-red-500 dark:text-red-400" },
-    busy: { icon: <Loader2 className="size-4 shrink-0 animate-spin" />, cls: "text-muted-foreground" },
-  }[msg.kind];
-  return <p className={cn("mt-3 flex items-center gap-1.5 text-sm", conf.cls)}>{conf.icon}{msg.text}</p>;
-}
 
 // ---------- Toast（全局右下角，替代散落各页的行内结果条） ----------
 
@@ -473,18 +403,6 @@ export function timeAgo(iso: string | null | undefined): string {
 }
 
 /** ISO 周数（体检报告「第 N 周」用） */
-export function isoWeek(iso: string): number {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return 0;
-  const target = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
-  const dayNum = (target.getUTCDay() + 6) % 7;
-  target.setUTCDate(target.getUTCDate() - dayNum + 3);
-  const firstThursday = new Date(Date.UTC(target.getUTCFullYear(), 0, 4));
-  const firstDayNum = (firstThursday.getUTCDay() + 6) % 7;
-  firstThursday.setUTCDate(firstThursday.getUTCDate() - firstDayNum + 3);
-  return 1 + Math.round((target.getTime() - firstThursday.getTime()) / (7 * 24 * 3600 * 1000));
-}
-
 /** 触发浏览器下载 blob */
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);

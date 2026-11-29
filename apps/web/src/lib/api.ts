@@ -208,7 +208,11 @@ async function apiDownload(cfg: AdminConfig, path: string): Promise<Blob> {
     signal: AbortSignal.timeout(2 * 60_000),
     headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {},
   });
-  if (!res.ok) throw new ApiError(res.status, path, `HTTP ${res.status}`);
+  if (!res.ok) {
+    // D102⑤ 失败可解释：下载类端点的错误体是 JSON（error/hint），人话提示直接可用
+    const err = (await res.json().catch(() => ({}))) as { error?: string; hint?: string };
+    throw new ApiError(res.status, path, err.hint ?? err.error ?? `HTTP ${res.status}`);
+  }
   return res.blob();
 }
 
@@ -648,7 +652,6 @@ export interface NavSiteConfig {
   showSummary?: boolean;
   snapshotBadge?: boolean;
   watermark?: boolean;
-  includeRef?: boolean;
   customCards?: Array<{ title: string; url: string; desc?: string; favicon?: string }>;
 }
 
