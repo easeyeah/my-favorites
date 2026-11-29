@@ -1,6 +1,7 @@
 /**
  * 内容与隐私：隐私规则下发 / 自定义 / 存量清理（A1-1、A1-5）、正文捕获上行与读取、
- * 站点图标回填（/favicon）、服务端补漏抓取（/crawl/run）。
+ * 站点图标回填（/favicon）。服务端补漏抓取端点已下线（§10⑮ 死端点清理：无任何调用方；
+ * 正文补抓由资料扫描与显式转资料承担，漏抓找回由 D63 摘要兜底补扫承担）。
  * 红线②：任何读取 / 抓取前先过隐私判定（pipeline.serverDecide），不是可选步骤。
  */
 import type { Hono } from "hono";
@@ -99,22 +100,5 @@ export function mountContent(api: Hono, ctx: RouteContext): void {
     if (icon && bm) store.updateBookmark(bm.id, { favicon_url: icon });
     return c.json({ favicon_url: icon });
   });
-
-  // ---------- F2.2 服务端补漏抓取 ----------
-  api.post("/crawl/run", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { ids?: string[] };
-    const targets = body.ids?.length
-      ? body.ids.map((id) => store.getBookmark(id)).filter((b) => b !== undefined && !b.materialized_at)
-      : store.bookmarksMissingContent(10);
-    const results: Array<{ id: string; ok: boolean; reason?: string }> = [];
-    for (const bm of targets) {
-      if (!bm) continue;
-      // D70：补抓实现收敛到 pipeline.crawlOne（与收纳盒资料扫描共用；隐私/守卫内聚）
-      const r = await pipeline.crawlOne(bm.id);
-      if (r.ok) void semantic.embedBookmark(bm.id);
-      results.push({ id: bm.id, ok: r.ok, reason: r.reason });
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-    return c.json({ processed: results.length, results });
-  });
 }
+

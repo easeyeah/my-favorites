@@ -1326,7 +1326,6 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   }
 
   // ---------- 维护任务 ----------
-  if (method === "POST" && path === "/crawl/run") return { processed: 5 };
   // D105 失效检测后台任务（演示态）：启动即返回任务快照
   if (method === "POST" && path === "/maintenance/links/run") {
     const body = (ctx.body ?? {}) as { folderId?: string | null };

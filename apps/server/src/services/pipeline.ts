@@ -561,7 +561,7 @@ export class Pipeline {
 
   /**
    * 服务端补抓单条（guardedFetch 500KB/25s 预算 → l2_text → 摘要 → 资料物化）。
-   * /crawl/run 路由与收纳盒资料扫描共用；隐私/网络守卫在本方法内独立判定（不信任上游声明）。
+   * 收纳盒资料扫描与显式转资料共用（原 /crawl/run 路由已下线，§10⑮）；隐私/网络守卫在本方法内独立判定（不信任上游声明）。
    */
   async crawlOne(
     bookmarkId: string,

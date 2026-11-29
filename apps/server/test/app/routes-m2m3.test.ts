@@ -463,15 +463,15 @@ describe("快照配额 + 私密书签 + 迁移回灌", () => {
       headers: { "x-mf-private": "1" },
     });
     expect(withHeader.status).toBe(200);
-    // 抓取拒绝
-    const crawl = (await (
-      await env.app.request("/api/v1/crawl/run", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ids: [bm.id] }),
-      })
-    ).json()) as { results: Array<{ reason: string }> };
-    expect(crawl.results[0]?.reason).toBe("privacy"); // A1-3：隐私拒绝（域/私密书签统一）
+    // 抓取拒绝（/crawl/run 已下线 §10⑮；显式转资料承担同一红线：私密书签内容抓取被拒）
+    const convert = await env.app.request("/api/v1/materials/convert", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ bookmarkId: bm.id }),
+    });
+    expect(convert.status).toBe(400);
+    const convertBody = (await convert.json()) as { hint?: string };
+    expect(convertBody.hint).toBe("privacy_domain"); // A1-3：隐私拒绝（域/私密书签统一）
   });
 
   it("导出 → 导入回灌（迁移工具 round-trip）", async () => {
