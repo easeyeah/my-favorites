@@ -15,6 +15,9 @@ import { newId, now } from "./connection";
 import { SELF_USER_ID } from "./tenancy";
 import { hashPasswordSync } from "../security/password";
 
+/** 令牌死行（已撤销/已过期）保留窗口：与令牌默认 30 天 TTL 同口径，留一个月审计痕迹后删除（D107） */
+export const TOKEN_DEAD_RETENTION_DAYS = 30;
+
 export type UserRole = "admin" | "user";
 
 export interface UserRow {
@@ -230,6 +233,21 @@ export class Registry {
           )
           .all();
     return rows as unknown as TokenRow[];
+  }
+
+  /**
+   * D107：令牌死行保留裁剪——此前只撤销不删除，死行无限累积（真实实例 8 天累积 958 行）。
+   * 只删「已撤销或已过期且超过保留窗口」的死行；未撤销且未过期的令牌（含不过期令牌）永不受影响。
+   * 每日随 startRetentionPrune 执行（registry 是主库部署级状态，不进逐用户循环）。
+   */
+  pruneDeadTokens(nowTs = Date.now()): number {
+    const cutoff = new Date(nowTs - TOKEN_DEAD_RETENTION_DAYS * 86400_000).toISOString();
+    const res = this.db
+      .prepare(
+        "DELETE FROM tokens WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR (expires_at IS NOT NULL AND expires_at < ?)",
+      )
+      .run(cutoff, cutoff);
+    return Number(res.changes);
   }
 
   revokeTokenById(tokenId: string): boolean {

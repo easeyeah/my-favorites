@@ -19,6 +19,15 @@ import type { MaintenanceService } from "../services/maintenance/maintenance";
  */
 export function startRetentionPrune(store: Store, registry?: Registry): void {
   const prune = (): void => {
+    // D107：令牌死行裁剪（主库部署级，一次即可——不在逐用户循环里）
+    if (registry) {
+      try {
+        const deadTokens = registry.pruneDeadTokens();
+        if (deadTokens > 0) console.log(`[retention] pruned ${deadTokens} dead token rows`);
+      } catch (err) {
+        console.error("[retention] token prune failed:", String(err));
+      }
+    }
     const users = registry ? registry.listUserIds() : ["self"];
     for (const uid of users) {
       runAsUser(uid, () => {

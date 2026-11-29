@@ -269,3 +269,37 @@ describe("D58 pruneRetention（保留裁剪）", () => {
     expect(r2.changes + r2.events + r2.idempotency + r2.audit).toBe(0);
   });
 });
+
+describe("D107 死令牌行保留裁剪", () => {
+  it("已撤销/已过期超 30 天删除；窗口内死行与有效令牌保留；幂等可重跑", async () => {
+    env = makeEnv();
+    const reg = env.registry;
+    const mk = (revoke: boolean, ttlHours: number | null = 24 * 30): { token: string; tokenId: string } => {
+      const t = reg.createToken("self", "d107-prune", ttlHours);
+      if (revoke) reg.revokeTokenById(t.tokenId);
+      return t;
+    };
+    const freshDead = mk(true); // 撤销不久 → 保留
+    const oldDead = mk(true); // 撤销且回拨 40 天 → 删
+    const oldExpired = mk(false, 24 * 30); // 过期且回拨 40 天 → 删
+    const neverExpires = mk(false, null); // 不过期的有效令牌 → 保留
+    const db = reg.db;
+    const old = new Date(Date.now() - 40 * 86400_000).toISOString();
+    db.prepare("UPDATE tokens SET revoked_at = ? WHERE token_id = ?").run(old, oldDead.tokenId);
+    db.prepare("UPDATE tokens SET expires_at = ? WHERE token_id = ?").run(old, oldExpired.tokenId);
+
+    const pruned = reg.pruneDeadTokens();
+    expect(pruned).toBe(2);
+    const ids = (): string[] =>
+      (db.prepare("SELECT token_id FROM tokens WHERE label = 'd107-prune'").all() as Array<{ token_id: string }>).map((r) => r.token_id);
+    const left = ids();
+    expect(left).toContain(freshDead.tokenId);
+    expect(left).toContain(neverExpires.tokenId);
+    expect(left).not.toContain(oldDead.tokenId);
+    expect(left).not.toContain(oldExpired.tokenId);
+    // 有效令牌仍可鉴权
+    expect(reg.resolveToken(neverExpires.token)).toBeDefined();
+    // 幂等重跑：0
+    expect(reg.pruneDeadTokens()).toBe(0);
+  });
+});
