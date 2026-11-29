@@ -21,6 +21,7 @@ import {
 } from "@mf/shared";
 import { isLlmContentModeration } from "@mf/ai/llm-client";
 import { sha256Text } from "./hash";
+import { classifyByPrototypes, isExcludedPrototype, type PrototypeEntry } from "./proto-classify";
 import type { BookmarkRow, OrganizeTaskItemRow, OrganizeTaskRow, Store } from "./store";
 
 /** 单次主题发现的条目上限（并按模型上下文预算约束） */
@@ -383,6 +384,18 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
   const verdicts = new Map<string, RawVerdict>();
   const known: string[] = [];
   let analyzed = 0;
+  // D97 原型候选缩圈（一次性装配；无嵌入条目自然跳过，不阻塞主链路）
+  let protoEntries: PrototypeEntry[] | null = null;
+  const protoHintsFor = (bookmarkId: string): string[] => {
+    if (protoEntries === null) {
+      protoEntries = store.getFolderPrototypes().filter((p) => !isExcludedPrototype(p.name));
+    }
+    const emb = store.getBookmarkEmbedding(bookmarkId);
+    if (!emb) return [];
+    const verdict = classifyByPrototypes(emb.vec, protoEntries, { minMembers: 5, topN: 3 });
+    return verdict.top.map((t) => t.path);
+  };
+
   for (const batch of chunk(usable, PLAN_BATCH)) {
     await host.checkpoint();
     host.note(`正在归纳内容主题 · ${analyzed} / ${usable.length}`);
@@ -402,6 +415,7 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
                 url: safeUrl(bm.url_canonical),
                 description: (bm.description ?? "").slice(0, 200),
                 summary: typeof cache?.l1_summary === "string" ? cache.l1_summary.slice(0, 200) : "",
+                ...(protoHintsFor(bm.id).length > 0 ? { protoCandidates: protoHintsFor(bm.id) } : {}),
               };
             }),
           ),

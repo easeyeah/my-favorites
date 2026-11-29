@@ -390,6 +390,33 @@ export function startMaterialConversionSweep(
   setInterval(kick, 60_000);
 }
 
+/** D97：嵌入缺失/指纹失配补扫 + 原型重算（启动+每分钟涓流；无 EMBED 配置零开销）。 */
+export function startEmbeddingProtoSweep(
+  svc: {
+    sweepOnce(limit?: number): Promise<{ embedded: number; prototypes: number }>;
+    recomputeDirty(limit?: number): Promise<number>;
+  },
+  registry?: Registry,
+): void {
+  const kick = (): void => {
+    for (const uid of registry ? registry.listUserIds() : ["self"]) {
+      runAsUser(uid, () => {
+        void svc
+          .sweepOnce(40)
+          .then(async (r) => {
+            const protos = await svc.recomputeDirty(50);
+            if (r.embedded > 0 || protos > 0) {
+              console.log(`[embed-proto] embedded ${r.embedded}, prototypes ${protos}`);
+            }
+          })
+          .catch((err) => console.error("[embed-proto] sweep failed:", String(err).slice(0, 160)));
+      });
+    }
+  };
+  kick();
+  setInterval(kick, 60_000);
+}
+
 /** 进程内调度器（自建端 compose 通过 env 启用；默认关闭便于测试） */
 export function startScheduler(
   store: Store,

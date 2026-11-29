@@ -9,9 +9,10 @@ import { Pipeline } from "./pipeline";
 import { OrganizeService } from "./organize";
 import { OrganizeTaskService } from "./organize-task";
 import { SemanticService } from "./semantic";
-import { MaintenanceService, startScheduler, startRetentionPrune, startSummaryBackfill, startCategoryBackfill, startClassificationReview, startMaterialConversionSweep } from "./maintenance";
+import { MaintenanceService, startScheduler, startRetentionPrune, startSummaryBackfill, startCategoryBackfill, startClassificationReview, startMaterialConversionSweep, startEmbeddingProtoSweep } from "./maintenance";
 import { backfillMaterials, sweepOrphanCovers } from "./materials";
 import { LlmClient, llmFromEnv } from "@mf/ai/llm-client";
+import { EmbedProtoService, createEmbedFn, embedConfigFromEnv } from "./embed-proto";
 
 const dataDir = process.env.DATA_DIR ?? path.join(process.cwd(), "data");
 
@@ -46,8 +47,12 @@ const llmFor: LlmFor = (purpose) => {
   return envLlm;
 };
 
+const embedCfg = embedConfigFromEnv(); // D97：独立 EMBED_BASE_URL/MODEL/KEY；未配置整层静默跳过
+const embedProto = new EmbedProtoService(store, embedCfg ? createEmbedFn(embedCfg) : null, embedCfg?.model ?? "");
+
 const pipeline = new Pipeline(store, llmFor, {
   syncAi: process.env.MF_SYNC_AI === "1",
+  proto: embedProto, // D97 原型分类钩子
   dataDir, // D61：资料库封面落盘需要 dataDir
 });
 
@@ -88,6 +93,7 @@ startSummaryBackfill(pipeline, registry);
 startCategoryBackfill(pipeline, registry); // D65：资料分类回灌（涓流常驻，无 LLM 零开销）
 startClassificationReview(pipeline, registry); // D77：分类自检 patrol（自动归位一次性复核，无 LLM 零开销）
 startMaterialConversionSweep(pipeline, registry); // D91：新收纳盒入口持久候选，启动恢复+每分钟补扫
+startEmbeddingProtoSweep(embedProto, registry); // D97：嵌入补扫+原型重算（涓流常驻）
 
 // D61 资料库：存量一次性回灌（纯本地分类，零网络）+ 孤儿封面清理（书签删除走 FK 级联，文件无钩子）
 // D67：云端逐用户库回灌

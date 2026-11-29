@@ -778,6 +778,42 @@ export const MIGRATION_V19_MATERIAL_PAGE_VERDICT: Migration = {
   },
 };
 
+/**
+ * v20（D97 智能分类分级路由·第一阶段）：
+ *  - bookmark_embedding：书签向量（bge-m3），独立于 content_cache——99% 书签没有缓存行，
+ *    原型输入必须不依赖缓存存在；input_fingerprint = sha256(标题+描述+正文前600字)，
+ *    正文/标题变更（指纹失配）自动失效重算（D96 page_kind 同模式）；
+ *    fail_reason 落失败可观测（D62 非核心任务三件套）。
+ *  - folder_prototype：目录质心原型（成员向量和归一化）；dirty 由 moveBookmark 与
+ *    sweep 计数核对触发；folder 删除经 FK 级联清理。
+ *  - 消费口径：margin（top1−top2）≥ 阈值才直出；成员 <5 的小目录不参与直出。
+ */
+export const MIGRATION_V20_EMBED_PROTOTYPE: Migration = {
+  version: 20,
+  name: "embedding_prototype",
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS bookmark_embedding (
+        bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks(id) ON DELETE CASCADE,
+        vec TEXT NOT NULL,
+        input_fingerprint TEXT NOT NULL,
+        model TEXT NOT NULL,
+        fail_reason TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS folder_prototype (
+        folder_id TEXT PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
+        vec TEXT NOT NULL,
+        member_count INTEGER NOT NULL DEFAULT 0,
+        dirty INTEGER NOT NULL DEFAULT 0,
+        model TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bookmark_embedding_fingerprint ON bookmark_embedding(input_fingerprint);
+    `);
+  },
+};
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
   BASELINE_MIGRATION,
@@ -799,6 +835,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_V17_MATERIAL_CONVERT,
   MIGRATION_V18_ORGANIZE_TASK,
   MIGRATION_V19_MATERIAL_PAGE_VERDICT,
+  MIGRATION_V20_EMBED_PROTOTYPE,
 ];
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

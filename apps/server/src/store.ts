@@ -604,6 +604,8 @@ export class Store {
     if (!before || before.materialized_at) return undefined;
     // D46：move 变更日志由 updateBookmark(folder_id) 统一记录，此处不再重复
     this.updateBookmark(id, { folder_id: toFolderId });
+    // D97：移动不改变两侧成员计数（计数兜底抓不到），显式置脏新旧目录原型
+    if (before.folder_id !== toFolderId) this.markPrototypesDirty([before.folder_id, toFolderId]);
     return before;
   }
 
@@ -976,6 +978,136 @@ export class Store {
          page_kind_at = ?, page_kind_via = ? WHERE bookmark_id = ?`,
       )
       .run(kind, fingerprint, confidence, now(), via, bookmarkId);
+  }
+
+  // ==================== D97 嵌入与目录原型（独立于 content_cache：99% 书签无缓存行） ====================
+
+  setBookmarkEmbedding(bookmarkId: string, vec: number[], fingerprint: string, model: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO bookmark_embedding (bookmark_id, vec, input_fingerprint, model, fail_reason, updated_at)
+         VALUES (?,?,?,?,NULL,?) ON CONFLICT(bookmark_id) DO UPDATE SET
+         vec=excluded.vec, input_fingerprint=excluded.input_fingerprint, model=excluded.model,
+         fail_reason=NULL, updated_at=excluded.updated_at`,
+      )
+      .run(bookmarkId, JSON.stringify(vec), fingerprint, model, now());
+  }
+
+  setBookmarkEmbeddingFail(bookmarkId: string, reason: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO bookmark_embedding (bookmark_id, vec, input_fingerprint, model, fail_reason, updated_at)
+         VALUES (?, '[]', '', '', ?, ?) ON CONFLICT(bookmark_id) DO UPDATE SET
+         fail_reason=excluded.fail_reason, updated_at=excluded.updated_at`,
+      )
+      .run(bookmarkId, reason.slice(0, 160), now());
+  }
+
+  getBookmarkEmbedding(bookmarkId: string): { vec: number[]; fingerprint: string; model: string } | undefined {
+    const row = this.db
+      .prepare("SELECT vec, input_fingerprint, model FROM bookmark_embedding WHERE bookmark_id = ?")
+      .get(bookmarkId) as { vec: string; input_fingerprint: string; model: string } | undefined;
+    if (!row || !row.input_fingerprint) return undefined;
+    try {
+      return { vec: JSON.parse(row.vec) as number[], fingerprint: row.input_fingerprint, model: row.model };
+    } catch {
+      return undefined;
+  }
+  }
+
+  /** 候选：非私密/未转资料/未归档书签 + 现有嵌入指纹（JS 侧比对失配/缺失），上限放大给调用方过滤 */
+  embeddingCandidates(limit: number): Array<{ id: string; title: string; description: string | null; excerpt: string | null; fingerprint: string | null }> {
+    return this.db
+      .prepare(
+        `SELECT b.id, b.title, b.description, substr(COALESCE(cc.l2_text,''),1,600) AS excerpt,
+                be.input_fingerprint AS fingerprint
+         FROM bookmarks b
+         LEFT JOIN content_cache cc ON cc.bookmark_id = b.id
+         LEFT JOIN bookmark_embedding be ON be.bookmark_id = b.id
+         WHERE b.is_private = 0 AND b.materialized_at IS NULL AND b.archived_into IS NULL
+           AND b.status != 'archived'
+         ORDER BY b.created_at DESC, b.id LIMIT ?`,
+      )
+      .all(limit) as unknown as Array<{ id: string; title: string; description: string | null; excerpt: string | null; fingerprint: string | null }>;
+  }
+
+  /** 原型置脏（占位行 vec='[]'，重算前不会被消费——消费侧按 member_count>0 过滤） */
+  markPrototypesDirty(folderIds: Array<string | null | undefined>): void {
+    const ids = [...new Set(folderIds.filter((x): x is string => typeof x === "string"))];
+    for (const folderId of ids) {
+      this.db
+        .prepare(
+          `INSERT INTO folder_prototype (folder_id, vec, member_count, dirty, model, updated_at)
+           VALUES (?, '[]', 0, 1, '', ?) ON CONFLICT(folder_id) DO UPDATE SET dirty=1, updated_at=excluded.updated_at`,
+        )
+        .run(folderId, now());
+    }
+  }
+
+  getDirtyPrototypeFolders(limit: number): string[] {
+    return (
+      this.db
+        .prepare("SELECT folder_id FROM folder_prototype WHERE dirty = 1 LIMIT ?")
+        .all(limit) as Array<{ folder_id: string }>
+    ).map((r) => r.folder_id);
+  }
+
+  setPrototype(folderId: string, vec: number[], memberCount: number, model: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO folder_prototype (folder_id, vec, member_count, dirty, model, updated_at)
+         VALUES (?,?,?,0,?,?) ON CONFLICT(folder_id) DO UPDATE SET
+         vec=excluded.vec, member_count=excluded.member_count, dirty=0, model=excluded.model,
+         updated_at=excluded.updated_at`,
+      )
+      .run(folderId, JSON.stringify(vec), memberCount, model, now());
+  }
+
+  /** 全量原型（排除系统收纳盒；私密收藏 exclusion 与成员门槛由消费侧按语义决定） */
+  getFolderPrototypes(): Array<{ folderId: string; name: string; path: string; vec: number[]; memberCount: number }> {
+    const rows = this.db
+      .prepare(
+        `WITH RECURSIVE fp(id, path) AS (
+           SELECT id, name FROM folders WHERE parent_id IS NULL
+           UNION ALL
+           SELECT f.id, fp.path || ' / ' || f.name FROM folders f JOIN fp ON f.parent_id = fp.id
+         )
+         SELECT fp2.folder_id, f.name, fp.path, fp2.vec, fp2.member_count
+         FROM folder_prototype fp2
+         JOIN folders f ON f.id = fp2.folder_id
+         JOIN fp ON fp.id = f.id
+         WHERE f.is_system_inbox != 1 AND fp2.member_count > 0`,
+      )
+      .all() as unknown as Array<{ folder_id: string; name: string; path: string; vec: string; member_count: number }>;
+    return rows.flatMap((r) => {
+      try {
+        const vec = JSON.parse(r.vec) as number[];
+        if (!Array.isArray(vec) || vec.length === 0) return [];
+        return [{ folderId: r.folder_id, name: r.name, path: r.path, vec, memberCount: r.member_count }];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /** 目录成员向量（原型质心输入）：排除私密/已转资料/软归档 */
+  getPrototypeMemberVectors(folderId: string): number[][] {
+    const rows = this.db
+      .prepare(
+        `SELECT be.vec FROM bookmark_embedding be
+         JOIN bookmarks b ON b.id = be.bookmark_id
+         WHERE b.folder_id = ? AND b.is_private = 0
+           AND b.materialized_at IS NULL AND b.archived_into IS NULL AND b.status != 'archived'`,
+      )
+      .all(folderId) as unknown as Array<{ vec: string }>;
+    return rows.flatMap((r) => {
+      try {
+        const vec = JSON.parse(r.vec) as number[];
+        return Array.isArray(vec) && vec.length > 0 ? [vec] : [];
+      } catch {
+        return [];
+      }
+    });
   }
 
   bookmarksMissingContent(limit = 20): BookmarkRow[] {

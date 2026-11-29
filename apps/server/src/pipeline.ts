@@ -23,6 +23,7 @@ import { fetchMaterialCover, saveCoverFile } from "./materials";
 import { guardedFetch, fetchGuardConfigFromEnv, type FetchGuardConfig } from "./fetch-guard";
 import { currentUserId, runAsUser } from "./tenancy";
 import { sha256Text } from "./hash";
+import type { ProtoHooks } from "./embed-proto";
 
 export interface SuggestResult {
   category: string;
@@ -96,6 +97,8 @@ export class Pipeline {
     private llmFor: (purpose: "organize" | "summarize" | "embedding") => LlmClient | null,
     private opts: {
       syncAi?: boolean;
+      /** D97 原型分类钩子（未配置 EMBED_* 时为 null，整层跳过） */
+      proto?: ProtoHooks;
       dataDir?: string;
       guardConfig?: FetchGuardConfig;
       /** 测试缝：默认真实出站 fetchMaterialCover（loopback 属内置隐私域，集成测试注入替身） */
@@ -240,6 +243,8 @@ export class Pipeline {
       if (this.opts.syncAi) await this.materialize(input.bookmarkId, input.ogImage);
       else void this.materialize(input.bookmarkId, input.ogImage);
     }
+    // D97 嵌入即时通道（fire-and-forget；涓流 sweep 兜底缺失/失配）
+    this.opts.proto?.enqueue(input.bookmarkId);
     const summarized = await this.maybeSummarize(input.bookmarkId);
     return { summarized };
   }
@@ -1115,7 +1120,7 @@ export class Pipeline {
   }> {
     const moved: Array<{ id: string; to: string; source: string }> = [];
     const left: Array<{ id: string; reason: string }> = [];
-    const pending: Array<{ id: string; title: string; url: string }> = [];
+    const pending: Array<{ id: string; title: string; url: string; hints?: string[] }> = [];
     const queued: string[] = [];
     const mediaJobs: Array<{ id: string }> = [];
     const db = this.store.db;
@@ -1188,6 +1193,58 @@ export class Pipeline {
     }
 
     this.enqueueInboxScan(mediaJobs);
+    // ---------- 阶段一·五（D97）：原型 margin 直出 + top-3 候选注入（未配置嵌入则整层跳过） ----------
+    const proto = this.opts.proto;
+    if (proto?.available()) {
+      const directMoves: Array<{ id: string; toPath: string; folderId: string }> = [];
+      for (const p of pending) {
+        const verdict = proto.classify(p.id);
+        if (!verdict) continue;
+        if (verdict.direct && verdict.top[0]) {
+          directMoves.push({ id: p.id, toPath: verdict.top[0].path, folderId: verdict.top[0].folderId });
+        } else if (verdict.top.length > 0) {
+          // 缩圈：把原型 top-3 路径交给 LLM 做小范围终审
+          p.hints = verdict.top.map((t) => t.path);
+        }
+      }
+      if (directMoves.length > 0) {
+        const versionActionsP: unknown[] = [];
+        db.exec("BEGIN");
+        try {
+          let versionIdP: string | null = null;
+          for (const mv of directMoves) {
+            const before = this.store.moveBookmark(mv.id, mv.folderId);
+            const after = this.store.getBookmark(mv.id);
+            if (!before || !after || after.folder_id !== mv.folderId) continue;
+            versionActionsP.push({
+              type: "move",
+              bookmarkId: mv.id,
+              fromFolderId: before.folder_id,
+              toFolderId: mv.folderId,
+              revisionAfter: after.content_revision ?? 1,
+              meta: "inbox_proto",
+            });
+            enqueueMirrorMoves(this.store, mv.id, mv.folderId, opts.deviceId);
+            moved.push({ id: mv.id, to: mv.toPath, source: "proto" });
+          }
+          if (versionActionsP.length > 0) {
+            versionIdP = this.store.saveVersion(null, versionActionsP);
+            for (const m of moved.filter((x) => x.source === "proto")) {
+              this.store.upsertInboxState(m.id, "placed", null, m.to, 0);
+              if (versionIdP) this.store.setInboxStateVersion(m.id, versionIdP);
+            }
+          }
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      }
+      const movedIds = new Set(moved.filter((x) => x.source === "proto").map((x) => x.id));
+      for (let i = pending.length - 1; i >= 0; i--) {
+        if (movedIds.has(pending[i]!.id)) pending.splice(i, 1);
+      }
+    }
     const llm = this.llmFor("organize");
     // 无 LLM：pending 项明确标注原因留在收件箱（永不丢书签）；重试计数 +1，超限转人工（ambiguous）
     if (!llm) {
@@ -1218,12 +1275,18 @@ export class Pipeline {
               '你是书签分类助手。现有目录（格式「路径：代表书签」——按代表书签归纳各目录的实际收录范围，不要仅凭目录名字面猜测；category 填目录名，即路径最后一段）：\n' +
               folderContext +
               (prefs.length > 0 ? `\n用户常用目录（优先参考）：${JSON.stringify(prefs)}` : "") +
+              "\n条目携带 protoCandidates（原型向量匹配的最可能目录，按可靠度降序）时优先在候选中判断；但原型只按标题相似度，仅供参考，明确不合适可越过。" +
               '\n为每条书签选择最合适的目录：优先使用现有目录；仅当确实没有合适目录时才建议新目录，且新目录名必须通用宽泛（如「视频」「开发」，禁止具体项目名/一次性词语）。只返回 JSON：{"results":[{"index":0,"category":"...","confidence":0.0}]}，confidence∈[0,1]。',
           },
           {
             role: "user",
             content: JSON.stringify(
-              pending.map((p, i) => ({ index: i, title: p.title, url: p.url })),
+              pending.map((p, i) => ({
+                index: i,
+                title: p.title,
+                url: p.url,
+                ...(p.hints && p.hints.length > 0 ? { protoCandidates: p.hints } : {}),
+              })),
             ),
           },
         ]);
