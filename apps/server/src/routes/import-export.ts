@@ -141,54 +141,33 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
     let restored = 0;
     let skipped = 0;
     for (const f of body.folders ?? []) {
-      const exists = store.getFolder(String(f.id));
-      if (!exists) {
-        store.db
-          .prepare(
-            "INSERT OR IGNORE INTO folders (id, parent_id, name, sort, source, is_system_inbox, created_at) VALUES (?,?,?,?,?,?,?)",
-          )
-          .run(
-            String(f.id),
-            f.parent_id ?? null,
-            String(f.name),
-            Date.now() % 1e9,
-            f.source ?? "imported",
-            f.is_system_inbox ?? 0,
-            now(),
-          );
-      }
+      store.insertImportedFolder({
+        id: String(f.id),
+        parent_id: f.parent_id ?? null,
+        name: String(f.name),
+        source: f.source ?? "imported",
+        is_system_inbox: f.is_system_inbox ?? 0,
+      });
     }
     for (const b of body.bookmarks) {
-      const id = String(b.id);
-      if (store.getBookmark(id)) {
-        skipped++;
-        continue;
-      }
-      try {
-        store.db
-          .prepare(
-            "INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, description, status, favicon_url, cover_url, added_at, last_checked_at, pinned, is_private, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          )
-          .run(
-            id,
-            String(b.folder_id),
-            String(b.url_raw),
-            String(b.url_canonical),
-            String(b.title),
-            (b.description as string | null) ?? null,
-            (b.status as string) ?? "normal",
-            (b.favicon_url as string | null) ?? null,
-            (b.cover_url as string | null) ?? null,
-            String(b.added_at),
-            (b.last_checked_at as string | null) ?? null,
-            Number(b.pinned ?? 0),
-            Number(b.is_private ?? 0),
-            String(b.created_at ?? now()),
-          );
-        restored++;
-      } catch {
-        skipped++;
-      }
+      const inserted = store.insertImportedBookmark({
+        id: String(b.id),
+        folder_id: String(b.folder_id),
+        url_raw: String(b.url_raw),
+        url_canonical: String(b.url_canonical),
+        title: String(b.title),
+        description: (b.description as string | null) ?? null,
+        status: (b.status as string) ?? "normal",
+        favicon_url: (b.favicon_url as string | null) ?? null,
+        cover_url: (b.cover_url as string | null) ?? null,
+        added_at: String(b.added_at),
+        last_checked_at: (b.last_checked_at as string | null) ?? null,
+        pinned: Number(b.pinned ?? 0),
+        is_private: Number(b.is_private ?? 0),
+        created_at: String(b.created_at ?? now()),
+      });
+      if (inserted) restored++;
+      else skipped++;
     }
     return c.json({ restored, skipped });
   });

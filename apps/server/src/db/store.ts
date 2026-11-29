@@ -968,6 +968,60 @@ export class Store {
     return { total: row.total, dead: row.dead ?? 0, suspect: row.suspect ?? 0 };
   }
 
+  /** D73 迁移回灌：目录按导出原样直插（保留原 id；已存在跳过，sort 用时间片保持导入顺序） */
+  insertImportedFolder(f: { id: string; parent_id: string | null; name: string; source?: string; is_system_inbox?: number }): void {
+    if (this.getFolder(f.id)) return;
+    this.db
+      .prepare(
+        "INSERT OR IGNORE INTO folders (id, parent_id, name, sort, source, is_system_inbox, created_at) VALUES (?,?,?,?,?,?,?)",
+      )
+      .run(f.id, f.parent_id, f.name, Date.now() % 1e9, f.source ?? "imported", f.is_system_inbox ?? 0, now());
+  }
+
+  /** D73 迁移回灌：书签按导出原样直插（保留原 id/时间；主键或约束冲突 = 已存在，返回 false 由调用方计 skipped） */
+  insertImportedBookmark(b: {
+    id: string;
+    folder_id: string;
+    url_raw: string;
+    url_canonical: string;
+    title: string;
+    description: string | null;
+    status: string;
+    favicon_url: string | null;
+    cover_url: string | null;
+    added_at: string;
+    last_checked_at: string | null;
+    pinned: number;
+    is_private: number;
+    created_at: string;
+  }): boolean {
+    try {
+      this.db
+        .prepare(
+          "INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, description, status, favicon_url, cover_url, added_at, last_checked_at, pinned, is_private, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          b.id,
+          b.folder_id,
+          b.url_raw,
+          b.url_canonical,
+          b.title,
+          b.description,
+          b.status,
+          b.favicon_url,
+          b.cover_url,
+          b.added_at,
+          b.last_checked_at,
+          b.pinned,
+          b.is_private,
+          b.created_at,
+        );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // ---------- content_cache ----------
   upsertCache(input: {
     bookmarkId: string;
@@ -1557,6 +1611,53 @@ export class Store {
       .get(id) as { cover_path: string | null; cover_mime: string | null } | undefined;
     if (!row?.cover_path || !row.cover_mime) return undefined;
     return { relPath: row.cover_path, mime: row.cover_mime };
+  }
+
+  /**
+   * 移出资料库一步完成（D100 修订）：软删资料 + 隐藏态书签同事务恢复回原目录。
+   * 封面相对路径在事务前读出随结果返回——文件由调用方在提交后删除
+   * （文件系统与 DB 本就非同一事务；删除失败留孤儿文件，启动清扫兜底，不回滚用户动作）。
+   */
+  dismissMaterialEntry(
+    id: string,
+  ): { status: "ok"; restoredBookmark: boolean; coverRelPath: string | null } | { status: "not_found" | "restore_conflict" } {
+    const existing = this.getMaterial(id);
+    if (!existing) return { status: "not_found" };
+    const bookmarkId = String(existing.bookmark_id);
+    const wasMaterialized = Boolean(this.getBookmark(bookmarkId)?.materialized_at);
+    const coverRelPath = this.getMaterialCoverPath(id)?.relPath ?? null;
+    this.db.exec("BEGIN");
+    try {
+      if (wasMaterialized && !this.restoreMaterialBookmark(bookmarkId)) {
+        this.db.exec("ROLLBACK");
+        return { status: "restore_conflict" };
+      }
+      if (!this.dismissMaterial(id)) {
+        this.db.exec("ROLLBACK");
+        return { status: "not_found" };
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return { status: "ok", restoredBookmark: wasMaterialized, coverRelPath };
+  }
+
+  /** D91 恢复为书签：隐藏态书签回原目录（restoreMaterialBookmark 内已清 inbox 转资料版本），单事务 */
+  restoreMaterialEntry(bookmarkId: string): "ok" | "already_bookmark" {
+    this.db.exec("BEGIN");
+    try {
+      if (!this.restoreMaterialBookmark(bookmarkId)) {
+        this.db.exec("ROLLBACK");
+        return "already_bookmark";
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return "ok";
   }
 
   /** 清空封面引用（文件删除后调用） */
@@ -2741,6 +2842,11 @@ export class Store {
     }
   }
 
+  /** 发布校验失败时回滚刚新建的空站点壳（默认私有红线：无内容不留站点） */
+  deleteNavSiteRow(slug: string): void {
+    this.db.prepare("DELETE FROM nav_site WHERE slug = ?").run(slug);
+  }
+
   /** 撤销发布：published=0 + bump revision（旧访问凭证与发布集合同时失效） */
   unpublishNavSite(slug: string): boolean {
     const site = this.getNavSiteFull(slug);
@@ -2847,6 +2953,24 @@ export class Store {
     return this.db
       .prepare("SELECT id, created_at, size, via FROM snapshot WHERE bookmark_id = ? ORDER BY created_at DESC")
       .all(bookmarkId) as Array<{ id: string; created_at: string; size: number; via: string }>;
+  }
+
+  /** 扩展捕获的 MHTML 快照落行（文件已由路由层写入 DATA_DIR/snapshots/） */
+  insertSnapshot(id: string, bookmarkId: string, filePath: string, size: number): void {
+    this.db
+      .prepare("INSERT INTO snapshot (id, bookmark_id, format, path, size, created_at, via) VALUES (?,?,?,?,?,?,?)")
+      .run(id, bookmarkId, "mhtml", filePath, size, new Date().toISOString(), "extension_mhtml");
+  }
+
+  /** 快照受控访问行：归属书签的 URL/标题/私密位随行返回（view 与 download 共用，先过隐私判定） */
+  getSnapshotWithBookmark(
+    id: string,
+  ): { id: string; path: string; title: string; url_canonical: string; is_private: number } | undefined {
+    return this.db
+      .prepare(
+        "SELECT s.id, s.path, b.title, b.url_canonical, b.is_private FROM snapshot s JOIN bookmarks b ON b.id = s.bookmark_id WHERE s.id = ?",
+      )
+      .get(id) as { id: string; path: string; title: string; url_canonical: string; is_private: number } | undefined;
   }
 
   /** 站点化分析：写回单条 site_type（D30/D31；分析是投影，不改其它书签数据） */

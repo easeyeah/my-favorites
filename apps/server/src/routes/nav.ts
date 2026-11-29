@@ -127,7 +127,7 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
       if (String(err).includes("empty_publication_scope")) {
         // 未选择任何内容：拒绝发布并回滚新建的空站点（默认私有红线）
         if (!body.slug) {
-          store.db.prepare("DELETE FROM nav_site WHERE slug = ?").run(slug);
+          store.deleteNavSiteRow(slug);
         }
         return c.json({ error: "empty_publication_scope", hint: "发布前必须显式选择书签或目录" }, 400);
       }

@@ -45,11 +45,7 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
     mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `${id}.mhtml`);
     writeFileSync(file, Buffer.from(buf));
-    store.db
-      .prepare(
-        "INSERT INTO snapshot (id, bookmark_id, format, path, size, created_at, via) VALUES (?,?,?,?,?,?,?)",
-      )
-      .run(id, bookmarkId, "mhtml", file, buf.byteLength, new Date().toISOString(), "extension_mhtml");
+    store.insertSnapshot(id, bookmarkId, file, buf.byteLength);
     return c.json({ id, size: buf.byteLength, usageBytes: store.snapshotUsageBytes() }, 201);
   });
 
@@ -63,11 +59,7 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
   });
 
   api.get("/snapshots/:id/view", (c) => {
-    const row = store.db
-      .prepare("SELECT s.*, b.url_canonical, b.title, b.is_private FROM snapshot s JOIN bookmarks b ON b.id = s.bookmark_id WHERE s.id = ?")
-      .get(c.req.param("id")) as
-      | { id: string; path: string; title: string; url_canonical: string; is_private: number }
-      | undefined;
+    const row = store.getSnapshotWithBookmark(c.req.param("id"));
     if (!row) return c.json({ error: "not_found" }, 404);
     // 隐私域/私密书签：下载执行隐私检查（A4-5），查看同样受控
     const decision = pipeline.serverDecide("snapshot", row.url_canonical, {
@@ -93,11 +85,7 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
 
   // 受控下载：鉴权（API 中间件已保证）+ 隐私检查 + attachment（不内联执行）
   api.get("/snapshots/:id/download", (c) => {
-    const row = store.db
-      .prepare("SELECT s.*, b.url_canonical, b.is_private FROM snapshot s JOIN bookmarks b ON b.id = s.bookmark_id WHERE s.id = ?")
-      .get(c.req.param("id")) as
-      | { id: string; path: string; url_canonical: string; is_private: number }
-      | undefined;
+    const row = store.getSnapshotWithBookmark(c.req.param("id"));
     if (!row) return c.json({ error: "not_found" }, 404);
     const decision = pipeline.serverDecide("snapshot", row.url_canonical, {
       isPrivateBookmark: row.is_private === 1,

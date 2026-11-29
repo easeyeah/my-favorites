@@ -123,30 +123,13 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
   // 取代旧的「先恢复再移出」两步约束（防书签滞留隐藏态的初衷不变，用户意图不再拆两半）。
   api.delete("/materials/:id", (c) => {
     const id = c.req.param("id");
-    const existing = store.getMaterial(id);
-    if (!existing) return c.json({ error: "not_found" }, 404);
-    const bookmarkId = String(existing.bookmark_id);
-    const bm = store.getBookmark(bookmarkId);
-    const wasMaterialized = Boolean(bm?.materialized_at);
-    const ref = store.getMaterialCoverPath(id);
-    const db = store.db;
-    db.exec("BEGIN");
-    try {
-      if (wasMaterialized && !store.restoreMaterialBookmark(bookmarkId)) {
-        db.exec("ROLLBACK");
-        return c.json({ error: "restore_conflict" }, 409);
-      }
-      if (!store.dismissMaterial(id)) {
-        db.exec("ROLLBACK");
-        return c.json({ error: "not_found" }, 404);
-      }
-      if (ref) removeCoverFile(dataDir, ref.relPath);
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
+    const result = store.dismissMaterialEntry(id);
+    if (result.status !== "ok") {
+      return c.json({ error: result.status }, result.status === "restore_conflict" ? 409 : 404);
     }
-    return c.json({ ok: true, restoredBookmark: wasMaterialized });
+    // 封面文件清理（removeCoverFile 自吞缺失/越界异常，不会让已提交的移出回滚）
+    if (result.coverRelPath) removeCoverFile(dataDir, result.coverRelPath);
+    return c.json({ ok: true, restoredBookmark: result.restoredBookmark });
   });
 
   // D91 恢复为书签：转资料条目回到书签体系（资料保留 = 双份并存，与主动收藏一致），
@@ -159,20 +142,7 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
     const bm = store.getBookmark(bookmarkId);
     if (!bm) return c.json({ error: "not_found" }, 404);
     if (!bm.materialized_at) return c.json({ error: "already_bookmark" }, 409);
-    const db = store.db;
-    db.exec("BEGIN");
-    try {
-      const restored = store.restoreMaterialBookmark(bookmarkId);
-      if (!restored) {
-        db.exec("ROLLBACK");
-        return c.json({ error: "already_bookmark" }, 409);
-      }
-      store.setInboxConvertVersion(bookmarkId, null);
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
+    if (store.restoreMaterialEntry(bookmarkId) !== "ok") return c.json({ error: "already_bookmark" }, 409);
     return c.json({ ok: true });
   });
 
