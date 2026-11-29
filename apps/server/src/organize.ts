@@ -23,7 +23,15 @@
  *    撤销同时入队反向镜像操作（撤销与镜像同事务，崩溃无空窗）；
  *  - 隐私重查：LLM 等待期间用户新增隐私规则或设私密 → 结果丢弃（原因码 stale_policy）。
  */
-import { canonicalizeUrl, classifyByRules, isPrivacyDomain, isSensitiveHost, PRIVATE_FOLDER_NAME } from "@mf/shared";
+import {
+  canonicalizeUrl,
+  classifyByRules,
+  isPrivacyDomain,
+  isSensitiveHost,
+  matchCategoryFolderGlobally,
+  matchFolderByCodePrefix,
+  PRIVATE_FOLDER_NAME,
+} from "@mf/shared";
 import { isLlmContentModeration, type LlmClient } from "@mf/ai/llm-client";
 import type { Store, BookmarkRow } from "./store";
 import { now, newId } from "./db";
@@ -408,14 +416,16 @@ export class OrganizeService {
         // 目录级整理只接受子树内已有目录；规则指向外部目录时保持原位（不跨出子树）
         if (allowedNames && !allowedNames.has(rule.category)) continue;
         const target = this.ensureFolder(rule.category, proposal, opts.createParentId ?? null, opts.allowedFolderIds);
+        const targetName = this.store.getFolder(target)?.name ?? rule.category;
         const from = this.store.getFolder(bm.folder_id);
-        if (from && from.name !== rule.category) {
+        // D99：按目录 id 判 no-op（复用「B 开发」承接「开发」时，同名比较会把已在目标的条目误报成待挪）
+        if (from && from.id !== target) {
           proposal.push({
             type: "move",
             bookmarkId: bm.id,
             bookmarkTitle: bm.title,
             fromFolder: from.name,
-            toFolder: rule.category,
+            toFolder: targetName,
             plannedFolderId: target,
           });
         }
@@ -459,14 +469,16 @@ export class OrganizeService {
             continue;
           }
           const target = this.ensureFolder(categoryName, proposal, opts.createParentId ?? null, opts.allowedFolderIds);
+          const targetName = this.store.getFolder(target)?.name ?? categoryName;
           const from = this.store.getFolder(item.folderId);
-          if (from && from.name !== categoryName) {
+          // D99：按目录 id 判 no-op，move 标签写实际落点目录名（复用编号前缀目录时不谎报类目原词）
+          if (from && from.id !== target) {
             proposal.push({
               type: "move",
               bookmarkId: item.id,
               bookmarkTitle: item.title,
               fromFolder: from.name,
-              toFolder: categoryName,
+              toFolder: targetName,
               plannedFolderId: target,
             });
           }
@@ -595,19 +607,26 @@ export class OrganizeService {
   ): string {
     // D89：目录级整理先按「子树任意深度」解析同名现有目录——此前只查直接子级，
     // 模型返回孙级目录名（如 工作/开发/前端 的「前端」）会在父级下建出重复目录（D55/D71 病灶）。
+    // D99：每层精确名未命中后再试编号前缀归一化唯一匹配（本地已有目录优先，歧义不猜）。
     if (scopeIds) {
-      const inScope = this.store
+      const rows = this.store
         .listFolders()
-        .find((f) => scopeIds.has(f.id) && f.name === name && f.is_system_inbox !== 1);
+        .filter((f) => scopeIds.has(f.id) && f.is_system_inbox !== 1);
+      const inScope = rows.find((f) => f.name === name);
       if (inScope) return inScope.id;
+      const prefixed = matchFolderByCodePrefix(rows, name);
+      if (prefixed) return prefixed.id;
     } else if (parentId) {
-      const sibling = this.store
+      const rows = this.store
         .listFolders()
-        .find((f) => f.parent_id === parentId && f.name === name && f.is_system_inbox !== 1);
+        .filter((f) => f.parent_id === parentId && f.is_system_inbox !== 1);
+      const sibling = rows.find((f) => f.name === name);
       if (sibling) return sibling.id;
+      const prefixed = matchFolderByCodePrefix(rows, name);
+      if (prefixed) return prefixed.id;
     } else {
-      const existing = this.store.findFolderByName(name);
-      if (existing && !existing.is_system_inbox) return existing.id;
+      const existing = matchCategoryFolderGlobally(this.store.listFolders(), name);
+      if (existing) return existing.id;
     }
     // proposal 里已计划创建（同一父级下同名只建一次）
     const planned = proposal.find(

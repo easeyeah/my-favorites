@@ -18,6 +18,8 @@ import {
   canonicalizeUrl,
   classifyByRules,
   classifyMaterialKind,
+  matchFolderByCodePrefix,
+  stripFolderCodePrefix,
 } from "@mf/shared";
 import { isLlmContentModeration } from "@mf/ai/llm-client";
 import { sha256Text } from "./hash";
@@ -317,12 +319,12 @@ function judgeSystem(): string {
 export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: OrganizeTaskItemRow[]): PlanOutcome {
   const { store } = host;
   const subtree = new Set(store.folderSubtreeIds(task.folder_id));
-  const inside = new Map<string, string[]>();
-  const everywhere = new Map<string, string[]>();
+  const insideRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = [];
+  const everywhereRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = [];
   for (const f of store.listFolders()) {
     if (f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME) continue;
-    everywhere.set(f.name, [...(everywhere.get(f.name) ?? []), f.id]);
-    if (subtree.has(f.id)) inside.set(f.name, [...(inside.get(f.name) ?? []), f.id]);
+    everywhereRows.push(f);
+    if (subtree.has(f.id)) insideRows.push(f);
   }
   const nodes = new Map<string, FolderNode>();
   const out: ItemPlan[] = [];
@@ -352,17 +354,32 @@ export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: Organ
       out.push(keep(it, verdict?.warning ? "proto_rejected_memory" : "rule_unmatched"));
       continue;
     }
-    const local = inside.get(rule.category) ?? [];
-    const hits = local.length > 0 ? local : (everywhere.get(rule.category) ?? []);
-    if (hits.length === 0) {
-      out.push(keep(it, "rule_target_not_found"));
-      continue;
+    // D99：统一复用梯子——精确名（子树内优先于全库，多命中=歧义保留不猜）→
+    // 编号前缀归一化唯一匹配（子树内任意深度优先，其次全库顶级，与 pipeline 全库口径一致）。
+    let targetId: string | null = null;
+    let ambiguous = false;
+    const inExact = insideRows.filter((f) => f.name === rule.category);
+    const allExact = everywhereRows.filter((f) => f.name === rule.category);
+    if (inExact.length > 1 || (inExact.length === 0 && allExact.length > 1)) {
+      ambiguous = true;
+    } else if (inExact.length === 1) {
+      targetId = inExact[0]!.id;
+    } else if (allExact.length === 1) {
+      targetId = allExact[0]!.id;
+    } else {
+      targetId =
+        matchFolderByCodePrefix(insideRows, rule.category)?.id ??
+        matchFolderByCodePrefix(everywhereRows.filter((f) => f.parent_id === null), rule.category)?.id ??
+        null;
     }
-    if (hits.length > 1) {
+    if (ambiguous) {
       out.push(keep(it, "ambiguous_target"));
       continue;
     }
-    const targetId = hits[0]!;
+    if (targetId === null) {
+      out.push(keep(it, "rule_target_not_found"));
+      continue;
+    }
     if (bm.folder_id === targetId) {
       out.push(keep(it, "already_placed"));
       continue;
@@ -620,8 +637,12 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
     }
     const norm = (s: string): string => s.toLowerCase().replace(/\s+/g, "");
     const byNorm = new Map<string, string[]>();
+    const byPrefix = new Map<string, string[]>();
     for (const [id, f] of pool) {
       byNorm.set(norm(f.name), [...(byNorm.get(norm(f.name)) ?? []), id]);
+      // D99：编号前缀归一化池（「B1 工具」剥成「工具」）——同名兜底的第二层，唯一才命中
+      const pk = stripFolderCodePrefix(f.name);
+      byPrefix.set(pk, [...(byPrefix.get(pk) ?? []), id]);
     }
     // 模型漏答 place 时的兜底：主题名与来源目录（及其现有子目录）名称毫无共同词元 → 视为无关，建顶级目录。
     // 只看用户自己的目录名——自动整理建过的目录名都是历史主题，算进来会让每个出现过的主题都显得「相关」
@@ -637,11 +658,19 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
       // 模型是否对这个 key 明确回答了「复用谁」——答了 null 也是回答，不能被同名兜底覆盖
       const answered = raw !== undefined && raw.reuseId !== undefined;
       const picked = raw?.reuseId ? String(raw.reuseId) : null;
-      // 同名兜底只在模型没答这个 key 时启用（来源目录里自动整理建的小目录已在候选筛选里排除）
+      // 同名兜底只在模型没答这个 key 时启用（来源目录里自动整理建的小目录已在候选筛选里排除）；
+      // D99：同名归一未命中时再试编号前缀归一化——同为确定性兜底，歧义（多个候选）不猜
       const sameName = byNorm.get(norm(node.name)) ?? [];
+      const prefixHits = sameName.length === 0 ? (byPrefix.get(stripFolderCodePrefix(node.name)) ?? []) : [];
       reuse.set(
         node.key,
-        picked && pool.has(picked) ? picked : !answered && sameName.length === 1 ? sameName[0]! : null,
+        picked && pool.has(picked)
+          ? picked
+          : !answered && sameName.length === 1
+            ? sameName[0]!
+            : !answered && prefixHits.length === 1
+              ? prefixHits[0]!
+              : null,
       );
       if (!node.key.startsWith("s:")) {
         placement.set(node.key, raw?.place === "top" || raw?.place === "inside" ? raw.place : fallbackPlace(node.name));

@@ -848,6 +848,22 @@ describe("D95 粒度控制：新目录至少 3 条同类", () => {
     expect(omitted.to).toBe(omitted.existingId); // 漏答才兜底
   });
 
+  it("D99：模型漏答且同名未命中时，编号前缀目录作确定性兜底（唯一才复用）", async () => {
+    const { client } = scriptedLlm({
+      map: (nodes) =>
+        nodes
+          .filter((n) => n.name !== "购物导购") // 漏答「购物导购」这个 key
+          .map((n) => ({ key: n.key, reuseId: null, place: "top" as const })),
+    });
+    env = makeEnv(client);
+    await ingest([...shoppingOnly()]);
+    env.store.createFolder("B1 购物导购", null, "user"); // 全库唯一剥前缀可承接该主题
+    const existingId = folderByName(await folders(), "B1 购物导购").id;
+    const t = await runTask(folderByName(await folders(), "C 硬件").id);
+    expect(env.store.getBookmark(byTitle(bookmarksSync(), "辣品导购平台").id)?.folder_id).toBe(existingId);
+    expect(t.created_folders).toBe(0); // 复用现有目录，不再另建
+  });
+
   it("与来源目录无关、同类太少的书签不留在原地：归入模型指定的最接近大类（直接放在它下面，不新建目录）", async () => {
     let lifeId = "";
     const { client, calls } = scriptedLlm({
@@ -1254,6 +1270,40 @@ describe("D92/D94 无模型规则降级", () => {
     const amb = await runTask(folderByName(await folders(), "丙").id);
     expect(amb.moved).toBe(0);
     expect((await itemsOf(amb.id, "unchanged")).items[0]).toMatchObject({ reason: "ambiguous_target" });
+  });
+
+  it("D99：规则类目复用编号前缀目录——子树内前缀目录优先于全库，全库前缀歧义保留不猜", async () => {
+    env = makeEnv(null);
+    await ingest([
+      { url: "https://github.com/d99/one", title: "根下待归位", folderPath: ["整理目标"] },
+      { url: "https://github.com/d99/two", title: "别处待归位", folderPath: ["别处"] },
+    ]);
+    env.store.createFolder("B 开发", null, "user");
+    const tree = await folders();
+    const goal = folderByName(tree, "整理目标");
+    env.store.createFolder("C9 开发", goal.id, "user"); // 来源子树内的前缀目录
+
+    // 子树内前缀唯一 → 优先于全库顶级「B 开发」
+    let t = await runTask(goal.id);
+    expect(t.moved).toBe(1);
+    expect(env.store.getBookmark(byTitle(bookmarksSync(), "根下待归位").id)?.folder_id).toBe(
+      folderByName(await folders(), "C9 开发", goal.id).id,
+    );
+
+    // 来源内没有 → 全库顶级前缀唯一（B 开发）承接，落点不限来源（D94）
+    t = await runTask(folderByName(await folders(), "别处").id);
+    expect(t.moved).toBe(1);
+    expect(t.moved_outside).toBe(1);
+    expect(env.store.getBookmark(byTitle(bookmarksSync(), "别处待归位").id)?.folder_id).toBe(
+      folderByName(await folders(), "B 开发").id,
+    );
+
+    // 全库前缀歧义（B 开发 + D1 开发）→ 不猜，保留原位并说明
+    env.store.createFolder("D1 开发", null, "user");
+    await ingest([{ url: "https://github.com/d99/three", title: "歧义待归位", folderPath: ["第三处"] }]);
+    const amb = await runTask(folderByName(await folders(), "第三处").id);
+    expect(amb.moved).toBe(0);
+    expect((await itemsOf(amb.id, "unchanged")).items[0]).toMatchObject({ reason: "rule_target_not_found" });
   });
 
   it("超过 500 条也全范围覆盖：后半段条目同样被处理，计数等式成立", async () => {

@@ -50,6 +50,41 @@ describe("POST /bookmarks/suggest（F1.4 即时归位）", () => {
     expect(body.source).toBe("domain_cache");
   });
 
+  it("D99：规则建议与域名偏好都落到用户目录词汇（编号前缀目录）", async () => {
+    env = makeEnv();
+    await env.app.request("/api/v1/folders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "B 开发" }),
+    });
+    const folders = (await (await env.app.request("/api/v1/folders")).json()) as Array<{
+      id: string;
+      name: string;
+    }>;
+    const bDev = folders.find((f) => f.name === "B 开发")!;
+
+    const res = await env.app.request("/api/v1/bookmarks/suggest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://github.com/d99/one", title: "repo" }),
+    });
+    const body = (await res.json()) as { category: string; source: string; folderId: string | null };
+    expect(body.category).toBe("B 开发");
+    expect(body.source).toBe("domain_map");
+    expect(body.folderId).toBe(bDev.id);
+
+    // 偏好缓存记的是落点目录名（用户词汇）：二次命中仍指 B 开发
+    const res2 = await env.app.request("/api/v1/bookmarks/suggest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://github.com/d99/two", title: "repo2" }),
+    });
+    const body2 = (await res2.json()) as { category: string; source: string; folderId: string | null };
+    expect(body2.source).toBe("domain_cache");
+    expect(body2.category).toBe("B 开发");
+    expect(body2.folderId).toBe(bDev.id);
+  });
+
   it("隐私域名：只存 URL 不外推分类（红线 2）", async () => {
     env = makeEnv();
     const res = await env.app.request("/api/v1/bookmarks/suggest", {

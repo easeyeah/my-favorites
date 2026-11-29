@@ -69,6 +69,24 @@ describe("整理一次调用直接生效（F3 / D27）", () => {
     expect(gh?.folder_id).toBe(dev?.id);
   });
 
+  it("D99：规则类目复用编号前缀目录（B 开发），不再新建通用「开发」", async () => {
+    env = makeEnv(null);
+    await seedBookmarks(env);
+    const created = await env.app.request("/api/v1/folders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "B 开发" }),
+    });
+    expect(created.status).toBeLessThan(300);
+
+    const result = await run(env, "重新分类");
+    expect(result.status).toBe("applied");
+    const move = result.actions?.find((a) => a.type === "move");
+    expect(move?.toFolder).toBe("B 开发");
+    const folders = (await (await env.app.request("/api/v1/folders")).json()) as Array<{ name: string }>;
+    expect(folders.find((f) => f.name === "开发")).toBeUndefined();
+  });
+
   it("合并重复直接生效（软归档）+ rollback 完整还原（含合并重插）", async () => {
     env = makeEnv(null);
     await seedBookmarks(env);

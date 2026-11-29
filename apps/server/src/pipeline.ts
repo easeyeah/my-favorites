@@ -14,7 +14,7 @@ import {
   classifyMaterialKind,
   isPrivacyDomain,
   MATERIAL_ARTICLE_MIN_TEXT,
-  stripFolderCodePrefix,
+  matchCategoryFolderGlobally,
   type PrivacyRules,
 } from "@mf/shared";
 import type { LlmClient } from "@mf/ai/llm-client";
@@ -158,12 +158,12 @@ export class Pipeline {
       };
     }
 
-    // ① domain_cache
+    // ① domain_cache（D99：缓存读回也走统一解析，旧存的规则类目原词也能落到编号前缀目录）
     const cached = this.store.lookupDomain(parsed.registrableDomain);
     if (cached) {
-      const folder = this.store.findFolderByName(cached);
+      const folder = this.resolveCategoryFolder(cached);
       return {
-        category: cached,
+        category: folder?.name ?? cached,
         confidence: 0.9,
         source: "domain_cache",
         folderId: folder?.id ?? null,
@@ -172,13 +172,14 @@ export class Pipeline {
       };
     }
 
-    // ② 规则引擎
+    // ② 规则引擎（D99：落点与偏好都记用户目录词汇——本地已有目录优先，
+    // 偏好缓存不再回流「开发」这类系统词汇进 prompt/建议）
     const rule = classifyByRules(parsed.registrableDomain, title);
     if (rule.source === "domain_map") {
-      this.store.bumpDomain(parsed.registrableDomain, rule.category);
-      const folder = this.store.findFolderByName(rule.category);
+      const folder = this.resolveCategoryFolder(rule.category);
+      this.store.bumpDomain(parsed.registrableDomain, folder?.name ?? rule.category);
       return {
-        category: rule.category,
+        category: folder?.name ?? rule.category,
         confidence: rule.confidence,
         source: "domain_map",
         folderId: folder?.id ?? null,
@@ -1167,7 +1168,8 @@ export class Pipeline {
           const target = this.ensureCategoryFolder(rule.category);
           const before = this.store.moveBookmark(id, target.id);
           if (before) this.store.rebaseMaterialCandidate(id, before.content_revision ?? 1);
-          this.store.bumpDomain(parsed!.registrableDomain, rule.category);
+          // D99：偏好缓存记落点目录名（用户词汇），不记规则类目原词——回流建议/prompt 时不带偏
+          this.store.bumpDomain(parsed!.registrableDomain, target.name);
           if (before) {
             versionActionsA.push({
               type: "move",
@@ -1400,24 +1402,12 @@ export class Pipeline {
   }
 
   /**
-   * D98：类目 → 用户目录解析。规则引擎与 LLM 给出的类目是通用词（「开发」），
-   * 用户目录可能带编号前缀（「B 开发」，导入命名习惯）——精确名匹配失败后，
-   * 在顶级目录里做编号前缀剥离的唯一匹配；唯一才命中（多个歧义视为无匹配），
-   * 命中即复用现有目录（D95：复用不受限；匹配是确定性规则，不靠模型再猜）。
+   * D98/D99：类目 → 用户目录解析，收口到 shared 统一解析层
+   * （精确名 → 顶级目录编号前缀唯一匹配；歧义不猜）。规则路径、LLM 路径、
+   * popup suggest、域名偏好写入共用——本地已有目录优先，找不到才走各自的新建门槛。
    */
   private resolveCategoryFolder(category: string): FolderRow | undefined {
-    const exact = this.store.findFolderByName(category);
-    if (exact && !exact.is_system_inbox) return exact;
-    const wanted = stripFolderCodePrefix(category);
-    const hits = this.store
-      .listFolders()
-      .filter(
-        (f) =>
-          f.parent_id === null &&
-          !f.is_system_inbox &&
-          stripFolderCodePrefix(f.name) === wanted,
-      );
-    return hits.length === 1 ? hits[0] : undefined;
+    return matchCategoryFolderGlobally(this.store.listFolders(), category);
   }
 
   ensureCategoryFolder(name: string): { id: string; name: string } {
