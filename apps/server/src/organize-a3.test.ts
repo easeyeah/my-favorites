@@ -181,3 +181,64 @@ describe("A3-5 软归档合并：正文/快照/隐私属性保留，回滚后可
     expect(env.store.getBookmark(second!)?.archived_into).toBe(first);
   });
 });
+
+/** D103 回归：报告（重复页签）与执行（合并全部）必须同源——重复组超出最新 500 条窗口也能合并 */
+describe("D103 报告与执行同源：合并全部覆盖全库而非前 500 条", () => {
+  it("重复组落在最新 500 条之外 → 重复页签报得出、合并全部合得掉", async () => {
+    env = makeEnv(null);
+    // 灌 540 条唯一标题的填充书签（6 批）+ 1 组重复对，保证总量 > 500
+    for (let batch = 0; batch < 6; batch++) {
+      const items = Array.from({ length: 90 }, (_, i) => ({
+        url: `https://filler-d103-${batch}-${i}.example.com/p`,
+        title: `填充页 ${batch}-${i}`,
+        folderPath: ["杂项"],
+      }));
+      if (batch === 0) {
+        items.push(
+          { url: "https://dup-deep.example.com/x/one", title: "深处重复页", folderPath: ["杂项"] },
+          { url: "https://dup-deep.example.com/x/two", title: "深处重复页", folderPath: ["杂项"] },
+        );
+      }
+      const res = await env.app.request("/api/v1/bookmarks/ingest", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ idempotencyKey: `d103-batch-${batch}`, items }),
+      });
+      expect(res.status).toBe(200);
+    }
+    // 重复对 added_at 拨到 2020（最旧）→ 按列表排序（added_at DESC）落在最新 500 条之外
+    const pair = env.store
+      .listBookmarks({ limit: 10000 })
+      .filter((b) => b.title === "深处重复页")
+      .sort((a, b) => a.id.localeCompare(b.id));
+    expect(pair.length).toBe(2);
+    env.store.db
+      .prepare("UPDATE bookmarks SET added_at = ? WHERE id = ?")
+      .run("2020-01-01T00:00:00.000Z", pair[0]!.id);
+    env.store.db
+      .prepare("UPDATE bookmarks SET added_at = ? WHERE id = ?")
+      .run("2020-01-02T00:00:00.000Z", pair[1]!.id);
+
+    // 复现缺陷前提：旧实现窗口（最新 500 条）里没有这组重复
+    expect(env.store.listBookmarks({ limit: 500 }).some((b) => b.title === "深处重复页")).toBe(false);
+
+    // 重复页签（报告）恰好报出这 1 组（填充标题唯一，不产生别的组）
+    const report = (await (
+      await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
+    ).json()) as { groups: number };
+    expect(report.groups).toBe(1);
+
+    // 合并全部：报得出的组合得掉，且保留方 = 更早收藏的一条
+    const applied = await run(env, "合并重复");
+    expect(applied.status).toBe("applied");
+    expect(applied.applied).toBe(1);
+    expect(env.store.getBookmark(pair[0]!.id)?.archived_into).toBeNull();
+    expect(env.store.getBookmark(pair[1]!.id)?.archived_into).toBe(pair[0]!.id);
+
+    // 合并后报告归零（软归档行不再参与查重）——报告与执行同一口径
+    const after = (await (
+      await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
+    ).json()) as { groups: number };
+    expect(after.groups).toBe(0);
+  });
+});

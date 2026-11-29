@@ -649,36 +649,25 @@ export class OrganizeService {
   private planMergeDuplicates(): {
     proposal: OrganizeActionView[];
     summary: string;
-    scope: Array<{ id: string }>;
   } {
-    const all = this.store.listBookmarks({ limit: MAX_SCOPE });
-    // 相似检测（F5.2）：url_canonical 有 UNIQUE 约束（入库即查重），所以
-    // 库内重复只可能是"同域同名"的近重复——按 registrableDomain+title 分组
-    // A3-2 修订：同毫秒 added_at 平局时保留方不确定 → 平局时按 id 字典序稳定排序
-    const groups = new Map<string, typeof all>();
-    for (const bm of all) {
-      const parsed = canonicalizeUrl(bm.url_canonical);
-      const domain = parsed?.registrableDomain ?? bm.url_canonical;
-      const key = `${domain}\n${bm.title}`;
-      const arr = groups.get(key) ?? [];
-      arr.push(bm);
-      groups.set(key, arr);
-    }
+    // D103：与「重复」页签同源——store.duplicateGroups 是重复判定的唯一实现
+    // （registrableDomain+title 分组、跳过私密、全库窗口），此处不再自抄第二份。
+    // 此前本处自建分组且 listBookmarks 截前 MAX_SCOPE(500) 条，报告窗口 10000：
+    // 大库里重复组落在 500 条之外 → 报告 7 组、执行 0 组，「合并全部」点了没反应。
+    const groups = this.store.duplicateGroups();
     const proposal: OrganizeActionView[] = [];
-    for (const [, arr] of groups) {
-      if (arr.length < 2) continue;
-      // 保留添加最早的（信息最全），其余并入；平局用 id 稳定决胜
-      const sorted = [...arr].sort(
+    for (const g of groups) {
+      // 保留添加最早的（信息最全）；同毫秒平局按 id 字典序稳定决胜（A3-2）
+      const sorted = [...g.items].sort(
         (a, b) => a.added_at.localeCompare(b.added_at) || a.id.localeCompare(b.id),
       );
       const keep = sorted[0];
       if (!keep) continue;
-      const dupes = sorted.slice(1);
       proposal.push({
         type: "merge",
         bookmarkId: keep.id,
         bookmarkTitle: keep.title,
-        mergeFrom: dupes.map((d) => d.id),
+        mergeFrom: sorted.slice(1).map((d) => d.id),
       });
     }
     return {
@@ -687,7 +676,6 @@ export class OrganizeService {
         proposal.length > 0
           ? `发现 ${proposal.length} 组重复，已合并（保留最早收藏的一条，其余软归档）；7 天内可在版本历史一键恢复（D28）。`
           : "未发现重复书签。",
-      scope: all,
     };
   }
 
