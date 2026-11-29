@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chromium, type BrowserContext } from "@playwright/test";
+import { withStrayBlock } from "./fixtures";
 
 const PORT = 3007;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -23,11 +24,11 @@ test.beforeAll(async () => {
     try { if ((await fetch(`${BASE}/healthz`)).ok) break; } catch {}
     await new Promise((r) => setTimeout(r, 500));
   }
-  context = await chromium.launchPersistentContext("", {
+  context = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
-  });
+  }));
 }, 90_000);
 
 test.afterAll(async () => {

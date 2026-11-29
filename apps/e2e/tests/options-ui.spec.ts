@@ -2,8 +2,7 @@ import { test, expect, chromium, type BrowserContext, type Page } from "@playwri
 import { readFileSync } from "node:fs";
 import {
   AUTH_BASE, BASE, EXTENSION_PATH, FIXTURE_ADMIN,
-  startAuthServer, startServer, stopServer,
-} from "./fixtures";
+  startAuthServer, startServer, stopServer, withStrayBlock } from "./fixtures";
 
 let token = "";
 let expectedStats: { total: number; folders: number; navSites: number };
@@ -25,12 +24,12 @@ test.beforeAll(async () => {
 test.afterAll(() => stopServer());
 
 async function openOptions(logged = true): Promise<{ ctx: BrowserContext; page: Page }> {
-  const ctx = await chromium.launchPersistentContext("", {
+  const ctx = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
     viewport: { width: 900, height: 1000 },
-  });
+  }));
   try {
     const sw = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"))
       ?? await ctx.waitForEvent("serviceworker", { predicate: (w) => w.url().startsWith("chrome-extension://"), timeout: 60_000 });

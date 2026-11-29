@@ -23,6 +23,91 @@ export const FIXTURE_ADMIN = { username: "admin", password: "123456" };
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const EXTENSION_PATH = path.resolve(__dirname, "../../extension/.output/chrome-mv3");
 
+// ---------- D107 测试卫生：阻断测试浏览器上下文对宿主真实实例（:3000）的默认地址探测 ----------
+// 缘起：扩展 SW 以默认配置启动时（storage 尚未指向 fixture）会向 DEFAULTS.serverUrl
+// （127.0.0.1:3000，宿主真实 dev 实例）发一轮无令牌探测（privacy/rules、browser/ops、
+// inbox/count 等 8 条路径），被真实实例鉴权挡成 401——不写数据但污染真实实例日志。
+// Playwright 的 context.route 拦不住 Service Worker 发出的请求（microsoft/playwright#1090），
+// 故给带扩展的持久上下文挂本转发代理：仅 :3000 拒绝，其余（fixture 端口 / SSE / 外网
+// https CONNECT）原样透传——测试行为零改动，真实实例零接触。
+export const BLOCK_PROXY_PORT = 3011;
+let blockProxy: http.Server | null = null;
+
+/** 启动（幂等）E2E 阻断代理：host:3000 一律 503，其余转发 */
+export async function ensureBlockProxy(): Promise<void> {
+  if (blockProxy?.listening) return;
+  if (blockProxy) await new Promise<void>((r) => blockProxy!.close(() => r()));
+  const deny = (res: http.ServerResponse): void => {
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "e2e_blocked_real_instance", hint: "测试上下文不允许访问宿主真实实例 :3000（D107）" }));
+  };
+  const isRealInstance = (host: string | undefined): boolean =>
+    /^(localhost|127\.0\.0\.1):3000$/.test(host ?? "");
+  const forward = (req: http.IncomingMessage, res: http.ServerResponse): void => {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+    const headers = { ...req.headers };
+    delete headers.connection; // 交给 Node 决定（SSE 长连不能显式 close）
+    const upstream = http.request(
+      { protocol: url.protocol, hostname: url.hostname, port: url.port, method: req.method, path: url.pathname + url.search, headers, agent: false },
+      (up) => {
+        res.writeHead(up.statusCode ?? 502, up.headers);
+        up.pipe(res);
+      },
+    );
+    upstream.on("error", () => {
+      if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "e2e_proxy_upstream_unreachable" }));
+    });
+    req.pipe(upstream);
+  };
+  blockProxy = http
+    .createServer((req, res) => {
+      if (isRealInstance(req.headers.host)) {
+        req.resume();
+        deny(res);
+        return;
+      }
+      forward(req, res);
+    })
+    .on("connect", (req, clientSocket: net.Socket, head: Buffer) => {
+      // 外网 https（newtab 小组件等）走 CONNECT 隧道；:3000 理论上只出现 http，仍校验一次
+      const [h, p] = (req.url ?? "").split(":");
+      if (p === "3000" && /^(localhost|127\.0\.0\.1)$/.test(h ?? "")) {
+        clientSocket.destroy();
+        return;
+      }
+      const upstream = net.connect(Number(p ?? 443), h);
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+      const fail = (): void => clientSocket.destroy();
+      upstream.on("error", fail);
+      clientSocket.on("error", fail);
+    });
+  blockProxy.requestTimeout = 0; // SSE /events/stream 长连不能被默认 300s 杀掉
+  await new Promise<void>((resolve, reject) => {
+    blockProxy!.once("error", reject);
+    blockProxy!.listen(BLOCK_PROXY_PORT, "127.0.0.1", () => resolve());
+  });
+  console.log(`[fixture] stray-block proxy ready (port ${BLOCK_PROXY_PORT}, denies :3000)`);
+}
+
+export function stopBlockProxy(): void {
+  blockProxy?.close();
+  blockProxy = null;
+}
+
+/**
+ * 带扩展的持久上下文一律套本函数：所有 loopback 流量（含 SW 发出的）经阻断代理，
+ * 只有宿主真实实例 :3000 被拒。用法：launchPersistentContext(dir, withStrayBlock({ ...原参数 }))。
+ */
+export function withStrayBlock<T extends object>(opts: T): T & { proxy: { server: string; bypass: string } } {
+  void ensureBlockProxy();
+  return { ...opts, proxy: { server: `http://127.0.0.1:${BLOCK_PROXY_PORT}`, bypass: "<-loopback>" } };
+}
+
+
 interface FixtureServer { proc: ChildProcess; dataDir: string }
 const servers = new Map<number, FixtureServer>();
 
@@ -116,6 +201,7 @@ async function startFixtureOnPort(port: number, auth: boolean): Promise<void> {
 
 export function stopServer(): void {
   stopFaultProxy();
+  stopBlockProxy();
   for (const [port, s] of servers) {
     s.proc.kill();
     try {

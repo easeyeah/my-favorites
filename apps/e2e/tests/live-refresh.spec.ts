@@ -7,7 +7,7 @@
  * 时效两段测量：浏览器操作→服务端提交（扩展等待）与服务端提交→UI 呈现（目标 P95 ≤2s）。
  */
 import { test, expect, chromium, type BrowserContext, type Page } from "@playwright/test";
-import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, pointExtensionTo, startAuthServer, stopServer } from "./fixtures";
+import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, pointExtensionTo, startAuthServer, stopServer, withStrayBlock } from "./fixtures";
 
 const BASE = AUTH_BASE;
 let adminToken = "";
@@ -48,12 +48,12 @@ async function seed(items: Array<{ url: string; title: string; folderPath: strin
 // ---------- 扩展启动（同 folder-structure-sync 范式） ----------
 
 async function launchSyncedExt(): Promise<{ ctx: BrowserContext; page: Page }> {
-  const ctx = await chromium.launchPersistentContext("", {
+  const ctx = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
     viewport: { width: 720, height: 900 },
-  });
+  }));
   let sw = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 120 && !sw; i++) {
     await new Promise((r) => setTimeout(r, 500));

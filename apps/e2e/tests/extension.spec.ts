@@ -1,7 +1,7 @@
 /** 扩展浏览器功能测试：SW 存活、newtab 导航渲染、popup UI、书签入库
  *  浏览器：本机 Microsoft Edge（首发目标浏览器，无需下载 chromium） */
 import { expect, test } from "@playwright/test";
-import { BASE, EXTENSION_PATH, seedViaApi, startServer, stopServer } from "./fixtures";
+import { BASE, EXTENSION_PATH, seedViaApi, startServer, stopServer, withStrayBlock } from "./fixtures";
 import { chromium, type BrowserContext } from "@playwright/test";
 
 let context: BrowserContext;
@@ -14,14 +14,14 @@ test.beforeAll(async () => {
   await seedViaApi(); // 扩展 spec 可能先于 server spec 执行，需自行播种
   console.log("[ext] seeded, launching edge");
   // MV3 扩展需要持久 context + chromium headless new 模式
-  context = await chromium.launchPersistentContext("", {
+  context = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [
       `--disable-extensions-except=${EXTENSION_PATH}`,
       `--load-extension=${EXTENSION_PATH}`,
     ],
-  });
+  }));
   // 等待 service worker 注册
   let sw = context.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 180 && !sw; i++) {

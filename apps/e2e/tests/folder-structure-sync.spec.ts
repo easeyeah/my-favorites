@@ -13,7 +13,7 @@
 import { test, expect, chromium } from "@playwright/test";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, authServerDataDir, pointExtensionTo, startAuthServer, stopServer } from "./fixtures";
+import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, authServerDataDir, pointExtensionTo, startAuthServer, stopServer, withStrayBlock } from "./fixtures";
 
 const BASE = AUTH_BASE;
 let adminToken = "";
@@ -38,12 +38,12 @@ const api = async (pathName: string, init?: RequestInit) => {
 };
 
 async function launchSyncedExt() {
-  const ctx = await chromium.launchPersistentContext("", {
+  const ctx = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
     viewport: { width: 720, height: 900 },
-  });
+  }));
   let sw = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 120 && !sw; i++) {
     await new Promise((r) => setTimeout(r, 500));

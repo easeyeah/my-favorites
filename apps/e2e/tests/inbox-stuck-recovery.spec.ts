@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { chromium } from "@playwright/test";
-import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, pointExtensionTo, startAuthServer, stopServer } from "./fixtures";
+import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, pointExtensionTo, startAuthServer, stopServer, withStrayBlock } from "./fixtures";
 
 // D81（D80 Tier1-B）：切鉴权 fixture 实例（有鉴权：admin/123456）——卡死场景需要 401 才能复现，
 // 不再依赖 3000 真实 dev 实例
@@ -12,12 +12,12 @@ test.beforeAll(async () => {
 test.afterAll(() => stopServer());
 
 test("收纳盒卡死自愈：登录建盒 → 掉登录丢书签（401 卡队列+可见告警）→ 再登录 → 再丢触发补投 → 服务端收到", async () => {
-  const ctx = await chromium.launchPersistentContext("", {
+  const ctx = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
     viewport: { width: 720, height: 900 },
-  });
+  }));
   let sw = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 120 && !sw; i++) {
     await new Promise((r) => setTimeout(r, 500));

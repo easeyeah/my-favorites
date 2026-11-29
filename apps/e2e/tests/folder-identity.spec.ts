@@ -3,8 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import {
   AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, PROXY_BASE, authServerDataDir,
-  fault, startAuthServer, startFaultProxy, stopServer,
-} from "./fixtures";
+  fault, startAuthServer, startFaultProxy, stopServer, withStrayBlock } from "./fixtures";
 
 type Folder = { id: string; name: string; parent_id: string | null };
 type Identity = { browser_folder_id: string; app_folder_id: string };
@@ -28,10 +27,10 @@ async function api<T>(pathname: string, init?: RequestInit): Promise<T> {
 }
 
 async function launch(base = AUTH_BASE) {
-  const ctx = await chromium.launchPersistentContext("", {
+  const ctx = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge", headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
-  });
+  }));
   try {
     const sw = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"))
       ?? await ctx.waitForEvent("serviceworker", { predicate: (w) => w.url().startsWith("chrome-extension://"), timeout: 60_000 });

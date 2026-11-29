@@ -8,7 +8,7 @@
  * 隔离：鉴权 fixture（3008）+ 全新数据目录，不触碰真实库（D81 §5 批量一的口径）。
  */
 import { test, expect, chromium, type BrowserContext } from "@playwright/test";
-import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, startAuthServer, stopServer } from "./fixtures";
+import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, startAuthServer, stopServer, withStrayBlock } from "./fixtures";
 
 let adminToken = "";
 let context: BrowserContext;
@@ -49,12 +49,12 @@ const createBookmark = (page: import("@playwright/test").Page, parentId: string,
   );
 
 test("welcome「直接读取浏览器书签」：多级目录入库 + 超长标题不炸批次", async () => {
-  context = await chromium.launchPersistentContext("", {
+  context = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
     viewport: { width: 1024, height: 900 },
-  });
+  }));
   let sw = context.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 120 && !sw; i++) {
     await new Promise((r) => setTimeout(r, 500));

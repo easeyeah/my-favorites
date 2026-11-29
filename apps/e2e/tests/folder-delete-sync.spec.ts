@@ -1,5 +1,5 @@
 import { test, expect, chromium } from "@playwright/test";
-import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, pointExtensionTo, startAuthServer, stopServer } from "./fixtures";
+import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, pointExtensionTo, startAuthServer, stopServer, withStrayBlock } from "./fixtures";
 
 // D81（D80 Tier1-B）：切鉴权 fixture 实例——不再污染 3000 真实 dev 库
 const BASE = AUTH_BASE;
@@ -26,12 +26,12 @@ const api = async (pathName: string, init?: RequestInit) => {
 
 test("D73 目录删除双向同步：库删目录 → 浏览器对应目录整树移除（含滞留空壳回溯清扫）", async () => {
   test.setTimeout(180_000);
-  const ctx = await chromium.launchPersistentContext("", {
+  const ctx = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
     viewport: { width: 720, height: 900 },
-  });
+  }));
   let sw = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 120 && !sw; i++) {
     await new Promise((r) => setTimeout(r, 500));

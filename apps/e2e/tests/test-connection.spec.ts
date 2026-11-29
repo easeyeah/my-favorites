@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
+import { withStrayBlock } from "./fixtures";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const EXTENSION_PATH = path.resolve(here, "../../extension/.output/chrome-mv3");
@@ -35,11 +36,11 @@ test.afterAll(async () => {
 });
 
 test("options 测试连接：localhost 失败时自动回退 127.0.0.1 并成功", async () => {
-  const ctx = await chromium.launchPersistentContext("", {
+  const ctx = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
-  });
+  }));
   let sw = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 120 && !sw; i++) {
     await new Promise((r) => setTimeout(r, 500));

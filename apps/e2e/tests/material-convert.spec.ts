@@ -2,7 +2,7 @@
  * 使用独立鉴权 fixture，不修改真实开发库；视频识别不依赖 LLM 或外网抓取。
  */
 import { test, expect, chromium, type Page } from "@playwright/test";
-import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, pointExtensionTo, startAuthServer, stopServer } from "./fixtures";
+import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, pointExtensionTo, startAuthServer, stopServer, withStrayBlock } from "./fixtures";
 
 let adminToken = "";
 test.beforeAll(async () => {
@@ -45,12 +45,12 @@ test(`D91 收纳盒${kind === "video" ? "视频" : "图片"}自动转资料：${
   const url = kind === "video"
     ? `https://www.bilibili.com/video/BV${suffix}`
     : `https://cdn.example.org/d91-${suffix}.png`;
-  const ctx = await chromium.launchPersistentContext("", {
+  const ctx = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
     viewport: { width: 1100, height: 900 },
-  });
+  }));
   try {
     const sw = ctx.serviceWorkers().find((worker) => worker.url().startsWith("chrome-extension://"))
       ?? await ctx.waitForEvent("serviceworker");

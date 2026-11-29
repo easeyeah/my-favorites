@@ -27,8 +27,7 @@ import {
   startAuthServer,
   startFaultProxy,
   stopFaultProxy,
-  stopServer,
-} from "./fixtures";
+  stopServer, withStrayBlock } from "./fixtures";
 
 let adminToken = "";
 test.beforeAll(async () => {
@@ -126,12 +125,12 @@ const outbox = async (page: import("@playwright/test").Page): Promise<OutOp[]> =
   ((await storage(page, ["mfSyncOutbox"])).mfSyncOutbox as OutOp[] | undefined) ?? [];
 
 async function launchExt(profileDir: string) {
-  const ctx = await chromium.launchPersistentContext(profileDir, {
+  const ctx = await chromium.launchPersistentContext(profileDir, withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
     viewport: { width: 720, height: 900 },
-  });
+  }));
   let sw = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 120 && !sw; i++) {
     await new Promise((r) => setTimeout(r, 500));

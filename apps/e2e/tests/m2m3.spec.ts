@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium, type BrowserContext } from "@playwright/test";
+import { withStrayBlock } from "./fixtures";
 
 const PORT = 3210;
 const BASE = `http://localhost:${PORT}`;
@@ -137,11 +138,11 @@ test("密码导航页：无密码 → 验证页；正确密码 → 卡片模板�
 });
 
 test("多端同步：API 侧 push → 扩展侧镜像到浏览器书签树", async () => {
-  const context: BrowserContext = await chromium.launchPersistentContext("", {
+  const context: BrowserContext = await chromium.launchPersistentContext("", withStrayBlock({
     channel: "msedge",
     headless: true,
     args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
-  });
+  }));
   let sw = context.serviceWorkers().find((w) => w.url().startsWith("chrome-extension://"));
   for (let i = 0; i < 180 && !sw; i++) {
     await new Promise((r) => setTimeout(r, 500));
