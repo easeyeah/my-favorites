@@ -111,14 +111,41 @@ async function saveFromTab(
   let capture: PageCapture | null = null;
   if (readDecision.allowed) {
     // 就地捕获（通道A：用户正在页面上，登录墙/内网/反爬全覆盖）
+    // D97：优先 Readability 文件注入——MV3 隔离世界禁 eval，库代码不能经 func 序列化；
+    // 未列出脚本写 data-mf-capture 属性回传，第二步 func 注入读取；失败回退 legacy func（innerText 全页兜底）
     try {
-      const [injection] = await browser.scripting.executeScript({
+      await browser.scripting.executeScript({
         target: { tabId: tab.id },
-        func: captureInPage,
+        files: ["/capture-extractor.js"],
       });
-      capture = (injection?.result as PageCapture | null) ?? null;
+      const [reader] = await browser.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => document.documentElement.getAttribute("data-mf-capture"),
+      });
+      const raw = (reader?.result as string | null) ?? null;
+      if (raw) capture = JSON.parse(raw) as PageCapture;
     } catch {
-      // 受限页面（chrome:// 等）：仅存元数据
+      // 文件注入失败（受限页面/旧构建）：回退 legacy
+    }
+    if (!capture) {
+      try {
+        const [injection] = await browser.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: captureInPage,
+        });
+        capture = (injection?.result as PageCapture | null) ?? null;
+      } catch {
+        // 受限页面（chrome:// 等）：仅存元数据
+      }
+    }
+    // 回收回传属性（best effort，失败不影响主流程）
+    try {
+      await browser.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => document.documentElement.removeAttribute("data-mf-capture"),
+      });
+    } catch {
+      /* 清理失败静默 */
     }
   }
 
