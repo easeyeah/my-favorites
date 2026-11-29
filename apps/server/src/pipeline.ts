@@ -14,10 +14,11 @@ import {
   classifyMaterialKind,
   isPrivacyDomain,
   MATERIAL_ARTICLE_MIN_TEXT,
+  stripFolderCodePrefix,
   type PrivacyRules,
 } from "@mf/shared";
 import type { LlmClient } from "@mf/ai/llm-client";
-import type { Store, MaterialConversionCandidate } from "./store";
+import type { Store, MaterialConversionCandidate, FolderRow } from "./store";
 import { enqueueMirrorMoves } from "./organize";
 import { fetchMaterialCover, saveCoverFile } from "./materials";
 import { guardedFetch, fetchGuardConfigFromEnv, type FetchGuardConfig } from "./fetch-guard";
@@ -1316,8 +1317,14 @@ export class Pipeline {
             // D71 新目录创建门槛：现有目录 ≥0.6 即归位；要「新建目录」必须 ≥AUTO_MOVE_CONFIDENCE(0.8)——
             // 不足则歧义滞留（popup 内联询问）。「宁可问一下，也不悄悄长出新目录」：
             // AI 建的新目录经双向同步会出现在浏览器书签栏，静默增殖最伤信任（D55 同族教训）。
+            // D98：编号前缀归一化命中也算「现有目录」——模型答「开发」而库里有「B 开发」时复用，
+            // 不再因字面不同被误判成新目录。
             const knownFolders = new Set([...folderNames, ...createdThisBatch]);
-            if (!knownFolders.has(r.category) && (r.confidence ?? 0) < AUTO_MOVE_CONFIDENCE) {
+            if (
+              !knownFolders.has(r.category) &&
+              !this.resolveCategoryFolder(r.category) &&
+              (r.confidence ?? 0) < AUTO_MOVE_CONFIDENCE
+            ) {
               left.push({ id: item.id, reason: "new_folder_low_confidence" });
               this.store.upsertInboxState(item.id, "ambiguous", r.confidence ?? null, "new_folder", 0);
               continue;
@@ -1392,9 +1399,30 @@ export class Pipeline {
     }
   }
 
+  /**
+   * D98：类目 → 用户目录解析。规则引擎与 LLM 给出的类目是通用词（「开发」），
+   * 用户目录可能带编号前缀（「B 开发」，导入命名习惯）——精确名匹配失败后，
+   * 在顶级目录里做编号前缀剥离的唯一匹配；唯一才命中（多个歧义视为无匹配），
+   * 命中即复用现有目录（D95：复用不受限；匹配是确定性规则，不靠模型再猜）。
+   */
+  private resolveCategoryFolder(category: string): FolderRow | undefined {
+    const exact = this.store.findFolderByName(category);
+    if (exact && !exact.is_system_inbox) return exact;
+    const wanted = stripFolderCodePrefix(category);
+    const hits = this.store
+      .listFolders()
+      .filter(
+        (f) =>
+          f.parent_id === null &&
+          !f.is_system_inbox &&
+          stripFolderCodePrefix(f.name) === wanted,
+      );
+    return hits.length === 1 ? hits[0] : undefined;
+  }
+
   ensureCategoryFolder(name: string): { id: string; name: string } {
-    const existing = this.store.findFolderByName(name);
-    if (existing && !existing.is_system_inbox) {
+    const existing = this.resolveCategoryFolder(name);
+    if (existing) {
       return { id: existing.id, name: existing.name };
     }
     const created = this.store.createFolder(name, null, "ai_created");

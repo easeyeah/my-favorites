@@ -88,3 +88,15 @@ export function classifyByRules(
  * ≥ CONFident AUTO = 自动归位；否则留在收件箱（永不丢书签）
  */
 export const AUTO_MOVE_CONFIDENCE = 0.8;
+
+/**
+ * 目录名编号前缀剥离：用户目录常带编号前缀（「B 开发」「C04 开发板」，导入命名习惯），
+ * 规则引擎/LLM 给出的类目是通用词（「开发」）——精确名匹配失败时剥前缀再对比。
+ * 只剥「单个字母 + 可选 1–3 位数字 + 分隔符」这类编号前缀；「AI 工具」「Vo 服务」这类
+ * 字母组合有语义，不剥（保守：宁可不匹配，不误配）。
+ */
+export function stripFolderCodePrefix(name: string): string {
+  const trimmed = name.trim();
+  const m = /^[A-Za-z]\d{0,3}[\s.·\-]+(.+)$/.exec(trimmed);
+  return m ? m[1]! : trimmed;
+}

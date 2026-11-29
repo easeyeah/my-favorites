@@ -198,3 +198,56 @@ describe("D71 新目录创建门槛", () => {
     expect((r as { moved: Array<{ to: string }> }).moved[0]?.to).toBe("阅读");
   });
 });
+
+describe("D98 规则/LLM 归位复用编号前缀目录", () => {
+  async function createFolder(name: string, parentId?: string): Promise<void> {
+    const res = await env.app.request("/api/v1/folders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, ...(parentId ? { parentId } : {}) }),
+    });
+    expect(res.status).toBeLessThan(300);
+  }
+
+  it("规则类目「开发」复用带编号前缀的「B 开发」，不再静默新建「开发」", async () => {
+    env = makeEnv(null); // 无 LLM：纯规则路径（域映射 0.85 即归位）
+    await createFolder("B 开发");
+    const bmId = await addInboxItem("https://github.com/d98/repo", "D98 仓库");
+    const r = await processInbox(bmId);
+    expect((r as { moved: Array<{ to: string }> }).moved[0]?.to).toBe("B 开发");
+    expect(await folderExists("开发")).toBe(false);
+  });
+
+  it("只有子目录「C04 开发板」不算命中（剥前缀后不相等）→ 兜底建「开发」", async () => {
+    env = makeEnv(null);
+    const parent = (await (
+      await env.app.request("/api/v1/folders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "C 硬件" }),
+      })
+    ).json()) as { id: string };
+    await createFolder("C04 开发板", parent.id);
+    const bmId = await addInboxItem("https://github.com/d98/repo2", "D98 仓库二");
+    const r = await processInbox(bmId);
+    expect((r as { moved: Array<{ to: string }> }).moved[0]?.to).toBe("开发");
+  });
+
+  it("「B 开发」「D 开发」两个候选 → 唯一性不满足不猜，兜底建「开发」", async () => {
+    env = makeEnv(null);
+    await createFolder("B 开发");
+    await createFolder("D 开发");
+    const bmId = await addInboxItem("https://github.com/d98/repo3", "D98 仓库三");
+    const r = await processInbox(bmId);
+    expect((r as { moved: Array<{ to: string }> }).moved[0]?.to).toBe("开发");
+  });
+
+  it("LLM 答「开发」置信 0.65（<0.8）：归一化命中「B 开发」照常归位，不误判新目录", async () => {
+    env = makeEnv(fakeLlm({ material: false, category: "开发", confidence: 0.65 }));
+    await createFolder("B 开发");
+    const bmId = await addInboxItem("https://unknown-site.example.com/x", "普通页面");
+    const r = await processInbox(bmId);
+    expect((r as { moved: Array<{ to: string }> }).moved[0]?.to).toBe("B 开发");
+    expect(await folderExists("开发")).toBe(false);
+  });
+});
