@@ -88,7 +88,9 @@ function Popup() {
                         // 判定本身出错也必须走保守侧：视为规则未加载，仅存 URL
                         .catch(() => 'policy_not_loaded' as const),
                 )
-                void api<SuggestDto>('/pipeline/suggest', {
+                // §10① 契约修正：服务端注册的是 /bookmarks/suggest（routes/bookmarks.ts）——
+                // 旧路径 /pipeline/suggest 是 404，被下方 catch 静默吞掉，「✓ 收藏到「X」」从未出现
+                void api<SuggestDto>('/bookmarks/suggest', {
                     method: 'POST',
                     body: JSON.stringify({ url: t.url, title: t.title ?? '' }),
                 })
