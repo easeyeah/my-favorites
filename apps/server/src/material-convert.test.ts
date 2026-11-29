@@ -198,7 +198,7 @@ describe("D91 收纳盒自动转资料", () => {
     expect(env.store.listVersions().some((v) => v.label === "material_convert")).toBe(false);
   });
 
-  it("非收纳盒路径（无 placed 状态）：即使物化成功也不转", async () => {
+  it("非收纳盒路径：直接收藏的视频物化即按策略软移出（D101 默认 remove）；commit 通道无候选证据不重复转", async () => {
     env = makeEnv(null);
     const folder = env.store.ensurePath(["视频"]);
     const bm = env.store.createBookmark({
@@ -208,9 +208,10 @@ describe("D91 收纳盒自动转资料", () => {
       title: "直接收藏的视频",
     });
     await env.pipeline.materialize(bm.id); // POST /bookmarks 同款即时物化
+    // D101 默认 remove：形态级转资料即软移出（书签隐藏），与收纳盒候选路径同口径
+    expect(env.store.getBookmark(bm.id)!.materialized_at).toBeTruthy();
     const converted = env.pipeline.commitMaterialConversions([bm.id]);
-    expect(converted).toBe(0);
-    expect(env.store.getBookmark(bm.id)!.materialized_at).toBeFalsy();
+    expect(converted).toBe(0); // 无候选证据，commit 通道不伪造转换
   });
 
   it("dismissed 资料不转换：物化核验失败 → 书签保留（store 级确定性构造）", async () => {

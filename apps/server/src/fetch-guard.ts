@@ -374,6 +374,24 @@ const SENSITIVE_HEADERS = new Set(["authorization", "cookie", "x-api-key", "prox
  * - 重定向跳立即 dispose（不读体不悬挂）；
  * - maxBytes 在读取时强制；totalTimeoutMs 覆盖全部跳与读取。
  */
+/**
+ * D101：抓取预算按触发语境分级——同一引擎、同一守卫，两种语境两种预算：
+ *  - background：后台涓流/批量扫描（量大、非核心、失败可重试可观测——D62）——保守预算；
+ *  - explicit：用户显式单条动作（显式转资料等，D62 豁免条款）——放宽预算，
+ *    现代站点 HTML 普遍 1MB+，大页不再被后台预算卡死（此前 500KB 一刀切把
+ *    GitHub 仓库页等全部挡死，用户显式动作反而失败——体验灾难）。
+ * 内存瞬时占用 = maxBytes 上限（峰值 5MB、单条串行），NAS 资源红线内。
+ */
+export function crawlBudget(grade: "background" | "explicit"): {
+  maxBytes: number;
+  timeoutMs: number;
+  totalTimeoutMs: number;
+} {
+  return grade === "explicit"
+    ? { maxBytes: 5 * 1024 * 1024, timeoutMs: 20_000, totalTimeoutMs: 45_000 }
+    : { maxBytes: 500_000, timeoutMs: 10_000, totalTimeoutMs: 25_000 };
+}
+
 export async function guardedFetch(
   url: string,
   config: FetchGuardConfig,

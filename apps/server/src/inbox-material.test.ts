@@ -347,6 +347,10 @@ describe("D100 显式即入库（POST /materials/convert）", () => {
     const mat = env.store.db.prepare("SELECT meta, type FROM material WHERE bookmark_id = ?").get(bmId) as { meta: string; type: string };
     expect(mat.type).toBe("article");
     expect(JSON.parse(mat.meta)).toMatchObject({ user_forced: true });
+    // D101 默认 remove：转资料后书签软移出（隐藏 + 浏览器侧变更记录）
+    expect(env.store.getBookmark(bmId)?.materialized_at).toBeTruthy();
+    const pulled = env.store.pullChanges(0, "d101-verify").items;
+    expect(pulled.some((ch) => ch.entity === "bookmark" && ch.entity_id === bmId && ch.op === "materialize")).toBe(true);
     const again = await convert(bmId);
     expect(again).toMatchObject({ status: "already", http: 200 });
   });
@@ -424,10 +428,7 @@ describe("D100 显式即入库（POST /materials/convert）", () => {
     const bmId = await addInboxItem("https://onestep.example.com/a", "一步移出回归");
     const r = await convert(bmId);
     expect(r.status).toBe("created");
-    // 模拟收纳盒转换提交后的隐藏态（书签藏入系统盒、materialized_at 置位）
-    env.store.db
-      .prepare("UPDATE bookmarks SET materialized_at = ?, materialized_from_folder_id = folder_id WHERE id = ?")
-      .run(new Date().toISOString(), bmId);
+    // D101 默认 remove：显式转资料即软移出（无需再模拟隐藏态）
     expect(env.store.getBookmark(bmId)?.materialized_at).toBeTruthy();
 
     const matId = (env.store.db.prepare("SELECT id FROM material WHERE bookmark_id = ?").get(bmId) as { id: string }).id;
@@ -439,5 +440,67 @@ describe("D100 显式即入库（POST /materials/convert）", () => {
     expect(after.materialized_at).toBeNull(); // 回书签体系
     const mat = env.store.db.prepare("SELECT status FROM material WHERE id = ?").get(matId) as { status: string };
     expect(mat.status).toBe("dismissed"); // 资料软删防复活
+  });
+});
+
+describe("D101 转资料后书签处理策略", () => {
+  async function convert(
+    bmId: string,
+  ): Promise<{ status: string; type?: string; reason?: string }> {
+    const res = await env.app.request("/api/v1/materials/convert", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ bookmarkId: bmId }),
+    });
+    return (await res.json()) as { status: string; type?: string; reason?: string };
+  }
+
+  it("keep：显式转资料后书签保留在原目录（双份并存）；资料移出后书签原位不动", async () => {
+    env = makeEnv(fakeLlm({ material: false }), false, {
+      crawlFetcher: async () => ({ ok: true, status: 200, readBody: async () => Buffer.from(README_TEXT), dispose: () => undefined }),
+    });
+    env.store.setPref("material_bookmark_policy", "keep");
+    const bmId = await addInboxItem("https://github.com/tisfeng/Easydict", "keep 策略 Easydict");
+    const r = await convert(bmId);
+    expect(r).toMatchObject({ status: "created", type: "article" });
+    const bm = env.store.getBookmark(bmId)!;
+    expect(bm.materialized_at).toBeNull(); // 书签不隐藏
+    const inbox = (await (await env.app.request("/api/v1/inbox/setup", { method: "POST" })).json()) as { id: string };
+    expect(bm.folder_id).toBe(inbox.id); // 原地不动
+
+    // 资料页移出：软删资料，书签原位保留（非隐藏态的既有语义）
+    const matId = (env.store.db.prepare("SELECT id FROM material WHERE bookmark_id = ?").get(bmId) as { id: string }).id;
+    const del = await env.app.request(`/api/v1/materials/${matId}`, { method: "DELETE" });
+    expect(del.status).toBe(200);
+    expect(((await del.json()) as { restoredBookmark: boolean }).restoredBookmark).toBe(false);
+    expect(env.store.getBookmark(bmId)).toBeTruthy();
+    expect(env.store.getBookmark(bmId)!.materialized_at).toBeNull();
+  });
+
+  it("keep：候选路径（收纳盒视频）转资料后书签保留，候选照常完成", async () => {
+    env = makeEnv(fakeLlm({ material: false }));
+    env.store.setPref("material_bookmark_policy", "keep");
+    const bmId = await addInboxItem("https://www.bilibili.com/video/BV1d101keep", "keep 策略视频");
+    await processInbox(bmId);
+    await env.pipeline.scanIdle();
+    expect(await materialOf(bmId)).toMatchObject({ type: "video" });
+    const bm = env.store.getBookmark(bmId)!;
+    expect(bm.materialized_at).toBeNull(); // 不隐藏
+    const cand = env.store.db.prepare("SELECT state FROM material_conversion_candidate WHERE bookmark_id = ?").get(bmId) as { state: string };
+    expect(cand.state).toBe("done"); // 候选照常完成
+  });
+
+  it("切回 remove：后续转资料恢复软移出", async () => {
+    env = makeEnv(fakeLlm({ material: false }), false, {
+      crawlFetcher: async () => ({ ok: true, status: 200, readBody: async () => Buffer.from(README_TEXT), dispose: () => undefined }),
+    });
+    env.store.setPref("material_bookmark_policy", "keep");
+    const bmId = await addInboxItem("https://github.com/d101/toggle", "策略切换回归");
+    await convert(bmId);
+    expect(env.store.getBookmark(bmId)!.materialized_at).toBeNull();
+    env.store.setPref("material_bookmark_policy", "remove");
+    const bm2 = await addInboxItem("https://github.com/d101/toggle2", "策略切换回归二");
+    await convert(bm2);
+    expect(env.store.getBookmark(bm2)!.materialized_at).toBeTruthy();
   });
 });

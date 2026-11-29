@@ -937,7 +937,10 @@ export function buildApp(deps: AppDeps): Hono {
     const body = (await c.req.json().catch(() => ({}))) as { bookmarkId?: string };
     if (!body.bookmarkId) return c.json({ error: "bookmark_id_required" }, 400);
     const result = await pipeline.convertExplicit(body.bookmarkId);
-    if (result.status === "failed") return c.json(result, 400);
+    if (result.status === "failed") {
+      // hint 带失败原因码：ApiError.message = hint，前端 toast 才能显示「为什么失败」而非裸 HTTP 400
+      return c.json({ ...result, error: "convert_failed", hint: result.reason }, 400);
+    }
     return c.json(result, result.status === "created" ? 201 : 200);
   });
 
@@ -1906,6 +1909,8 @@ export function buildApp(deps: AppDeps): Hono {
       adoption: store.getPref("category_adoption") ?? {},
       // D28 通知方式（管理台侧）：toast 轻提示（默认）/ card 通知卡 / silent 静默仅版本记录
       notifyStyle: store.getPref("notify_style") ?? "toast",
+      // D101 转资料后书签处理：remove（默认，软移出隐藏）/ keep（保留在原目录，双份并存）
+      materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
       // 原型 12：整理偏好记忆（用户可查看/删除的规则，如「同一文档多版本共存时不合并」）
       organizeRules: store.getOrganizeRules(),
     }),
@@ -1913,11 +1918,19 @@ export function buildApp(deps: AppDeps): Hono {
 
   // D28 + 原型 12：通知方式三档 / 整理偏好规则（管理台侧）
   api.patch("/settings/prefs", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { notifyStyle?: unknown; organizeRules?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      notifyStyle?: unknown;
+      organizeRules?: unknown;
+      materialBookmarkPolicy?: unknown;
+    };
     if (body.notifyStyle !== undefined && !["toast", "card", "silent"].includes(body.notifyStyle as string)) {
       return c.json({ error: "invalid_notify_style" }, 400);
     }
     if (body.notifyStyle !== undefined) store.setPref("notify_style", body.notifyStyle);
+    if (body.materialBookmarkPolicy !== undefined && !["remove", "keep"].includes(body.materialBookmarkPolicy as string)) {
+      return c.json({ error: "invalid_material_bookmark_policy" }, 400);
+    }
+    if (body.materialBookmarkPolicy !== undefined) store.setPref("material_bookmark_policy", body.materialBookmarkPolicy);
     if (body.organizeRules !== undefined) {
       if (!Array.isArray(body.organizeRules) || body.organizeRules.some((r) => typeof r !== "string")) {
         return c.json({ error: "invalid_organize_rules" }, 400);
@@ -1929,12 +1942,14 @@ export function buildApp(deps: AppDeps): Hono {
       const changed: string[] = [];
       if (body.notifyStyle !== undefined) changed.push("通知方式");
       if (body.organizeRules !== undefined) changed.push("整理偏好规则");
+      if (body.materialBookmarkPolicy !== undefined) changed.push("转资料后书签处理");
       if (changed.length > 0) store.audit("settings.changed", `更新偏好：${changed.join("、")}`, clientKeyOf(c));
     }
     return c.json({
       ok: true,
       notifyStyle: store.getPref("notify_style") ?? "toast",
       organizeRules: store.getOrganizeRules(),
+      materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
     });
   });
 

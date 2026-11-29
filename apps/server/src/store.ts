@@ -700,7 +700,7 @@ export class Store {
   }
 
   /** 短事务内：当前轮成功证据 + URL/实体/策略 CAS；隐藏行归唯一系统盒，避免普通目录树删级联毁资料。 */
-  convertToMaterial(bookmarkId: string, undo?: { revision: number; generation: number; versionId: string }): { folderId: string } | false {
+  convertToMaterial(bookmarkId: string, undo?: { revision: number; generation: number; versionId: string }): { folderId: string; anchored: boolean } | false {
     const bm = this.getBookmark(bookmarkId);
     if (!bm || bm.archived_into || bm.status === "archived" || bm.materialized_at || bm.is_private === 1 ||
         isPrivacyDomain(bm.url_raw, { patterns: this.privacyPatterns() })) return false;
@@ -713,15 +713,41 @@ export class Store {
           (bm.materialized_generation ?? 0) > 0) return false;
     }
     if (!this.getActiveMaterialByBookmark(bookmarkId)) return false;
+    // D101：转资料后书签处理策略——remove（默认）隐藏书签入锚点；keep 保留在原目录（双份并存）
+    let anchored = false;
+    if (this.getMaterialBookmarkPolicy() === "remove") {
+      if (!this.anchorConvertedBookmark(bookmarkId)) return false;
+      anchored = true;
+    }
+    this.setMaterialCandidateState(bookmarkId, "done");
+    return { folderId: bm.folder_id, anchored };
+  }
+
+  /**
+   * D101：转资料后的书签隐藏（软移出）共享实现——此前只有收纳盒候选/整理任务两条路径各自内联，
+   * 显式转资料/目录扫描/捕获物化的书签留在原地（不一致）。隐藏行归唯一系统盒（避免普通目录树
+   * 删级联毁资料）；recordChange materialize 驱动浏览器收藏夹节点移除；收纳盒去向可见（D54）。
+   * 调用方须已确认 active material 存在；与隐藏态互斥（materialized_at 未置位才执行）。
+   */
+  anchorConvertedBookmark(bookmarkId: string): { folderId: string } | false {
+    const bm = this.getBookmark(bookmarkId);
+    if (!bm || bm.archived_into || bm.status === "archived" || bm.materialized_at || bm.is_private === 1 ||
+        isPrivacyDomain(bm.url_raw, { patterns: this.privacyPatterns() })) return false;
+    if (!this.getActiveMaterialByBookmark(bookmarkId)) return false;
     const inbox = this.inboxFolder() ?? this.createFolder(INBOX_FOLDER_TITLE, null, "user", true);
     this.db.prepare(`UPDATE bookmarks SET materialized_at = ?, materialized_from_folder_id = folder_id,
       folder_id = ?, content_revision = content_revision + 1,
       materialized_generation = materialized_generation + 1, materialized_version_id = NULL WHERE id = ?`)
       .run(now(), inbox.id, bookmarkId);
     this.upsertInboxState(bookmarkId, "placed", null, "资料库", 0);
-    this.setMaterialCandidateState(bookmarkId, "done");
     this.recordChange("bookmark", bookmarkId, "materialize", this.getBookmark(bookmarkId)!);
     return { folderId: bm.folder_id };
+  }
+
+  /** D101：转资料后书签处理策略（remove=默认，软移出隐藏；keep=保留在原目录，双份并存） */
+  getMaterialBookmarkPolicy(): "remove" | "keep" {
+    const v = this.getPref("material_bookmark_policy");
+    return v === "keep" ? "keep" : "remove";
   }
 
   /** 恢复仍保留资料；原普通目录不在则落「未整理」。恢复/撤销都取消自动转换资格。 */
@@ -792,14 +818,19 @@ export class Store {
     if (!this.setMaterialCategory(materialId, cleanCategory, { source: "organize_task" })) {
       return { error: "category_invalid" };
     }
-    const inbox = this.inboxFolder() ?? this.createFolder(INBOX_FOLDER_TITLE, null, "user", true);
-    this.db.prepare(`UPDATE bookmarks SET materialized_at = ?, materialized_from_folder_id = folder_id,
-      folder_id = ?, content_revision = content_revision + 1,
-      materialized_generation = materialized_generation + 1, materialized_version_id = NULL WHERE id = ?`)
-      .run(now(), inbox.id, bookmarkId);
-    // 显式整理即用户意图：退出旧收纳盒自动归位/自检/转换候选资格
-    this.clearInboxState(bookmarkId);
-    this.recordChange("bookmark", bookmarkId, "materialize", this.getBookmark(bookmarkId)!);
+    // D101：策略闸——keep 时书签保留在原目录（不隐藏、不驱动浏览器侧变更）
+    if (this.getMaterialBookmarkPolicy() === "remove") {
+      const inbox = this.inboxFolder() ?? this.createFolder(INBOX_FOLDER_TITLE, null, "user", true);
+      this.db.prepare(`UPDATE bookmarks SET materialized_at = ?, materialized_from_folder_id = folder_id,
+        folder_id = ?, content_revision = content_revision + 1,
+        materialized_generation = materialized_generation + 1, materialized_version_id = NULL WHERE id = ?`)
+        .run(now(), inbox.id, bookmarkId);
+      // 显式整理即用户意图：退出旧收纳盒自动归位/自检/转换候选资格
+      this.clearInboxState(bookmarkId);
+      this.recordChange("bookmark", bookmarkId, "materialize", this.getBookmark(bookmarkId)!);
+    } else {
+      this.clearInboxState(bookmarkId);
+    }
     return {
       materialId,
       materialCreated: !existing,

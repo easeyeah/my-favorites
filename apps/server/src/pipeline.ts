@@ -22,7 +22,7 @@ import type { Store, MaterialConversionCandidate, FolderRow } from "./store";
 import { enqueueMirrorMoves } from "./organize";
 import { fetchMaterialCover, saveCoverFile } from "./materials";
 import { judgeContentPages, MATERIAL_JUDGE_CONFIDENCE } from "./material-judge";
-import { guardedFetch, fetchGuardConfigFromEnv, type FetchGuardConfig } from "./fetch-guard";
+import { crawlBudget, guardedFetch, fetchGuardConfigFromEnv, type FetchGuardConfig } from "./fetch-guard";
 import { currentUserId, runAsUser } from "./tenancy";
 import { sha256Text } from "./hash";
 import type { ProtoHooks } from "./embed-proto";
@@ -277,6 +277,20 @@ export class Pipeline {
       if (opts.awaitCover) await this.fetchCover(bookmarkId, coverSource);
       else void this.fetchCover(bookmarkId, coverSource);
     }
+    // D101：视频/图片形态级转资料同样按全局策略处理书签（候选在途时由候选提交路径统一隐藏）
+    this.hideBookmarkAfterMaterialize(bookmarkId);
+  }
+
+  /**
+   * D101：转资料后按全局策略处理书签——remove（默认）隐藏入锚点（软移出，浏览器节点同步移除）；
+   * keep 保留在原目录（双份并存）。有在途候选的条目由候选提交路径（convertToMaterial）统一隐藏，
+   * 避免双写竞争；判定缓存与资料本体不受策略影响。
+   */
+  private hideBookmarkAfterMaterialize(bookmarkId: string): void {
+    if (this.store.getMaterialBookmarkPolicy() !== "remove") return;
+    const cand = this.store.getMaterialCandidate(bookmarkId);
+    if (cand && ["pending", "retry", "ready"].includes(cand.state)) return;
+    this.store.anchorConvertedBookmark(bookmarkId);
   }
 
   /**
@@ -302,26 +316,33 @@ export class Pipeline {
     if (cls.kind !== "article") {
       await this.materialize(bookmarkId, undefined, { awaitCover: true });
       const made = this.store.getActiveMaterialByBookmark(bookmarkId);
+      if (made) {
+        // D101：显式意图超越转换候选——终结候选再按策略隐藏
+        this.store.setMaterialCandidateState(bookmarkId, "done", "converted_explicitly");
+        this.hideBookmarkAfterMaterialize(bookmarkId);
+      }
       return made ? { status: "created", type: cls.kind } : { status: "failed", reason: "materialize_failed" };
     }
 
     let text = typeof this.store.getCache(bookmarkId)?.l2_text === "string" ? (this.store.getCache(bookmarkId)!.l2_text as string) : "";
+    let crawlError: string | null = null;
     if (text.length < MATERIAL_ARTICLE_MIN_TEXT) {
-      const crawled = await this.crawlOne(bookmarkId, { skipMaterialize: true, skipSummary: true });
-      if (!crawled.ok) {
+      // D101：显式转资料用放宽预算（用户显式单条动作，非后台涓流）——大页（仓库/长文）不再被后台预算卡死
+      const crawled = await this.crawlOne(bookmarkId, { skipMaterialize: true, skipSummary: true, budget: "explicit" });
+      if (crawled.ok) {
         const after = this.store.getCache(bookmarkId);
-        return {
-          status: "failed",
-          reason:
-            typeof after?.fail_reason === "string"
-              ? after.fail_reason
-              : crawled.detail ?? crawled.reason ?? "crawl_failed",
-        };
+        text = typeof after?.l2_text === "string" ? (after.l2_text as string) : "";
+      } else {
+        const after = this.store.getCache(bookmarkId);
+        crawlError =
+          typeof after?.fail_reason === "string"
+            ? after.fail_reason
+            : crawled.detail ?? crawled.reason ?? "crawl_failed";
       }
-      const after = this.store.getCache(bookmarkId);
-      text = typeof after?.l2_text === "string" ? (after.l2_text as string) : "";
     }
-    if (text.length < MATERIAL_ARTICLE_MIN_TEXT) return { status: "failed", reason: "content_too_thin" };
+    if (text.length < MATERIAL_ARTICLE_MIN_TEXT) {
+      return { status: "failed", reason: crawlError ?? "content_too_thin" };
+    }
 
     this.store.upsertMaterial({
       bookmarkId,
@@ -329,6 +350,9 @@ export class Pipeline {
       signals: [],
       meta: { textLen: text.length, user_forced: true },
     });
+    // D101：显式意图超越转换候选——终结候选再按策略隐藏（不留给自动路径重复处理）
+    this.store.setMaterialCandidateState(bookmarkId, "done", "converted_explicitly");
+    this.hideBookmarkAfterMaterialize(bookmarkId);
     await this.maybeSummarize(bookmarkId);
     return { status: "created", type: "article" };
   }
@@ -463,6 +487,7 @@ export class Pipeline {
       }
       if (cachedVerdict === "content") {
         this.store.upsertMaterial({ bookmarkId: bm.id, type: "article", signals: [], meta: { textLen: text.length } });
+        this.hideBookmarkAfterMaterialize(bm.id);
         const made = this.store.getActiveMaterialByBookmark(bm.id);
         if (!report({ ...base, status: made ? "created" : "not_content" })) break;
         continue;
@@ -519,6 +544,7 @@ export class Pipeline {
       }
       this.store.setPageVerdict(it.id, fingerprint, "content", verdict.confidence, "scan", verdict.reason);
       this.store.upsertMaterial({ bookmarkId: it.id, type: "article", signals: [], meta: { textLen: it.text.length } });
+      this.hideBookmarkAfterMaterialize(it.id);
       const made = this.store.getActiveMaterialByBookmark(it.id);
       if (!report({ ...base, status: made ? "created" : "not_content" })) return;
     }
@@ -538,6 +564,8 @@ export class Pipeline {
       expected?: MaterialConversionCandidate;
       /** D92：整理任务取证用——不补写书签描述（会递增修订，破坏任务的 await 前基线） */
       skipMeta?: boolean;
+      /** D101：抓取预算分级——background 后台涓流（保守）/ explicit 用户显式单条动作（放宽） */
+      budget?: "background" | "explicit";
     } = {},
   ): Promise<{ ok: boolean; reason?: string; detail?: string; text?: string }> {
     const bm = this.store.getBookmark(bookmarkId);
@@ -558,19 +586,20 @@ export class Pipeline {
     try {
       const guardConfig = this.opts.guardConfig ?? fetchGuardConfigFromEnv();
       // 抓取地址用原始 URL（canonical 只是查重键）；连接固定 + 字节上限（DEV-04/13）
+      const budget = crawlBudget(opts.budget ?? "background");
       const res = this.opts.crawlFetcher
         ? await this.opts.crawlFetcher(bm.url_raw, guardConfig)
         : await guardedFetch(
             bm.url_raw,
             guardConfig,
             { headers: { "user-agent": "my-favorites-bot/0.1 (+https://github.com/easeyeah/my-favorites)" } },
-            { maxBytes: 500_000, timeoutMs: 10_000, totalTimeoutMs: 25_000 },
+            budget,
           );
       if (!res.ok) {
         res.dispose();
         throw new Error(`HTTP ${res.status}`);
       }
-      const html = (await res.readBody(500_000)).toString("utf8");
+      const html = (await res.readBody(budget.maxBytes)).toString("utf8");
       const description =
         /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i.exec(html)?.[1] ??
         /<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i.exec(html)?.[1];
@@ -660,9 +689,11 @@ export class Pipeline {
         const r = this.store.convertToMaterial(id);
         if (!r) continue;
         const after = this.store.getBookmark(id)!;
+        converted.push(id);
+        // D101：keep 策略下书签未隐藏——无软移出动作，不写 material_convert 版本（无可逆动作）
+        if (!r.anchored) continue;
         actions.push({ type: "convertToMaterial", bookmarkId: id, fromFolderId: r.folderId,
           revisionAfter: after.content_revision, materializedGeneration: after.materialized_generation });
-        converted.push(id);
       }
       if (actions.length > 0) {
         const versionId = this.store.saveVersion(null, actions, { label: "material_convert" });
