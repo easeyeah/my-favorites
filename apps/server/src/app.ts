@@ -1012,19 +1012,35 @@ export function buildApp(deps: AppDeps): Hono {
     });
   });
 
-  // 移出资料库：软删（书签本体不动；防 capture/crawl 复活），封面文件即时清理
+  // 移出资料库：软删（防 capture/crawl 复活），封面文件即时清理。
+  // D100 修订：书签已转资料（隐藏态）时同事务恢复回原目录——「资料删掉 + 书签回来」一步完成，
+  // 取代旧的「先恢复再移出」两步约束（防书签滞留隐藏态的初衷不变，用户意图不再拆两半）。
   api.delete("/materials/:id", (c) => {
     const id = c.req.param("id");
-    // D91：书签已转资料（隐藏）时禁止直接 dismiss——否则收藏隐形消失；先恢复为书签
     const existing = store.getMaterial(id);
-    if (existing && existing.materialized) {
-      return c.json({ error: "restore_first" }, 409);
-    }
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const bookmarkId = String(existing.bookmark_id);
+    const bm = store.getBookmark(bookmarkId);
+    const wasMaterialized = Boolean(bm?.materialized_at);
     const ref = store.getMaterialCoverPath(id);
-    const ok = store.dismissMaterial(id);
-    if (!ok) return c.json({ error: "not_found" }, 404);
-    if (ref) removeCoverFile(dataDir, ref.relPath);
-    return c.json({ ok: true });
+    const db = store.db;
+    db.exec("BEGIN");
+    try {
+      if (wasMaterialized && !store.restoreMaterialBookmark(bookmarkId)) {
+        db.exec("ROLLBACK");
+        return c.json({ error: "restore_conflict" }, 409);
+      }
+      if (!store.dismissMaterial(id)) {
+        db.exec("ROLLBACK");
+        return c.json({ error: "not_found" }, 404);
+      }
+      if (ref) removeCoverFile(dataDir, ref.relPath);
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+    return c.json({ ok: true, restoredBookmark: wasMaterialized });
   });
 
   // D91 恢复为书签：转资料条目回到书签体系（资料保留 = 双份并存，与主动收藏一致），

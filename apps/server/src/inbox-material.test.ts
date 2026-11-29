@@ -416,4 +416,28 @@ describe("D100 显式即入库（POST /materials/convert）", () => {
     expect(cc.page_kind).toBe("entry");
     expect(cc.page_kind_reason).toBe("repo_entry");
   });
+
+  it("materialized 条目一步移出：资料软删 + 书签同事务回书签体系（不再要求先恢复）", async () => {
+    env = makeEnv(fakeLlm({ material: false }), false, {
+      crawlFetcher: async () => ({ ok: true, status: 200, readBody: async () => Buffer.from(README_TEXT), dispose: () => undefined }),
+    });
+    const bmId = await addInboxItem("https://onestep.example.com/a", "一步移出回归");
+    const r = await convert(bmId);
+    expect(r.status).toBe("created");
+    // 模拟收纳盒转换提交后的隐藏态（书签藏入系统盒、materialized_at 置位）
+    env.store.db
+      .prepare("UPDATE bookmarks SET materialized_at = ?, materialized_from_folder_id = folder_id WHERE id = ?")
+      .run(new Date().toISOString(), bmId);
+    expect(env.store.getBookmark(bmId)?.materialized_at).toBeTruthy();
+
+    const matId = (env.store.db.prepare("SELECT id FROM material WHERE bookmark_id = ?").get(bmId) as { id: string }).id;
+    const del = await env.app.request(`/api/v1/materials/${matId}`, { method: "DELETE" });
+    expect(del.status).toBe(200);
+    expect(((await del.json()) as { restoredBookmark: boolean }).restoredBookmark).toBe(true);
+
+    const after = env.store.getBookmark(bmId)!;
+    expect(after.materialized_at).toBeNull(); // 回书签体系
+    const mat = env.store.db.prepare("SELECT status FROM material WHERE id = ?").get(matId) as { status: string };
+    expect(mat.status).toBe("dismissed"); // 资料软删防复活
+  });
 });

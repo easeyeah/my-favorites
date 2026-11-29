@@ -258,27 +258,45 @@ describe("D91 收纳盒自动转资料", () => {
     expect(env.store.listVersions().some((v) => v.label === "material_convert")).toBe(true);
   });
 
-  it("REST：转资料态 restore 恢复；重复恢复 409；dismiss 被 409 拦，恢复后可 dismiss", async () => {
+  it("REST：转资料态 dismiss 一步完成（资料软删 + 书签回原目录，D100）；restore 保留资料；重复恢复 409", async () => {
     env = makeEnv(null);
     const bmId = await addInboxItem("https://www.bilibili.com/video/BV1xx411c93C", "REST 视频");
     await processAndDrain(bmId);
     const matId = env.store.getActiveMaterialByBookmark(bmId)!.id;
+    const origFolder = env.store.getBookmark(bmId)!.materialized_from_folder_id;
 
+    // D100：隐藏态直接 dismiss = 资料软删 + 书签同事务回原目录（旧契约 409 已废）
     const delRes = await env.app.request(`/api/v1/materials/${matId}`, { method: "DELETE" });
-    expect(delRes.status).toBe(409);
-    expect(env.store.getActiveMaterialByBookmark(bmId)).toBeTruthy(); // 未被动
+    expect(delRes.status).toBe(200);
+    expect(((await delRes.json()) as { restoredBookmark: boolean }).restoredBookmark).toBe(true);
+    const afterDismiss = env.store.getBookmark(bmId)!;
+    expect(afterDismiss.materialized_at).toBeFalsy();
+    // 原目录是收纳盒（系统盒不可回）→ 落「未整理」兜底目录（restoreMaterialBookmark 口径）
+    const landed = env.store.getFolder(afterDismiss.folder_id)!;
+    expect(landed.is_system_inbox).toBeFalsy();
+    expect(landed.name).toBe("未整理");
+    expect(env.store.db.prepare("SELECT status FROM material WHERE id = ?").get(matId)).toMatchObject({ status: "dismissed" });
 
-    const res1 = await env.app.request(`/api/v1/materials/${matId}/restore`, { method: "POST" });
+    // 移出后资料走恢复位（dismissed 不复活，重复 dismiss 404）
+    const delAgain = await env.app.request(`/api/v1/materials/${matId}`, { method: "DELETE" });
+    expect(delAgain.status).toBe(404);
+
+    // restore 语义保留：转资料态下恢复 = 书签回来 + 资料保留（双份并存）
+    const bm2 = await addInboxItem("https://www.bilibili.com/video/BV1xx411c94D", "REST 视频二");
+    await processAndDrain(bm2);
+    const mat2 = env.store.getActiveMaterialByBookmark(bm2)!.id;
+    const res1 = await env.app.request(`/api/v1/materials/${mat2}/restore`, { method: "POST" });
     expect(res1.status).toBe(200);
-    expect(env.store.getBookmark(bmId)!.materialized_at).toBeFalsy();
+    expect(env.store.getBookmark(bm2)!.materialized_at).toBeFalsy();
+    expect(env.store.getActiveMaterialByBookmark(bm2)).toBeTruthy(); // 资料保留
 
-    const res2 = await env.app.request(`/api/v1/materials/${matId}/restore`, { method: "POST" });
+    const res2 = await env.app.request(`/api/v1/materials/${mat2}/restore`, { method: "POST" });
     expect(res2.status).toBe(409);
 
     // 恢复后 = 双份并存，dismiss 资料（书签保留）恢复现状语义
-    const res3 = await env.app.request(`/api/v1/materials/${matId}`, { method: "DELETE" });
+    const res3 = await env.app.request(`/api/v1/materials/${mat2}`, { method: "DELETE" });
     expect(res3.status).toBe(200);
-    expect(env.store.getBookmark(bmId)).toBeTruthy();
+    expect(env.store.getBookmark(bm2)).toBeTruthy();
   });
 
   it("REST：重复收藏已转资料的 URL → duplicate 带 materialized 标志，不复活书签", async () => {
