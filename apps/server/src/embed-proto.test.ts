@@ -259,3 +259,140 @@ describe("D97 embedding and folder prototypes", () => {
     else process.env.EMBED_BASE_URL = saved;
   });
 });
+
+import { OrganizeTaskService } from "./organize-task";
+
+describe("D97 二阶段：偏好记忆与 rule_only 原型直出", () => {
+  it("偏好记忆：撤销过的自动移动 → 相似条目降级不直出并给 warning", async () => {
+    env = makeEnv(null);
+    const fa = await seedFolder(env.store, "A", vecA, 6);
+    const fb = await seedFolder(env.store, "B", vecB, 6);
+    env.store.markPrototypesDirty([fa.id, fb.id]);
+    const svc = buildSvc(env.store, async () => [vecA()]);
+    await svc.recomputeDirty();
+
+    const staging = env.store.ensurePath(["staging"]);
+    const near = env.store.createBookmark({
+      folderId: staging.id,
+      urlRaw: "https://near2.example.com/",
+      urlCanonical: "https://near2.example.com/",
+      title: "near-a-two",
+      urlKeyVersion: 1,
+    });
+    env.store.setBookmarkEmbedding(near.id, mix(0.98, 0.02), "fp-n2", "test-model");
+    expect(svc.classify(near.id)!.direct).toBe(true);
+
+    // 造一条被撤销的自动移动：相似书签曾自动移入 A，用户撤销（reverted=1）
+    const victim = env.store.createBookmark({
+      folderId: fb.id,
+      urlRaw: "https://victim.example.com/",
+      urlCanonical: "https://victim.example.com/",
+      title: "victim",
+      urlKeyVersion: 1,
+    });
+    env.store.setBookmarkEmbedding(victim.id, mix(0.9, 0.1), "fp-v", "test-model");
+    env.store.saveVersion(null, [{
+      type: "move", bookmarkId: victim.id, fromFolderId: fb.id, toFolderId: fa.id, meta: "inbox_rule",
+    }]);
+    env.store.db.prepare("UPDATE organize_version SET reverted = 1").run();
+
+    const svc2 = buildSvc(env.store); // 新实例绕过 60s 负例缓存
+    const v2 = svc2.classify(near.id)!;
+    expect(v2.direct).toBe(false);
+    expect(v2.warning).toContain("A");
+    // 只降不升：负例不把低 margin 条目提成直出
+    const mid = env.store.createBookmark({
+      folderId: staging.id,
+      urlRaw: "https://mid2.example.com/",
+      urlCanonical: "https://mid2.example.com/",
+      title: "mid-two",
+      urlKeyVersion: 1,
+    });
+    env.store.setBookmarkEmbedding(mid.id, mix(0.52, 0.50), "fp-m2", "test-model");
+    expect(svc2.classify(mid.id)!.direct).toBe(false);
+  });
+
+  it("收纳盒归位：负例降级条目把 protoWarning 注入 LLM prompt", async () => {
+    const seenMessages: Array<{ role: string; content: string }> = [];
+    const llm = {
+      chatJson: async (messages: Array<{ role: string; content: string }>) => {
+        seenMessages.push(...messages);
+        return { results: [{ index: 0, category: "B", confidence: 0.9 }] };
+      },
+    };
+    env = makeEnv(null);
+    const fa = await seedFolder(env.store, "A", vecA, 6);
+    const fb = await seedFolder(env.store, "B", vecB, 6);
+    env.store.markPrototypesDirty([fa.id, fb.id]);
+    const svc = buildSvc(env.store, async () => [vecA()]);
+    await svc.recomputeDirty();
+
+    const staging = env.store.ensurePath(["staging"]);
+    const victim = env.store.createBookmark({
+      folderId: staging.id,
+      urlRaw: "https://victim2.example.com/",
+      urlCanonical: "https://victim2.example.com/",
+      title: "victim-two",
+      urlKeyVersion: 1,
+    });
+    env.store.setBookmarkEmbedding(victim.id, mix(0.9, 0.1), "fp-v2", "test-model");
+    env.store.saveVersion(null, [{
+      type: "move", bookmarkId: victim.id, fromFolderId: staging.id, toFolderId: fa.id, meta: "inbox_rule",
+    }]);
+    env.store.db.prepare("UPDATE organize_version SET reverted = 1").run();
+
+    const item = env.store.createBookmark({
+      folderId: staging.id,
+      urlRaw: "https://near3.example.com/",
+      urlCanonical: "https://near3.example.com/",
+      title: "near-a-three",
+      urlKeyVersion: 1,
+    });
+    env.store.setBookmarkEmbedding(item.id, mix(0.98, 0.02), "fp-n3", "test-model");
+
+    const pipeline = new Pipeline(env.store, () => llm as never, { proto: svc });
+    console.log("DBG verdict:", JSON.stringify(svc.classify(item.id)));
+    await pipeline.processInbox([item.id], staging.id, {});
+    const userMsg = seenMessages.find((m) => m.role === "user")!;
+    expect(userMsg).toBeDefined();
+    expect(userMsg.content).toContain("protoWarning");
+    expect(userMsg.content).toContain("A");
+  });
+
+  it("rule_only 升级：无模型整理接入原型 margin 直出", async () => {
+    env = makeEnv(null);
+    const svc = buildSvc(env.store, async () => [vecA()]);
+    const fa = await seedFolder(env.store, "A", vecA, 6);
+    const fb = await seedFolder(env.store, "B", vecB, 6);
+    env.store.markPrototypesDirty([fa.id, fb.id]);
+    await svc.recomputeDirty();
+    const staging = env.store.ensurePath(["staging"]);
+    const near = env.store.createBookmark({
+      folderId: staging.id,
+      urlRaw: "https://r-near.example.com/",
+      urlCanonical: "https://r-near.example.com/",
+      title: "rule-near-a",
+      urlKeyVersion: 1,
+    });
+    env.store.setBookmarkEmbedding(near.id, mix(0.98, 0.02), "fp-rn", "test-model");
+    const mid = env.store.createBookmark({
+      folderId: staging.id,
+      urlRaw: "https://r-mid.example.com/",
+      urlCanonical: "https://r-mid.example.com/",
+      title: "rule-middle",
+      urlKeyVersion: 1,
+    });
+    env.store.setBookmarkEmbedding(mid.id, mix(0.52, 0.50), "fp-rm", "test-model");
+
+    const pipeline = new Pipeline(env.store, () => null, { proto: svc });
+    const tasks = new OrganizeTaskService(env.store, () => null, pipeline, env.organize, () => ["self"]);
+    const { task } = await tasks.create(staging.id, `d97-p2-${Date.now()}`);
+    await tasks.idle();
+    const row = env.store.db.prepare("SELECT status, moved FROM organize_task WHERE id = ?").get(task.id) as { status: string; moved: number };
+    expect(row.status).toBe("completed_with_issues"); // rule_only 恒带需说明
+    expect(row.moved).toBe(1);
+    expect(row.moved).toBeLessThan(2);
+    expect(env.store.getBookmark(near.id)?.folder_id).toBe(fa.id);
+    expect(env.store.getBookmark(mid.id)?.folder_id).toBe(staging.id);
+  });
+});

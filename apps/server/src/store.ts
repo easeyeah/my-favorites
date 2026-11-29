@@ -1063,6 +1063,52 @@ export class Store {
       .run(folderId, JSON.stringify(vec), memberCount, model, now());
   }
 
+  /**
+   * D97 二阶段 偏好记忆：被用户撤销的自动移动（reverted 版本里的 move 动作）
+   * → 按目标目录取负例（标题 + 撤销时的现向量）。向量为 null 的条目（私密未嵌入等）
+   * 由消费侧过滤。scanLimit 限扫描的版本数防全表膨胀。
+   */
+  undonePlacementExamples(
+    folderId: string,
+    scanLimit = 200,
+    cap = 50,
+  ): Array<{ bookmarkId: string; title: string | null; vec: number[] | null }> {
+    const versions = this.db
+      .prepare(
+        "SELECT actions FROM organize_version WHERE reverted = 1 AND actions LIKE '%\"type\":\"move\"%'" +
+          " ORDER BY created_at DESC LIMIT ?",
+      )
+      .all(scanLimit) as Array<{ actions: string }>;
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    outer: for (const v of versions) {
+      try {
+        const actions = JSON.parse(v.actions) as Array<{
+          type?: string;
+          bookmarkId?: string;
+          toFolderId?: string;
+        }>;
+        for (const a of actions) {
+          if (a && a.type === "move" && a.bookmarkId && a.toFolderId === folderId && !seen.has(a.bookmarkId)) {
+            seen.add(a.bookmarkId);
+            ids.push(a.bookmarkId);
+            if (ids.length >= cap) break outer;
+          }
+        }
+      } catch {
+        // 损坏版本跳过
+      }
+    }
+    const out: Array<{ bookmarkId: string; title: string | null; vec: number[] | null }> = [];
+    for (const id of ids) {
+      const bm = this.getBookmark(id);
+      if (!bm || bm.is_private === 1) continue;
+      const emb = this.getBookmarkEmbedding(id);
+      out.push({ bookmarkId: id, title: bm.title, vec: emb?.vec ?? null });
+    }
+    return out;
+  }
+
   /** 全量原型（排除系统收纳盒；私密收藏 exclusion 与成员门槛由消费侧按语义决定） */
   getFolderPrototypes(): Array<{ folderId: string; name: string; path: string; vec: number[]; memberCount: number }> {
     const rows = this.db

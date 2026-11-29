@@ -14,7 +14,7 @@
 import { checkPrivacy, type PrivacyRules } from "@mf/shared";
 import { sha256Text } from "./hash";
 import { currentUserId, runAsUser } from "./tenancy";
-import { classifyByPrototypes, isExcludedPrototype, type ProtoVerdict } from "./proto-classify";
+import { classifyByPrototypes, cosine, isExcludedPrototype, type ProtoVerdict } from "./proto-classify";
 import type { Store } from "./store";
 
 export interface EmbedConfig {
@@ -74,7 +74,7 @@ export interface ProtoHooks {
   sweepOnce(limit?: number): Promise<{ embedded: number; prototypes: number }>;
   recomputeDirty(limit?: number): Promise<number>;
   /** 无嵌入/未配置 → null；top 已排除私人收藏与当前目录，直出带已按成员数与 margin 裁定 */
-  classify(bookmarkId: string): (ProtoVerdict & { hints: string[] }) | null;
+  classify(bookmarkId: string): (ProtoVerdict & { hints: string[]; warning?: string }) | null;
 }
 
 const MIN_MEMBERS_DIRECT = 5;
@@ -215,7 +215,23 @@ export class EmbedProtoService implements ProtoHooks {
     return done;
   }
 
-  classify(bookmarkId: string): (ProtoVerdict & { hints: string[] }) | null {
+  private negCache = new Map<string, { at: number; examples: Array<{ title: string | null; vec: number[] }> }>();
+  private static NEG_TTL = 60_000;
+  /** 撤销负例阈值：候选目录历史负例与此项相似度达此值 → 降级不直出（只降不升） */
+  private static NEG_BLOCK_SIM = 0.85;
+
+  private negativesFor(folderId: string): Array<{ title: string | null; vec: number[] }> {
+    const cached = this.negCache.get(folderId);
+    if (cached && Date.now() - cached.at < EmbedProtoService.NEG_TTL) return cached.examples;
+    const examples = this.store
+      .undonePlacementExamples(folderId)
+      .filter((n) => Array.isArray(n.vec) && n.vec.length > 0)
+      .map((n) => ({ title: n.title, vec: n.vec as number[] }));
+    this.negCache.set(folderId, { at: Date.now(), examples });
+    return examples;
+  }
+
+  classify(bookmarkId: string): (ProtoVerdict & { hints: string[]; warning?: string }) | null {
     const bm = this.store.getBookmark(bookmarkId);
     if (!bm) return null;
     const emb = this.store.getBookmarkEmbedding(bookmarkId);
@@ -224,6 +240,21 @@ export class EmbedProtoService implements ProtoHooks {
       .getFolderPrototypes()
       .filter((p) => !isExcludedPrototype(p.name) && p.folderId !== bm.folder_id);
     const verdict = classifyByPrototypes(emb.vec, protos, { threshold: this.threshold() });
+    // 偏好记忆（二阶段）：候选目录近期有「相似内容自动移入被撤销」负例 → 降级不直出，警示进提示词
+    if (verdict.direct && verdict.top[0]) {
+      let best = 0;
+      for (const n of this.negativesFor(verdict.top[0].folderId)) {
+        best = Math.max(best, cosine(emb.vec, n.vec));
+      }
+      if (best >= EmbedProtoService.NEG_BLOCK_SIM) {
+        return {
+          ...verdict,
+          direct: false,
+          hints: verdict.top.map((t) => t.path),
+          warning: `此前相似内容自动移入「${verdict.top[0].name}」被撤销`,
+        };
+      }
+    }
     return { ...verdict, hints: verdict.top.map((t) => t.path) };
   }
 }

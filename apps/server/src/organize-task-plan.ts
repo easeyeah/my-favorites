@@ -21,7 +21,7 @@ import {
 } from "@mf/shared";
 import { isLlmContentModeration } from "@mf/ai/llm-client";
 import { sha256Text } from "./hash";
-import { classifyByPrototypes, isExcludedPrototype, type PrototypeEntry } from "./proto-classify";
+import { classifyByPrototypes, isExcludedPrototype, type PrototypeEntry, type ProtoVerdict } from "./proto-classify";
 import type { BookmarkRow, OrganizeTaskItemRow, OrganizeTaskRow, Store } from "./store";
 
 /** 单次主题发现的条目上限（并按模型上下文预算约束） */
@@ -117,6 +117,8 @@ export interface PlanHost {
   privacyAllowed(bm: BookmarkRow, action: "call_model" | "server_fetch"): boolean;
   /** 受控补抓（串行闸 + 总预算 + 隐私前置；不物化、不生成摘要） */
   crawl(bookmarkId: string): Promise<{ ok: boolean; reason?: string; detail?: string; text?: string }>;
+  /** D97 二阶段：原型分类钩子（rule_only 直出用；未配置嵌入时为 null） */
+  protoClassify?: (bookmarkId: string) => (ProtoVerdict & { hints: string[]; warning?: string }) | null;
 }
 
 export class PlanError extends Error {
@@ -333,7 +335,21 @@ export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: Organ
     const parsed = canonicalizeUrl(bm.url_canonical);
     const rule = parsed ? classifyByRules(parsed.registrableDomain, bm.title) : null;
     if (!rule || rule.source !== "domain_map") {
-      out.push(keep(it, "rule_unmatched"));
+      // D97 二阶段：规则未命中 → 原型 margin 直出（负例降级在 classify 内），否则保持原位
+      const verdict = host.protoClassify?.(it.bookmark_id);
+      if (verdict?.direct && verdict.top[0] && bm.folder_id !== verdict.top[0].folderId) {
+        const targetId = verdict.top[0].folderId;
+        const key = `e:${targetId}`;
+        if (!nodes.has(key)) {
+          nodes.set(key, { key, name: verdict.top[0].name, parentKey: null, reuseId: targetId, id: targetId });
+        }
+        out.push({
+          itemId: it.id, bookmarkId: it.bookmark_id, decision: "move", targetKey: key, category: null,
+          materialType: null, reason: "proto_margin", retryable: 0, kind: "bookmark", evidenceRef: null,
+        });
+        continue;
+      }
+      out.push(keep(it, verdict?.warning ? "proto_rejected_memory" : "rule_unmatched"));
       continue;
     }
     const local = inside.get(rule.category) ?? [];

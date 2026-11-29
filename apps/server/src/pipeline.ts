@@ -195,6 +195,11 @@ export class Pipeline {
     };
   }
 
+  /** D97 二阶段：整理任务 rule_only / 规划层可用的原型分类钩子 */
+  get protoClassifier(): ProtoHooks | null {
+    return this.opts.proto ?? null;
+  }
+
   /** 内容捕获（F2.1 通道A 上行）：隐私校验 → 截断 → 存储 → （可选）AI 摘要 → （D61）资料库识别入库 */
   async capture(input: {
     bookmarkId: string;
@@ -1120,7 +1125,7 @@ export class Pipeline {
   }> {
     const moved: Array<{ id: string; to: string; source: string }> = [];
     const left: Array<{ id: string; reason: string }> = [];
-    const pending: Array<{ id: string; title: string; url: string; hints?: string[] }> = [];
+    const pending: Array<{ id: string; title: string; url: string; hints?: string[]; warning?: string }> = [];
     const queued: string[] = [];
     const mediaJobs: Array<{ id: string }> = [];
     const db = this.store.db;
@@ -1203,8 +1208,9 @@ export class Pipeline {
         if (verdict.direct && verdict.top[0]) {
           directMoves.push({ id: p.id, toPath: verdict.top[0].path, folderId: verdict.top[0].folderId });
         } else if (verdict.top.length > 0) {
-          // 缩圈：把原型 top-3 路径交给 LLM 做小范围终审
+          // 缩圈：把原型 top-3 路径交给 LLM 做小范围终审；负例降级附带警示
           p.hints = verdict.top.map((t) => t.path);
+          p.warning = verdict.warning;
         }
       }
       if (directMoves.length > 0) {
@@ -1276,6 +1282,7 @@ export class Pipeline {
               folderContext +
               (prefs.length > 0 ? `\n用户常用目录（优先参考）：${JSON.stringify(prefs)}` : "") +
               "\n条目携带 protoCandidates（原型向量匹配的最可能目录，按可靠度降序）时优先在候选中判断；但原型只按标题相似度，仅供参考，明确不合适可越过。" +
+              "protoWarning 表示此前相似内容自动移入对应候选被用户撤销——避免再选该目录，改选其他候选或保留原位。" +
               '\n为每条书签选择最合适的目录：优先使用现有目录；仅当确实没有合适目录时才建议新目录，且新目录名必须通用宽泛（如「视频」「开发」，禁止具体项目名/一次性词语）。只返回 JSON：{"results":[{"index":0,"category":"...","confidence":0.0}]}，confidence∈[0,1]。',
           },
           {
@@ -1286,6 +1293,7 @@ export class Pipeline {
                 title: p.title,
                 url: p.url,
                 ...(p.hints && p.hints.length > 0 ? { protoCandidates: p.hints } : {}),
+                ...(p.warning ? { protoWarning: p.warning } : {}),
               })),
             ),
           },

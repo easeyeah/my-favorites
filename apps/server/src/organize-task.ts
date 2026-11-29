@@ -150,7 +150,7 @@ function summarize(t: OrganizeTaskRow & { remaining: number; checked: number; sk
   if (t.failed > 0) return `检查完成，有 ${t.failed} 条处理失败`;
   if (t.mode === "rule_only") {
     return t.moved > 0
-      ? `已按本地规则归位 ${t.moved} 条；其余 ${t.unchanged} 条规则未命中，保持原位（未配置模型，未做 AI 主题发现与资料分流）`
+      ? `已按本地规则与原型归位 ${t.moved} 条；其余 ${t.unchanged} 条证据不足，保持原位（未配置模型，未做 AI 主题发现与资料分流）`
       : "未配置整理模型，本次仅检查本地规则；规则未命中，没有移动书签";
   }
   const few = t.tooFew > 0 ? `${t.tooFew} 条同类太少，未单独建目录` : "";
@@ -632,6 +632,7 @@ export class OrganizeTaskService {
       },
       privacyAllowed: (bm, action) => this.pipeline.serverDecide(action, bm.url_raw, { isPrivateBookmark: bm.is_private === 1 }).allowed,
       crawl: (bookmarkId) => this.crawl(bookmarkId),
+      protoClassify: (id: string) => this.pipeline.protoClassifier?.classify(id) ?? null,
     };
     let outcome: PlanOutcome;
     let mode: "ai" | "rule_only";
