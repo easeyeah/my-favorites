@@ -24,6 +24,8 @@ const REASON_LABEL: Record<string, string> = {
   already_placed: "已在合适位置",
   insufficient_evidence: "证据不足，保留原位",
   rule_unmatched: "规则未命中",
+  proto_margin: "原型相似度达标，自动归位",
+  proto_rejected_memory: "此前相似移动被撤销，保留原位",
   rule_target_not_found: "库内没有规则对应的同名目录",
   new_roots_capped: "库内没有合适目录，本次新建顶级目录已达上限，保留原位",
   too_few_to_group: "同类书签太少，未单独建目录，保留原位",
