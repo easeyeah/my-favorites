@@ -931,6 +931,16 @@ export function buildApp(deps: AppDeps): Hono {
   // 分面统计（左侧双维度面板：分类树计数 + AI 标签频次榜）——先于 /materials/:id 注册避免被截胡
   api.get("/materials/facets", (c) => c.json(store.materialFacets(privateVisible(c))));
 
+  // D100 显式即入库：用户显式「转资料」→ 跳过内容判定直接物化（meta.user_forced，
+  // 可从资料页移出撤销）；正文不足/隐私/已移出等失败原因如实返回，绝不凭空造资料
+  api.post("/materials/convert", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { bookmarkId?: string };
+    if (!body.bookmarkId) return c.json({ error: "bookmark_id_required" }, 400);
+    const result = await pipeline.convertExplicit(body.bookmarkId);
+    if (result.status === "failed") return c.json(result, 400);
+    return c.json(result, result.status === "created" ? 201 : 200);
+  });
+
   // D89 目录资料扫描（SSE 逐条进度；断开即停）：内容页书签抓正文入资料库，
   // 抓取失败条目随 done 事件返回「建议丢弃」清单（只建议——归档/删除由用户确认，红线③）
   api.get("/materials/scan/stream", (c) => {

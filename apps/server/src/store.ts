@@ -971,13 +971,14 @@ export class Store {
     kind: "content" | "entry",
     confidence: number,
     via: string,
+    reason?: string | null,
   ): void {
     this.db
       .prepare(
         `UPDATE content_cache SET page_kind = ?, page_kind_fingerprint = ?, page_kind_confidence = ?,
-         page_kind_at = ?, page_kind_via = ? WHERE bookmark_id = ?`,
+         page_kind_at = ?, page_kind_via = ?, page_kind_reason = ? WHERE bookmark_id = ?`,
       )
-      .run(kind, fingerprint, confidence, now(), via, bookmarkId);
+      .run(kind, fingerprint, confidence, now(), via, reason ?? null, bookmarkId);
   }
 
   // ==================== D97 嵌入与目录原型（独立于 content_cache：99% 书签无缓存行） ====================

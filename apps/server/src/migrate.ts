@@ -814,6 +814,21 @@ export const MIGRATION_V20_EMBED_PROTOTYPE: Migration = {
   },
 };
 
+/**
+ * v21（D100 资料内容判定重写）：
+ *  - content_cache.page_kind_reason：判定理由码（repo_entry / article_content / nav_page /
+ *    login_page / forum_page / list_page / ambiguous 等，material-judge 结构化判定产出）——
+ *    「这条为什么没转资料」从事后不可知变成可查（D77 同族：自动化闭环要有可解释性）。
+ *  - 旧数据空值 = 旧口径未记理由，不回填；新判定覆写。
+ */
+export const MIGRATION_V21_MATERIAL_JUDGE_REASON: Migration = {
+  version: 21,
+  name: "material_judge_reason",
+  up: (db) => {
+    db.exec("ALTER TABLE content_cache ADD COLUMN page_kind_reason TEXT");
+  },
+};
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
   BASELINE_MIGRATION,
@@ -836,6 +851,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_V18_ORGANIZE_TASK,
   MIGRATION_V19_MATERIAL_PAGE_VERDICT,
   MIGRATION_V20_EMBED_PROTOTYPE,
+  MIGRATION_V21_MATERIAL_JUDGE_REASON,
 ];
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

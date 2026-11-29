@@ -25,6 +25,8 @@ function fakeLlm(opts: {
   material: boolean;
   category?: string;
   confidence?: number;
+  /** D100：判定理由码（material=false 时透传，随 page_kind_reason 落库） */
+  reason?: string;
 }) {
   return {
     chatJson: async (messages: Array<{ role: string; content: string }>) => {
@@ -39,6 +41,7 @@ function fakeLlm(opts: {
             category: opts.category ?? "阅读",
             confidence: opts.confidence ?? 0.95,
             material: opts.material,
+            ...(opts.reason ? { reason: opts.reason } : {}),
           },
         ],
       };
@@ -311,5 +314,106 @@ describe("D98 真实案例回归：GeZi-downloader（用户实机报告的原始
       source: "rule",
     });
     expect(await folderExists("开发")).toBe(false);
+  });
+});
+
+const README_TEXT =
+  "<html><body><article>" +
+  ("Easydict 是一款简洁优雅的词典和翻译应用，支持苹果系统内置词典、OpenAI、DeepL、Gemini 翻译，".repeat(8)) +
+  "还支持划词翻译、OCR 截图翻译，面向 macOS 平台的开源工具，安装即用，配置简单，社区活跃，欢迎参与共建。</article></body></html>";
+
+describe("D100 显式即入库（POST /materials/convert）", () => {
+  async function convert(
+    bmId: string,
+  ): Promise<{ status: string; type?: string; reason?: string; http: number }> {
+    const res = await env.app.request("/api/v1/materials/convert", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ bookmarkId: bmId }),
+    });
+    const body = (await res.json()) as { status: string; type?: string; reason?: string };
+    return { ...body, http: res.status };
+  }
+
+  it("article：无正文时补抓后直接入库并标 user_forced；再转幂等 already（模型判什么都不影响）", async () => {
+    env = makeEnv(fakeLlm({ material: false, confidence: 0.9, reason: "repo_entry" }), false, {
+      crawlFetcher: async () => ({
+        ok: true, status: 200, readBody: async () => Buffer.from(README_TEXT), dispose: () => undefined,
+      }),
+    });
+    const bmId = await addInboxItem("https://github.com/tisfeng/Easydict", "tisfeng/Easydict: 一个简洁优雅的词典和翻译应用");
+    const r = await convert(bmId);
+    expect(r).toMatchObject({ status: "created", type: "article", http: 201 });
+    const mat = env.store.db.prepare("SELECT meta, type FROM material WHERE bookmark_id = ?").get(bmId) as { meta: string; type: string };
+    expect(mat.type).toBe("article");
+    expect(JSON.parse(mat.meta)).toMatchObject({ user_forced: true });
+    const again = await convert(bmId);
+    expect(again).toMatchObject({ status: "already", http: 200 });
+  });
+
+  it("正文不足且补抓失败 → failed 如实返回，不入库", async () => {
+    let fetchCalled = 0;
+    env = makeEnv(null, false, {
+      crawlFetcher: async () => {
+        fetchCalled++;
+        return { ok: false, status: 503, readBody: async () => Buffer.from(""), dispose: () => undefined };
+      },
+    });
+    const bmId = await addInboxItem("https://thin.example.com/post", "薄页");
+    const r = await convert(bmId);
+    expect(r.status).toBe("failed");
+    expect(r.http).toBe(400);
+    expect(typeof r.reason).toBe("string");
+    expect(env.store.db.prepare("SELECT COUNT(*) c FROM material").get()).toMatchObject({ c: 0 });
+    expect(fetchCalled).toBe(1);
+  });
+
+  it("隐私域拒绝（loopback 永不抓取）", async () => {
+    let fetchCalled = 0;
+    env = makeEnv(null, false, {
+      crawlFetcher: async () => {
+        fetchCalled++;
+        return { ok: true, status: 200, readBody: async () => Buffer.from("<p>x</p>"), dispose: () => undefined };
+      },
+    });
+    const bmId = await addInboxItem("http://127.0.0.1:9999/secret", "内网页面");
+    const r = await convert(bmId);
+    expect(r).toMatchObject({ status: "failed", reason: "privacy_domain", http: 400 });
+    expect(fetchCalled).toBe(0);
+  });
+
+  it("video URL 直通物化（形态级无条件入库）", async () => {
+    env = makeEnv(fakeLlm({ material: false }));
+    const bmId = await addInboxItem("https://www.bilibili.com/video/BV1d100convert", "视频页");
+    const r = await convert(bmId);
+    expect(r).toMatchObject({ status: "created", type: "video" });
+  });
+
+  it("被移出过的资料不复活 → failed material_dismissed（去资料页恢复）", async () => {
+    env = makeEnv(fakeLlm({ material: false }), false, {
+      crawlFetcher: async () => ({ ok: true, status: 200, readBody: async () => Buffer.from(README_TEXT), dispose: () => undefined }),
+    });
+    const bmId = await addInboxItem("https://dismissed.example.com/a", "曾转资料");
+    await convert(bmId);
+    const matId = (env.store.db.prepare("SELECT id FROM material WHERE bookmark_id = ?").get(bmId) as { id: string }).id;
+    const del = await env.app.request(`/api/v1/materials/${matId}`, { method: "DELETE" });
+    expect(del.status).toBeLessThan(300);
+    const again = await convert(bmId);
+    expect(again).toMatchObject({ status: "failed", reason: "material_dismissed" });
+  });
+
+  it("自动管线不变：仓库页判 entry（理由码 repo_entry 落 page_kind_reason，书签保留）", async () => {
+    env = makeEnv(fakeLlm({ material: false, confidence: 0.9, reason: "repo_entry" }), false, {
+      crawlFetcher: async () => ({ ok: true, status: 200, readBody: async () => Buffer.from(README_TEXT), dispose: () => undefined }),
+    });
+    const bmId = await addInboxItem("https://github.com/easeyeah/GeZi-downloader", "GeZi-downloader 仓库页");
+    await processInbox(bmId);
+    await env.pipeline.scanIdle();
+    expect(env.store.db.prepare("SELECT COUNT(*) c FROM material").get()).toMatchObject({ c: 0 });
+    const cand = env.store.db.prepare("SELECT state FROM material_conversion_candidate WHERE bookmark_id = ?").get(bmId) as { state: string };
+    expect(cand.state).toBe("done");
+    const cc = env.store.db.prepare("SELECT page_kind, page_kind_reason FROM content_cache WHERE bookmark_id = ?").get(bmId) as { page_kind: string; page_kind_reason: string };
+    expect(cc.page_kind).toBe("entry");
+    expect(cc.page_kind_reason).toBe("repo_entry");
   });
 });

@@ -22,6 +22,7 @@ import {
   stripFolderCodePrefix,
 } from "@mf/shared";
 import { isLlmContentModeration } from "@mf/ai/llm-client";
+import { JUDGE_CRITERIA } from "./material-judge";
 import { sha256Text } from "./hash";
 import { classifyByPrototypes, isExcludedPrototype, type PrototypeEntry, type ProtoVerdict } from "./proto-classify";
 import type { BookmarkRow, OrganizeTaskItemRow, OrganizeTaskRow, Store } from "./store";
@@ -156,6 +157,8 @@ interface JudgeResult {
   material?: boolean;
   confidence?: number;
   category?: unknown;
+  /** D100：判定理由码（material=false 时），随 page_kind_reason 落库 */
+  reason?: string;
 }
 
 interface JudgeCandidate {
@@ -300,9 +303,10 @@ function nameTokens(s: string): Set<string> {
 
 function judgeSystem(): string {
   return (
-    "你是资料整理助手。判断每个网页是否属于「资料」：有独立完整内容、值得保存下来阅读、检索或引用的文章、教程、具体文档内容页、报告等；" +
-    "产品官网/工具/文档站的入口页（首页、产品主页、语言入口）、登录页、导航站、搜索结果、列表页、论坛首页等内容壳不属于资料——入口页即使文字量大（营销文案、特性列表）也是入口，不是一篇可以独立阅读的内容。\n" +
-    `对属于资料的条目给出内容分类路径 category：最多两级，每级不超过 ${CATEGORY_LEVEL_MAX} 个字，概括内容主题（如 ["技术开发","容器部署"]），不要用「文章」「资料」「其他」这类无意义名称。existingCategories 是用户已有的资料分类，语义一致时优先原样复用其中一项。\n` +
+    "你是资料整理助手。判断每个网页是否属于「资料」：有独立完整内容、值得保存下来阅读、检索或引用的文章、教程、具体文档内容页、报告等。\n" +
+    // D100：判定判据单一来源（material-judge JUDGE_CRITERIA），与收纳盒/目录扫描同一口径
+    JUDGE_CRITERIA +
+    `\n对属于资料的条目给出内容分类路径 category：最多两级，每级不超过 ${CATEGORY_LEVEL_MAX} 个字，概括内容主题（如 ["技术开发","容器部署"]），不要用「文章」「资料」「其他」这类无意义名称。existingCategories 是用户已有的资料分类，语义一致时优先原样复用其中一项。\n` +
     "knownMaterial 为 true 的条目已确认是资料（网址形态或既有判定），只需给出分类，material 固定为 true。\n" +
     "confidence 表示对 material 与分类判断的把握（0 到 1）；把握不足就给低分，宁可保守。\n" +
     '只返回 JSON：{"results":[{"index":0,"material":true,"confidence":0.9,"category":["一级","二级"]}]}，必须覆盖每一个 index。'
@@ -820,13 +824,13 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
       }
       if (!material) {
         v.use = "site";
-        if (c.fingerprint) store.setPageVerdict(c.it.bookmark_id, c.fingerprint, "entry", Number(raw.confidence ?? 0), "organize");
+        if (c.fingerprint) store.setPageVerdict(c.it.bookmark_id, c.fingerprint, "entry", Number(raw.confidence ?? 0), "organize", raw.reason);
         continue;
       }
       if (!(Number(raw.confidence) >= CONVERT_CONFIDENCE)) {
         plans.set(c.it.bookmark_id, keep(c.it, "insufficient_evidence"));
         // 方向保守：模型说「是」但把握不足 → 保留书签，结论落库避免下轮翻转
-        if (c.fingerprint) store.setPageVerdict(c.it.bookmark_id, c.fingerprint, "entry", Number(raw.confidence ?? 0), "organize");
+        if (c.fingerprint) store.setPageVerdict(c.it.bookmark_id, c.fingerprint, "entry", Number(raw.confidence ?? 0), "organize", raw.reason);
         continue;
       }
       const category = cleanCategory(raw.category);

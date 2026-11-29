@@ -21,6 +21,7 @@ import type { LlmClient } from "@mf/ai/llm-client";
 import type { Store, MaterialConversionCandidate, FolderRow } from "./store";
 import { enqueueMirrorMoves } from "./organize";
 import { fetchMaterialCover, saveCoverFile } from "./materials";
+import { judgeContentPages, MATERIAL_JUDGE_CONFIDENCE } from "./material-judge";
 import { guardedFetch, fetchGuardConfigFromEnv, type FetchGuardConfig } from "./fetch-guard";
 import { currentUserId, runAsUser } from "./tenancy";
 import { sha256Text } from "./hash";
@@ -79,18 +80,7 @@ export interface MaterialScanResult {
  *  只有「明显更合适」才动；且只移入现有目录，永不新建 */
 const REVIEW_MOVE_CONFIDENCE = 0.85;
 
-const CONTENT_PAGE_PROMPT =
-  "判断每个网页是否值得作为「资料」长期保存：有独立完整内容的一页（文章、教程、具体文档内容页、报告、深度阅读）material=true；" +
-  "产品官网/工具/文档站的入口页（首页、产品主页、语言入口）、导航站、登录页、搜索结果、列表页、论坛首页等内容壳 material=false——" +
-  "入口页即使文字量大（营销文案、特性列表）也是入口，不是一篇可以独立阅读的内容。\n" +
-  "对每个条目给出 confidence（0 到 1，对 material 判定的把握）；把握不足就给低分，宁可保守。\n" +
-  '只返回 JSON：{"results":[{"index":0,"material":true,"confidence":0.9}]}。';
-
-/**
- * 资料转化的置信度闸（与整理任务 CONVERT_CONFIDENCE 同一口径的保守方向）：
- * 模型判 material=true 但把握不足 → 保留书签（方向：不确定 → 不转）。
- */
-const MATERIAL_JUDGE_CONFIDENCE = 0.85;
+// D100：判定 prompt/置信度闸/解析收口到 material-judge.ts（唯一实现），本文件只做触发与落库。
 
 export class Pipeline {
   constructor(
@@ -289,6 +279,60 @@ export class Pipeline {
     }
   }
 
+  /**
+   * D100 显式即入库：用户显式「转资料」→ 跳过内容判定直接物化（meta.user_forced），
+   * 不写 page_kind 判定缓存（用户意图 ≠ 模型结论，防缓存污染）。可撤销 = 资料页「移出」。
+   * 正文来源：已有捕获正文 → 不足则 crawlOne 补抓（隐私前置照旧）→ 仍不足如实失败，
+   * 绝不凭空造资料。视频/图片走 materialize（本就无条件形态入库）；幂等：已有 active 资料返回 already。
+   */
+  async convertExplicit(
+    bookmarkId: string,
+  ): Promise<{ status: "created" | "already"; type: string } | { status: "failed"; reason: string }> {
+    const bm = this.store.getBookmark(bookmarkId);
+    if (!bm) return { status: "failed", reason: "not_found" };
+    if (bm.is_private === 1 || this.privacyCheck(bm.url_raw)) return { status: "failed", reason: "privacy_domain" };
+    if (bm.archived_into) return { status: "failed", reason: "bookmark_archived" };
+    const existing = this.store.getActiveMaterialByBookmark(bookmarkId);
+    if (existing) return { status: "already", type: String(this.store.getMaterial(existing.id)?.type ?? "article") };
+    // 曾被用户显式移出（dismissed）→ 不复活，去资料页「恢复」（D61 语义）
+    if (this.store.getMaterialByBookmark(bookmarkId)) return { status: "failed", reason: "material_dismissed" };
+    const cls = classifyMaterialKind(bm.url_canonical);
+    if (!cls) return { status: "failed", reason: "invalid_url" };
+
+    if (cls.kind !== "article") {
+      await this.materialize(bookmarkId, undefined, { awaitCover: true });
+      const made = this.store.getActiveMaterialByBookmark(bookmarkId);
+      return made ? { status: "created", type: cls.kind } : { status: "failed", reason: "materialize_failed" };
+    }
+
+    let text = typeof this.store.getCache(bookmarkId)?.l2_text === "string" ? (this.store.getCache(bookmarkId)!.l2_text as string) : "";
+    if (text.length < MATERIAL_ARTICLE_MIN_TEXT) {
+      const crawled = await this.crawlOne(bookmarkId, { skipMaterialize: true, skipSummary: true });
+      if (!crawled.ok) {
+        const after = this.store.getCache(bookmarkId);
+        return {
+          status: "failed",
+          reason:
+            typeof after?.fail_reason === "string"
+              ? after.fail_reason
+              : crawled.detail ?? crawled.reason ?? "crawl_failed",
+        };
+      }
+      const after = this.store.getCache(bookmarkId);
+      text = typeof after?.l2_text === "string" ? (after.l2_text as string) : "";
+    }
+    if (text.length < MATERIAL_ARTICLE_MIN_TEXT) return { status: "failed", reason: "content_too_thin" };
+
+    this.store.upsertMaterial({
+      bookmarkId,
+      type: "article",
+      signals: [],
+      meta: { textLen: text.length, user_forced: true },
+    });
+    await this.maybeSummarize(bookmarkId);
+    return { status: "created", type: "article" };
+  }
+
   /** 封面下载落盘（网络执行者；server_fetch 策略判定在此前置——不信任任何上游"已检查"声明） */
   private async fetchCover(bookmarkId: string, coverUrl: string): Promise<void> {
     if (!this.opts.dataDir) return;
@@ -435,73 +479,48 @@ export class Pipeline {
   }
 
   /**
-   * 内容型页面批量判定（≤10 条/次，只送标题/URL/正文前 1200 字控制 token）。
+   * 内容型页面批量判定（薄壳：判定内核在 material-judge.ts，D100 收口）。
    * 模型不可用/调用失败/漏判 = 不判定（书签保留原位），绝不拿字数猜「是不是内容页」——
    * 官网/工具首页文字量轻松过任何字数门槛，字数兜底是「不确定 → 转资料」的错误方向。
-   * 判定结论随正文指纹落库（page_kind），四条入库通道共用同一份判定。
+   * 判定结论随正文指纹落库（page_kind + 理由码 page_kind_reason），四条入库通道共用同一份判定。
    */
   private async judgeAndMaterialize(
     items: Array<{ id: string; title: string; url: string; text: string }>,
     report: (item: MaterialScanItem) => boolean,
   ): Promise<void> {
     const llm = this.llmFor("summarize");
-    for (let i = 0; i < items.length; i += 10) {
-      const chunk = items.slice(i, i + 10);
-      let out: { results?: Array<{ index: number; material: boolean; confidence?: number }> } | null = null;
-      if (llm) {
-        try {
-          out = await llm.chatJson<{
-            results: Array<{ index: number; material: boolean; confidence?: number }>;
-          }>([
-            {
-              role: "system",
-              content: CONTENT_PAGE_PROMPT,
-            },
-            {
-              role: "user",
-              content: JSON.stringify(
-                chunk.map((it, idx) => ({
-                  index: idx,
-                  title: it.title,
-                  url: it.url,
-                  excerpt: it.text.slice(0, 1200),
-                })),
-              ),
-            },
-          ]);
-        } catch (err) {
-          console.warn("[material-scan] judge failed:", String(err).slice(0, 120));
-          out = null;
-        }
+    if (!llm) {
+      for (const it of items) {
+        if (!report({ id: it.id, title: it.title, url: it.url, status: "not_content", reason: "judge_llm_unavailable" })) return;
       }
-      for (let idx = 0; idx < chunk.length; idx++) {
-        const it = chunk[idx]!;
-        const base = { id: it.id, title: it.title, url: it.url };
-        const first = out?.results?.find((r) => r.index === idx);
-        const verdict = first?.material;
-        const confidence = Number(first?.confidence ?? 0);
-        if (!out || typeof verdict !== "boolean") {
-          // 未判定：不落判定缓存，下轮扫描/整理会重新问模型
-          if (!report({ ...base, status: "not_content", reason: out ? "model_output_incomplete" : "judge_llm_unavailable" })) return;
-          continue;
-        }
-        const fingerprint = sha256Text(it.text);
-        if (!verdict) {
-          this.store.setPageVerdict(it.id, fingerprint, "entry", confidence, "scan");
-          if (!report({ ...base, status: "not_content", reason: "not_content_page" })) return;
-          continue;
-        }
-        if (!(confidence >= MATERIAL_JUDGE_CONFIDENCE)) {
-          // 方向保守：模型说「是」但把握不足 → 保留书签（不转），结论同样落库避免下轮翻转
-          this.store.setPageVerdict(it.id, fingerprint, "entry", confidence, "scan");
-          if (!report({ ...base, status: "not_content", reason: "low_confidence_kept_bookmark" })) return;
-          continue;
-        }
-        this.store.setPageVerdict(it.id, fingerprint, "content", confidence, "scan");
-        this.store.upsertMaterial({ bookmarkId: it.id, type: "article", signals: [], meta: { textLen: it.text.length } });
-        const made = this.store.getActiveMaterialByBookmark(it.id);
-        if (!report({ ...base, status: made ? "created" : "not_content" })) return;
+      return;
+    }
+    const verdicts = await judgeContentPages(llm, items);
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx]!;
+      const base = { id: it.id, title: it.title, url: it.url };
+      const verdict = verdicts[idx];
+      if (!verdict) {
+        // 未判定：不落判定缓存，下轮扫描/整理会重新问模型
+        if (!report({ ...base, status: "not_content", reason: "model_output_incomplete" })) return;
+        continue;
       }
+      const fingerprint = sha256Text(it.text);
+      if (!verdict.material) {
+        this.store.setPageVerdict(it.id, fingerprint, "entry", verdict.confidence, "scan", verdict.reason);
+        if (!report({ ...base, status: "not_content", reason: verdict.reason ?? "not_content_page" })) return;
+        continue;
+      }
+      if (!(verdict.confidence >= MATERIAL_JUDGE_CONFIDENCE)) {
+        // 方向保守：模型说「是」但把握不足 → 保留书签（不转），结论同样落库避免下轮翻转
+        this.store.setPageVerdict(it.id, fingerprint, "entry", verdict.confidence, "scan");
+        if (!report({ ...base, status: "not_content", reason: "low_confidence_kept_bookmark" })) return;
+        continue;
+      }
+      this.store.setPageVerdict(it.id, fingerprint, "content", verdict.confidence, "scan", verdict.reason);
+      this.store.upsertMaterial({ bookmarkId: it.id, type: "article", signals: [], meta: { textLen: it.text.length } });
+      const made = this.store.getActiveMaterialByBookmark(it.id);
+      if (!report({ ...base, status: made ? "created" : "not_content" })) return;
     }
   }
 
@@ -737,35 +756,30 @@ export class Pipeline {
           return;
         }
         const fingerprint = sha256Text(text);
-        const out = await llm.chatJson<{
-          results?: Array<{ index: number; material: boolean; confidence?: number }>;
-        }>([
-          { role: "system", content: CONTENT_PAGE_PROMPT },
-          { role: "user", content: JSON.stringify([{ index: 0, title: bm.title, url: bm.url_canonical, excerpt: text.slice(0, 1200) }]) },
+        // D100：判定走 material-judge 内核（无结论 = 未判定 → retry，不落缓存下轮重问）
+        const [verdict] = await judgeContentPages(llm, [
+          { id, title: bm.title, url: bm.url_canonical, text },
         ]);
         if (!this.store.materialCandidateMatches(cand)) {
           this.setCandidateState(cand, "cancelled", "stale_url_revision_or_policy");
           return;
         }
-        const first = out.results?.find((r) => r.index === 0);
-        const verdict = first?.material;
-        const confidence = Number(first?.confidence ?? 0);
-        if (typeof verdict !== "boolean") {
+        if (!verdict) {
           this.setCandidateState(cand, "retry", "invalid_content_verdict");
           return;
         }
-        if (!verdict) {
-          this.store.setPageVerdict(id, fingerprint, "entry", confidence, "candidate");
+        if (!verdict.material) {
+          this.store.setPageVerdict(id, fingerprint, "entry", verdict.confidence, "candidate", verdict.reason);
           this.setCandidateState(cand, "done", "not_content_page");
           return;
         }
-        if (!(confidence >= MATERIAL_JUDGE_CONFIDENCE)) {
+        if (!(verdict.confidence >= MATERIAL_JUDGE_CONFIDENCE)) {
           // 方向保守：模型说「是」但把握不足 → 保留书签（不转），结论同样落库避免下轮翻转
-          this.store.setPageVerdict(id, fingerprint, "entry", confidence, "candidate");
+          this.store.setPageVerdict(id, fingerprint, "entry", verdict.confidence, "candidate");
           this.setCandidateState(cand, "done", "low_confidence_kept_bookmark");
           return;
         }
-        this.store.setPageVerdict(id, fingerprint, "content", confidence, "candidate");
+        this.store.setPageVerdict(id, fingerprint, "content", verdict.confidence, "candidate", verdict.reason);
       }
     }
     // 短事务内再次校验并同时写资料+证据+隐藏+版本；任何失败无半转换。
