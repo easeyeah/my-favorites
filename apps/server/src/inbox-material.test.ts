@@ -295,4 +295,21 @@ describe("D98 真实案例回归：GeZi-downloader（用户实机报告的原始
     }>;
     expect(env.store.getBookmark(bmId)?.folder_id).toBe(folders.find((f) => f.name === "开发")!.id);
   });
+
+  it("Easydict（同为 github.com 域）：域名级规则一视同仁，同落 B 开发", async () => {
+    // 规则引擎按 registrableDomain 命中（github.com → 开发），标题是仓库描述仅作保真——
+    // 域名级分类不读内容：再多的 github 链接行为都与 GeZi-downloader 完全一致
+    env = makeEnv(null);
+    await createFolder("B 开发");
+    const bmId = await addInboxItem(
+      "https://github.com/tisfeng/Easydict",
+      "tisfeng/Easydict: 一个简洁优雅的词典和翻译应用",
+    );
+    const r = await processInbox(bmId);
+    expect((r as { moved: Array<{ to: string; source: string }> }).moved[0]).toMatchObject({
+      to: "B 开发",
+      source: "rule",
+    });
+    expect(await folderExists("开发")).toBe(false);
+  });
 });
