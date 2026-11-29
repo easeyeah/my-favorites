@@ -28,6 +28,10 @@ services:
       WEB_DIST_DIR: /web-dist
       # 数据进命名卷（与 full.yml 一致；不设的话 tsx cwd 在 apps/server，数据会落到宿主机源码目录）
       DATA_DIR: /data
+      # D97 嵌入原型层（可选项）：OpenAI 兼容 embedding 端点；未配置则整层静默跳过
+      # 本机 Ollama 需监听全接口（OLLAMA_HOST=0.0.0.0）供容器经 host.docker.internal 访问
+      EMBED_BASE_URL: http://host.docker.internal:11434/v1
+      EMBED_MODEL: bge-m3
       # LLM 三档切换只改这里：llm-mock -> http://llm-mock:8080/v1
       #                    本机 Ollama -> http://host.docker.internal:11434/v1
       #                    真实端点 -> 厂商 OpenAI 兼容 URL
