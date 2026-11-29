@@ -33,7 +33,6 @@ describe("管理台统一通知偏好", () => {
     { body: {}, expected: "toast" },
     { body: { notifyStyle: "toast" }, expected: "toast" },
     { body: { notifyStyle: "silent" }, expected: "silent" },
-    { body: { notifyStyle: "card" }, expected: "card" },
   ])("读取服务端 $body；旧本地 silent 不覆盖服务端或默认值", async ({ body, expected }) => {
     fetchMock.mockResolvedValue(Response.json(body));
 
@@ -71,6 +70,8 @@ describe("管理台统一通知偏好", () => {
 
   it.each([
     { body: { notifyStyle: "unknown" }, reason: "invalid_notify_style" },
+    // D107 砍档：card 不再是合法档位；旧服务端仍回 card 时按非法值降级并留诊断
+    { body: { notifyStyle: "card" }, reason: "invalid_notify_style" },
     { body: { notifyStyle: null }, reason: "invalid_notify_style" },
     { body: null, reason: "invalid_response" },
     { body: [], reason: "invalid_response" },
