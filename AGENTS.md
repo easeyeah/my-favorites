@@ -1,7 +1,7 @@
 # AGENTS.md — my-favorites 项目规范（AI 会话必读）
 
 > AI 辅助开发项目。任何接手本仓库的 AI 会话先读完本文件再动手。
-> 文档入口：[docs/README.md](docs/README.md)。权威现状文档：[`docs/产品.md`](docs/产品.md)（功能与状态）、[`docs/技术方案.md`](docs/技术方案.md)（架构/API/数据模型）、[`docs/决策记录.md`](docs/决策记录.md)（D1–D95，只追加）。**提交信息规范**：[`docs/开发规范/提交与发版规范.md`](docs/开发规范/提交与发版规范.md)（D90，代写提交前必读）。**容器开发与更新规范**：[`docs/开发规范/容器开发与更新规范.md`](docs/开发规范/容器开发与更新规范.md)（D93，功能开发完成后的收尾必读——不更新到容器不算交付）。
+> 文档入口：[docs/README.md](docs/README.md)。权威现状文档：[`docs/产品.md`](docs/产品.md)（功能与状态）、[`docs/技术方案.md`](docs/技术方案.md)（架构/API/数据模型）、[`docs/决策记录.md`](docs/决策记录.md)（D1–D106，只追加）。**提交信息规范**：[`docs/开发规范/提交与发版规范.md`](docs/开发规范/提交与发版规范.md)（D90，代写提交前必读）。**容器开发与更新规范**：[`docs/开发规范/容器开发与更新规范.md`](docs/开发规范/容器开发与更新规范.md)（D93，功能开发完成后的收尾必读——不更新到容器不算交付）。
 > 原型 `docs/原型/`（17 屏 + 流程图）**已冻结，仅作历史参考，其中部分界面已被推翻（侧栏聊天、popup 页签、三档新标签页）**——界面规范以本文件「管理台 UI 设计规范」节为准，改动直接落 `apps/web` 代码并用 `?mock` 演示模式验收。
 
 ## 项目一句话
@@ -12,7 +12,7 @@
 
 - **TS 全栈 monorepo**：pnpm + turbo；Node ≥22
 - 扩展：Manifest V3 + WXT + React 19 + Tailwind v4（options 页是原生 DOM 例外）
-- 服务端：Hono（Node）；自建 **node:sqlite 内置驱动**，SQL 集中在仓储层 `store.ts`（ORM 后置到云端引 PostgreSQL 时评估）
+- 服务端：Hono（Node）；自建 **node:sqlite 内置驱动**，SQL 集中在仓储层 `apps/server/src/db/store.ts`（ORM 后置到云端引 PostgreSQL 时评估）
 - 队列/调度：**现状无框架**——浏览器镜像走 SQLite 表 `pending_browser_ops`，后台任务走 setInterval；📋 云端规划 pgboss/JobQueue 抽象，**不引入 Redis**
 - LLM：`packages/ai` 统一出口，OpenAI 兼容协议 + `providers.json` 纯数据注册表（15 预设）；无 BYOK/env LLM 时全线降级规则引擎
 - 正文提取：**无 Readability/linkedom 依赖**——扩展注入脚本取 `innerText`（2 万字截断），服务端 guardedFetch + 正则 meta/粗取正文；快照以扩展 `chrome.pageCapture.captureMHTML` 为主通道
@@ -24,7 +24,7 @@
 apps/extension   # WXT 扩展，6 个 entrypoint：background / popup（单面 D46）/ newtab /
                  #   options（原生 DOM）/ welcome（4 步引导）/ viewer（快照查看器）
                  #   无 sidepanel（D42 删）、从未有 offscreen
-apps/server      # Hono API + 静态托管管理台 + 公开导航站 /s/:slug 渲染（云端/自建同代码，env 区分）
+apps/server      # Hono API + 静态托管管理台 + 公开导航站 /s/:slug 渲染（云端/自建同代码，env 区分）；内部按层分目录，见下
 apps/web         # Web 管理台（React + shadcn/ui；?mock 演示模式在 src/lib/mock.ts）
 apps/e2e         # Playwright（加载未打包扩展 + 真服务端）
 packages/shared  # 领域模型、zod schema、URL 规范化 v2、分类/隐私/敏感词/站点信号引擎、netscape、widgets
@@ -34,6 +34,27 @@ docker/          # Dockerfile（dev/prod 多目标）、compose.dev.yml、compos
 ```
 
 不存在 `packages/ui`；三端无共享组件包（扩展内 BrandHeader 不发包）。
+
+### 服务端目录分层（D106，2026-11-29 定稿；新文件按下表归位，违反=返工）
+
+```
+apps/server/src/
+├── index.ts · app.ts · version.ts   # 进程入口 / HTTP 装配根（中间件 → 鉴权 → 逐个挂载路由）/ 版本
+├── routes/     # HTTP 薄壳：解析参数、判权限、组响应；按资源一文件，统一签名 mountXxx(api, ctx)
+├── services/   # 业务层：pipeline · sync-apply · favicon · hooks · site-analysis · user-export · events
+│               #   + organize/ materials/ maintenance/ embedding/ 四个子域
+├── views/      # 服务端渲染模板：nav（导航站）· snapshot（快照净化查看器）
+├── jobs/       # 后台任务启动器 scheduler（index.ts 逐个拉起的 start*）
+├── db/         # 数据层：connection（node:sqlite 连接）· migrate · store（全部 SQL）· registry · tenancy
+└── security/   # 认证与凭据：security（鉴权中间件/限速/首启）· auth · password · nav-auth · secret-box · fetch-guard · hash
+apps/server/test/<领域>/   # 集成测试（makeEnv 起整套 app）：app bookmarks inbox organize materials sync maintenance security
+```
+
+1. **依赖只向下**：`routes → services → db`，`security` 横切；`services` / `db` 不依赖 Hono（`services/materials/mcp.ts` 是协议处理器，唯一例外）。`routes` 原则上不写 SQL——现存 6 处内联 SQL（import-export / nav / snapshots）与 materials、snapshots 两处手写 `BEGIN/COMMIT` 是历史欠账，新增与改动到的数据访问一律收进 `db/store.ts`
+2. **加路由**：写进 `routes/` 对应资源文件；新资源 = 新文件 + 在 `app.ts` 挂一行。同前缀里静态段必须先于 `:id` 段注册（`/bookmarks/top` 先于 `/bookmarks/:id`、`/materials/facets` 先于 `/materials/:id`）；各资源前缀互不遮蔽，模块间挂载顺序无关
+3. **加后台任务**：启动器写进 `jobs/scheduler.ts`，由 `index.ts` 拉起；任务本体按领域放 `services/`
+4. **加测试**：走 `makeEnv()` 的集成测试进 `test/<领域>/`，文件名按它锁住的行为或决策命名；不起 app 的纯单测留在模块旁（`foo.test.ts`）
+5. **不回平铺**：`src/` 根目录只允许 `index.ts / app.ts / version.ts`；`db/store.ts`（3426 行）、`services/pipeline.ts`（1473 行）、`db/migrate.ts` 本次未拆——要拆先单独立项评估
 
 ## 常用命令
 
@@ -114,7 +135,7 @@ docker build --target prod -t my-favorites:ci -f docker/Dockerfile .   # 生产�
   - CI 门禁 `pnpm check:changeset`（`scripts/check-changeset.mjs`）：PR 触达 `apps/*/src`、`apps/extension/entrypoints`、`packages/*/src`、包清单或 `docker/` 时必须新增 changeset；纯文档/测试/CI 改动放行。发版 PR 用提交信息 `[skip changeset]` 声明
   - 发版：`pnpm run version`（消费全部 md，升 `package.json` 版本并生成各包 `CHANGELOG.md`）→ 提交 → 按规范打 tag `<app>-vX.Y.Z`（CI 监听 `server-v*` / `extension-v*` / `web-v*`）
   - 服务端版本号单一来源 = `apps/server/package.json`（`src/version.ts` 构建期内联，`MF_VERSION` env 可覆盖）；`@mf/e2e` 不参与发版（config `ignore`）
-- DB 迁移只前进不回滚（`apps/server/src/migrate.ts`，当前 v22）；自建端仅在有待应用迁移前自动 VACUUM 备份（无定时备份）
+- DB 迁移只前进不回滚（`apps/server/src/db/migrate.ts`，当前 v22）；自建端仅在有待应用迁移前自动 VACUUM 备份（无定时备份）
 - **功能变更必须回写活文档**：改 `docs/产品.md` / `docs/技术方案.md`（不再递增文档版本号）；新决策追加 `docs/决策记录.md` 下一编号；半成品标 🚧 并登记进产品.md「已知实现差异」一节（D48）
 
 ## 本地测试（Docker 优先）
@@ -171,6 +192,7 @@ docker build --target prod -t my-favorites:ci -f docker/Dockerfile .   # 生产�
 - [x] **合并重复与重复页签同源（D103，2026-11-29）**：用户报「重复页签 7 组，点合并全部弹了提示但没有任何反应」——只读查真实库定位：报告源 `duplicateGroups()`（窗口 10000）报 7 组，执行源 `planMergeDuplicates` 自抄分组且 `listBookmarks({limit:500})` 只扫最新 500 条（2112 条库中窗口内 0 组）→ 计划空 → 弹「没有需要合并的重复书签」。按 D102 修复前三问收口：执行侧不再自抄分组，直接消费 `store.duplicateGroups()`（分组口径/私密过滤/扫描窗口与报告单一来源，附带把私密书签排除从提交期冲突兜底提前到计划期）；新增回归用例（542 条库、重复对在最新 500 条之外，报告 1 组→合并 1→报告归零，回退验证确实红）。server 424 全绿 + tsc 零错 + 容器重启部署。教训：**「报告 X、执行 Y」成对功能必须消费同一实现；截断窗口这类常数由判定实现持有唯一口径，不在调用点悄悄决定（D92 在整理任务修过同族病，合并路径漏网）**
 - [x] **扫描窗口常数全部废除（D104，2026-11-29）**：用户拍板「这些限制统统去掉，非常影响用户体验」——D103 修窗口不一致是半程，终点是没有窗口。`duplicateGroups()` 直查 SQL 无 LIMIT（报告/体检/合并三处消费共同受益）；`listBookmarks` 增 `limit:"all"`；整理全库/目录级的 `MAX_SCOPE(500)` 截断删除；配套补被截断掩盖的工程债——LLM 分类按 `LLM_CLASSIFY_BATCH=40` 串行分批（否则大库一把梭单调用必爆）、D43 隔离预算只计二分定位调用（分批后正常调用不再烧预算）、预算耗尽条目经 `unprocessed` 如实计入失败（静默消失→可数）。涓流/清单类窗口（死链 20/轮、归档建议 50、清扫 10/轮）审查后保留——那是「每次做一点」的设计，不是「承诺全量却缩水」。server 428 过（新增 D104 回归 3 例：万条之外重复组合得掉/第 521 条仍归位/90 条=3 次调用）。**部署补记（同日）**：失效检测任务化（D105）落地后已联合重启，58 库 v22 迁移完成，本条「重启暂缓」解除。教训：**说不出依据的窗口就是潜伏的 UX 缺陷；去掉截断必须同时补上被它掩盖的工程债；多会话并行时 restart 以工作树为单位评估，不能只看自己改的文件**
 - [x] **失效检测后台任务化 + 目录级范围（D105，2026-11-29）**：用户三问——「检测能不能做成后台服务？一切换页面状态就没了又要重跑」「为什么每次只有 20 条？我明明选的是全部书签」「点击左侧哪个目录就针对哪个目录检测」。双根因：旧 `/maintenance/links/run/stream` 把检测生命周期绑在 SSE 连接上（断开即停，CheckupSection 只在失效 chips 分支挂载，切页即卸载断连）；「全部书签」是虚构选项（web 硬编码 `?limit=20` + 服务端 `min(limit,50)` 封顶）。修：迁移 v22 `link_check_task`（每库单活动任务，进度真相在库里）——`POST /maintenance/links/run`（folderId=目录子树/缺省全库，202 即返）+ `GET /status`（快照+最近明细，web 2s 轮询）+ `POST /stop`（软停，部分进度保留），SSE 端点与 20/50 上限撤净；待检判据 = 范围内 `last_checked_at < started_at`（`pendingLinkCheckBatch` 单点），进程重启 `startResumer` 续跑、stopping 遗留收尾；单条内核收口 `probeBookmark`（调度涓流与后台任务共用，隐私判定/复活检测/streak 一致）；并发闸 3/批 25/批间 150ms，涓流调度 `isBusy` 避让；隐私域书签计 skipped 落 `last_fail_reason`（可解释 + 待检判据天然排除防空转）。web：检测按钮跟随左侧选中目录（`检测「目录名」`/`检测全部书签`），进度面板吃服务端快照，运行→终态迁移亲眼观察到才 toast；`?mock` 改内存任务惰性推进。语义裁决：新任务=「重新检测」全量重检，判据只服务同一任务行的重启续跑不跨任务继承（测试误预期被真实计数 12/12 纠正）。验证：server 430 全绿（links-task.test 6 例含 26 条超旧上限全检回退锁 + 重启续跑）/ E2E m2m3 改任务契约 / web build / ?mock 走查（切资料页 4s 回来进度仍在 12/36、目录级 0/16、停止 6/16 摘要+toast）/ 容器重启 58 库 v22 逐库迁移（联合部署兑现 D104 暂缓的重启）。D104「死链 20/轮保留」清单项中被用户点名的交互路径上限就此废除（涓流调度 30/轮按 D62 涓流设计保留）。教训：**「断开即停」的 SSE 只适合可丢弃的进度展示，用户会离开页面的长任务生命周期必须归属库里；进度真相放库让切页/关浏览器/进程重启三种中断免费获得韧性；范围选项必须端到端核对——UI 写着「全部」链路中途被常数截断比不提供更糟**
+- [x] **服务端目录分层（D106，2026-11-29）**：用户「src 目录结构太不优雅，分析并重新整理」。现状 36 个源文件 + 41 个测试平铺一层，`app.ts` 是 2567 行的 `buildApp` 闭包（约 110 条路由内联），`maintenance.ts` 一文件三职。改为分层目录 routes / services / views / jobs / db / security（规则见上文「服务端目录分层」，新文件按表归位）：`app.ts` 按资源拆成 routes/ 19 个模块 + context（处理器按行号原样切出、零改写，app.ts 收敛为 156 行装配根），`maintenance.ts` 一拆为三（探测内核 link-probe / 服务 / jobs/scheduler）；测试迁到 `apps/server/test/` 按领域分 8 个目录（38 个集成测试，文件名不变），3 个纯单测留在模块旁。**不选按领域垂直切片**：`db/store.ts`（3426 行）与 `services/pipeline.ts`（1473 行）是跨域大对象，切片后边界只在目录名上——这两者与 `db/migrate.ts` 本次不拆，要拆先单独立项。验证：tsc 零错 / server 41 文件 430 用例全绿 / **路由表等价证明**（重构前后 `buildApp` 各 129 条业务路由多重集合相同、中间件序列一致、4 对可能重叠路由相对顺序不变）/ 生产 bundle 构建 / 全套 E2E 84 过 1 跳（快照探针门控）/ 真实实例重启后 36 个只读探针覆盖全部路由模块；无迁移、无依赖变更。已知欠账：routes 内现存 6 处内联 SQL（import-export / nav / snapshots）与 materials、snapshots 两处手写事务，新增一律走 store。教训：**拆「先注册先匹配」的路由表，测试全绿不够——顺序变了被别的模式截胡这类回归只有结构性比对能兜住；集成测试为主的代码库，测试按行为域归档而不是按模块；在运行中的 bind mount 容器上原地重构，`tsx watch` 会撞上中间状态（本次两次各约 50 秒不可用后自愈）——「watch 对 bind mount 失效」与实测不符，但收尾仍按规范手动 restart**
 - [ ] **资料库后手（D61 延伸）**：视频作者/时长元数据捕获；/crawl/run 补管理台入口或清理；笔记应用导出适配器（Notion 优先，Obsidian 目录落盘次之）
 - [ ] **站点化信号与入口补齐**：L1 摘要补齐后投影重建抽检（三类准确率 ≥90%）+ 为已有后端补管理台 UI（当前 F4.7 后端完整但零入口）
 - [ ] **模块化切片**：服务端按模块条件挂路由、定时任务随模块启停、AI 关闭时归位降级规则引擎
