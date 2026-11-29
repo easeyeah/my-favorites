@@ -442,6 +442,31 @@ export interface LinkCheckReport {
   };
 }
 
+/** D103 失效检测后台任务快照（进度真相在服务端，页面切换/重启不丢） */
+export interface LinkCheckTaskView {
+  id: string;
+  /** null = 全部书签 */
+  scope_folder_id: string | null;
+  scope_label: string;
+  status: 'running' | 'stopping' | 'done' | 'stopped' | 'failed';
+  total: number;
+  checked: number;
+  dead: number;
+  suspect: number;
+  normal: number;
+  /** 隐私策略拦截等未探测条目（红线②：探测即外泄域名在册信号） */
+  skipped: number;
+  error: string | null;
+  report_id: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface LinkCheckStatus {
+  task: LinkCheckTaskView | null;
+  recent: Array<{ title: string; host: string; verdict: 'normal' | 'suspect' | 'dead'; detail: string }>;
+}
+
 export interface DupSuggestion {
   keep: string;
   title: string;
@@ -795,6 +820,16 @@ export const fetchers = {
   versions: (cfg: AdminConfig) => api<{ versions: VersionRow[] }>(cfg, "/organize/versions"),
   linkReport: (cfg: AdminConfig, signal?: AbortSignal) =>
     api<LinkCheckReport>(cfg, "/maintenance/report/latest?type=link_check", { signal }),
+  /** D103 失效检测后台任务：启动（folderId=null=全部书签）/进度快照/软停止 */
+  linkStart: (cfg: AdminConfig, folderId?: string | null) =>
+    api<{ task: LinkCheckTaskView; created: boolean; existing: boolean }>(cfg, "/maintenance/links/run", {
+      method: "POST",
+      body: JSON.stringify({ folderId: folderId ?? null }),
+    }),
+  linkStatus: (cfg: AdminConfig, signal?: AbortSignal) =>
+    api<LinkCheckStatus>(cfg, "/maintenance/links/status", { signal }),
+  linkStop: (cfg: AdminConfig) =>
+    api<{ task: LinkCheckTaskView | null }>(cfg, "/maintenance/links/stop", { method: "POST" }),
   dupReport: (cfg: AdminConfig) => api<DupScanReport>(cfg, "/maintenance/report/latest?type=duplicate_scan"),
   navSites: (cfg: AdminConfig) => api<NavSite[]>(cfg, "/nav/sites"),
   navSiteDetail: (cfg: AdminConfig, slug: string) => api<NavSiteDetail>(cfg, `/nav/sites/${slug}`),

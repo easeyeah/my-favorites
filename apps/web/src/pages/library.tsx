@@ -1790,6 +1790,8 @@ export function Library() {
                         <>
                     {statusFilter === 'dead' && (
                         <CheckupSection
+                            scopeFolderId={selected}
+                            scopeFolderName={tree.find((f) => f.id === selected)?.name ?? '所选目录'}
                             onChecked={() => {
                                 void loadPage(selected, 0, false, statusFilter)
                                 reloadFindings()

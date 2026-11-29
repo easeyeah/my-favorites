@@ -9,6 +9,8 @@ import type {
   FolderTreeNode,
   HealthReport,
   LinkCheckReport,
+  LinkCheckStatus,
+  LinkCheckTaskView,
   MaterialDetail,
   MaterialRow,
   NavSite,
@@ -813,6 +815,10 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   if (method === "GET" && seg[0] === "maintenance" && seg[1] === "report" && seg[2] === "latest") {
     return ctx.query.get("type") === "duplicate_scan" ? db.lastDup : db.lastLink;
   }
+  // D103 失效检测后台任务（演示态）：内存任务按时间惰性推进，进度快照可轮询
+  if (method === "GET" && path === "/maintenance/links/status") {
+    return { task: mockLinkTask ? advanceMockLinkTask() : null, recent: mockLinkRecent };
+  }
   if (method === "GET" && path === "/nav/sites") return db.sites;
   if (method === "GET" && seg[0] === "nav" && seg[1] === "sites" && seg.length === 3) return db.siteDetail[seg[2] ?? ""];
   if (method === "GET" && path === "/settings/providers") return db.providers;
@@ -1321,9 +1327,44 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
 
   // ---------- 维护任务 ----------
   if (method === "POST" && path === "/crawl/run") return { processed: 5 };
+  // D103 失效检测后台任务（演示态）：启动即返回任务快照
   if (method === "POST" && path === "/maintenance/links/run") {
-    const f = db.lastLink.findings;
-    return { checked: f.checked, results: (f.results ?? []).map((r) => ({ verdict: r.verdict })) };
+    const body = (ctx.body ?? {}) as { folderId?: string | null };
+    if (mockLinkTask && (mockLinkTask.status === "running" || mockLinkTask.status === "stopping")) {
+      return { task: advanceMockLinkTask(), created: false, existing: true };
+    }
+    const ids = body.folderId ? subtreeIds(body.folderId) : null;
+    const targets = db.bookmarks.filter(
+      (b) =>
+        b.status !== "archived" &&
+        b.is_private !== 1 &&
+        !(b as DemoBookmark).materialized &&
+        (ids === null || ids.has(b.folder_id)),
+    );
+    const scopeLabel = body.folderId ? (db.folders.find((f) => f.id === body.folderId)?.name ?? "所选目录") : "全部书签";
+    mockLinkTask = {
+      id: nid("ltask"),
+      scope_folder_id: body.folderId ?? null,
+      scope_label: scopeLabel,
+      status: "running",
+      total: targets.length,
+      checked: 0,
+      dead: 0,
+      suspect: 0,
+      normal: 0,
+      skipped: 0,
+      error: null,
+      report_id: null,
+      started_at: now(),
+      finished_at: null,
+      targets,
+    };
+    mockLinkRecent = [];
+    return { task: advanceMockLinkTask(), created: true, existing: false };
+  }
+  if (method === "POST" && path === "/maintenance/links/stop") {
+    if (mockLinkTask && mockLinkTask.status === "running") mockLinkTask.status = "stopping";
+    return { task: mockLinkTask ? advanceMockLinkTask() : null };
   }
   if (method === "POST" && path === "/maintenance/duplicates/run") {
     rebuildDupReport();
@@ -1515,29 +1556,53 @@ export function mockBlob(path: string): Blob {
   return new Blob([html], { type: "text/html" });
 }
 
-/** 死链检测 SSE 的演示版：逐条推送，节奏接近真实 */
-export async function* mockLinkCheckStream(
-  limit: number,
-): AsyncGenerator<{ event: "start" | "item" | "done" | "error"; data: Record<string, unknown> }> {
-  const targets = db.bookmarks.filter((b) => b.status !== "archived").slice(0, limit);
-  await sleep(400);
-  yield { event: "start", data: { total: targets.length } };
-  let dead = 0;
-  let suspect = 0;
-  let normal = 0;
-  for (let i = 0; i < targets.length; i++) {
-    const b = targets[i]!;
-    await sleep(160 + Math.random() * 300);
-    let verdict: "normal" | "suspect" | "dead" = "normal";
-    if (b.status === "dead") verdict = "dead";
-    else if (cacheFail(b)?.startsWith("403")) verdict = "suspect";
-    else if (Math.random() < 0.06) verdict = "suspect";
-    if (verdict === "dead") dead++;
-    else if (verdict === "suspect") suspect++;
-    else normal++;
-    yield { event: "item", data: { i, title: b.title, host: hostOf(b.url_canonical), verdict, total: targets.length } };
+/**
+ * D103 失效检测后台任务（演示态）：内存任务 + 按时间惰性推进（每条约 400ms），
+ * 轮询 /maintenance/links/status 时按流逝时间补齐进度——与真实服务端「后台运行、
+ * 快照查询」的交互形态一致，进度不依赖组件生命周期。
+ */
+interface MockLinkTask extends LinkCheckTaskView {
+  targets: Bookmark[];
+}
+let mockLinkTask: MockLinkTask | null = null;
+let mockLinkRecent: LinkCheckStatus["recent"] = [];
+
+const MOCK_LINK_PACE_MS = 400;
+
+/** 按已流逝时间把任务推进到应有的进度（终态一次性收敛，重复调用幂等） */
+function advanceMockLinkTask(): LinkCheckTaskView {
+  const t = mockLinkTask!;
+  if (t.status === "done" || t.status === "stopped" || t.status === "failed") return t;
+  // 推进到当前时刻（停止也要先结算在途进度——与真实服务端「在途批次完成后收尾」一致）
+  const applyDue = (): void => {
+    const due = Math.min(t.total, Math.floor((Date.now() - new Date(t.started_at).getTime()) / MOCK_LINK_PACE_MS));
+    for (let i = t.checked; i < due; i++) {
+      const b = t.targets[i % Math.max(t.targets.length, 1)];
+      if (!b) break;
+      let verdict: "normal" | "suspect" | "dead" = "normal";
+      if (b.status === "dead") verdict = "dead";
+      else if (cacheFail(b)?.startsWith("403")) verdict = "suspect";
+      else if (i % 17 === 5) verdict = "suspect"; // 确定性伪随机（演示节奏）
+      if (verdict === "dead") t.dead += 1;
+      else if (verdict === "suspect") t.suspect += 1;
+      else t.normal += 1;
+      t.checked += 1;
+      mockLinkRecent.unshift({ title: b.title, host: hostOf(b.url_canonical), verdict, detail: "演示进度" });
+    }
+    mockLinkRecent = mockLinkRecent.slice(0, 8);
+  };
+  if (t.status === "stopping") {
+    applyDue();
+    t.status = "stopped";
+    t.finished_at = now();
+    return t;
   }
-  yield { event: "done", data: { checked: targets.length, dead, suspect, normal } };
+  applyDue();
+  if (t.checked >= t.total) {
+    t.status = "done";
+    t.finished_at = now();
+  }
+  return t;
 }
 
 /** D89 目录资料扫描 SSE 的演示版：子树候选按索引确定性给出 新增 / 非内容页 / 失败 */

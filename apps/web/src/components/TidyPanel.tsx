@@ -21,6 +21,7 @@ import {
   RotateCcw,
   ShieldOff,
   Sparkles,
+  Square,
   TriangleAlert,
   X,
 } from 'lucide-react'
@@ -35,21 +36,12 @@ import {
   fetchers,
   type DupScanReport,
   type LinkCheckReport,
+  type LinkCheckStatus,
+  type LinkCheckTaskView,
   type ProposalAction,
   type VersionRow,
 } from '@/lib/api'
-import { isMock, mockLinkCheckStream } from '@/lib/mock'
-import { consumeSse } from '@/lib/sse'
 import { cn } from '@/lib/utils'
-
-interface LinkProgress {
-  total: number
-  checked: number
-  dead: number
-  suspect: number
-  normal: number
-  items: Array<{ i: number; title: string; host: string; verdict: 'normal' | 'suspect' | 'dead' }>
-}
 
 /** D27 act + undo：一次调用直接生效；actions 为只读明细（事后呈现，不承担确认职责） */
 interface OrganizeRunResponse {
@@ -61,84 +53,100 @@ interface OrganizeRunResponse {
   applied?: number
 }
 
-/** 失效检测区块（失效标签页顶部）：检测按钮 + 进度流；失效/疑似明细直接看下方书签列表 */
-export function CheckupSection({ onChecked }: { onChecked?: () => void }) {
+/**
+ * 失效检测区块（D103 后台任务化）：检测在服务端后台运行，本组件只做
+ * 「启动 / 轮询进度快照 / 软停止」——切换页签、关闭管理台都不中断检测；
+ * 范围跟随左侧选中目录（scopeFolderId='all' = 全部书签）。
+ */
+export function CheckupSection({
+  scopeFolderId,
+  scopeFolderName,
+  onChecked,
+}: {
+  /** 当前左侧选中目录（'all' = 全部书签） */
+  scopeFolderId: string | 'all'
+  scopeFolderName: string
+  onChecked?: () => void
+}) {
   const { cfg, refreshBadges } = useShell()
   const [linkReport, setLinkReport] = useState<LinkCheckReport | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [progress, setProgress] = useState<LinkProgress | null>(null)
+  const [task, setTask] = useState<LinkCheckTaskView | null>(null)
+  const [recent, setRecent] = useState<LinkCheckStatus['recent']>([])
+  const [starting, setStarting] = useState(false)
+  const prevStatus = useRef<string | null>(null)
 
   const load = useCallback(() => {
     fetchers.linkReport(cfg).then(setLinkReport).catch(() => setLinkReport(null))
   }, [cfg])
   useEffect(load, [load])
 
+  const refreshStatus = useCallback(async () => {
+    try {
+      const st = await fetchers.linkStatus(cfg)
+      setTask(st.task)
+      setRecent(st.recent ?? [])
+    } catch {
+      // 状态暂不可得时保留旧快照（后台任务不受页面影响）
+    }
+  }, [cfg])
+
+  const active = task?.status === 'running' || task?.status === 'stopping'
+
+  // 挂载即取快照；任务在途期间 2s 轮询（进度真相在服务端，回来就能看到）
+  useEffect(() => {
+    void refreshStatus()
+  }, [refreshStatus])
+  useEffect(() => {
+    if (!active) return
+    const h = setInterval(() => void refreshStatus(), 2000)
+    return () => clearInterval(h)
+  }, [active, refreshStatus])
+
+  // 运行→终态迁移：完成反馈只在本组件亲眼观察到时提示一次（重新挂载看到终态不再打扰）
+  useEffect(() => {
+    const status = task?.status ?? null
+    const prev = prevStatus.current
+    prevStatus.current = status
+    if (!status || !prev || status === prev) return
+    if (prev !== 'running' && prev !== 'stopping') return
+    if (status === 'done') {
+      const t = task!
+      toast.ok(
+        t.dead === 0 && t.suspect === 0
+          ? `检测完成：${t.checked} 条全部正常 🎉`
+          : `检测完成：失效 ${t.dead}、疑似 ${t.suspect}（已在下方标注）`,
+      )
+    } else if (status === 'stopped') {
+      toast.info(`检测已停止：已检 ${task?.checked ?? 0}/${task?.total ?? 0} 条，已检部分的结果已保留`)
+    }
+    load()
+    refreshBadges()
+    onChecked?.()
+  }, [task, load, refreshBadges, onChecked])
+
   const dead = (linkReport?.findings.results ?? []).filter((r) => r.verdict === 'dead')
   const suspect = (linkReport?.findings.results ?? []).filter((r) => r.verdict === 'suspect')
 
-  const emptyProgress = (): LinkProgress => ({
-    total: 0,
-    checked: 0,
-    dead: 0,
-    suspect: 0,
-    normal: 0,
-    items: [] as Array<{ i: number; title: string; host: string; verdict: 'normal' | 'suspect' | 'dead' }>,
-  })
-
-  const onEvent = (event: string, payload: Record<string, unknown>) => {
-    if (event === 'start') {
-      setProgress((p) => ({ ...(p ?? emptyProgress()), total: Number(payload.total ?? 0) }))
-    } else if (event === 'item') {
-      const it = payload as unknown as {
-        i: number
-        title: string
-        host: string
-        verdict: 'normal' | 'suspect' | 'dead'
-        total: number
-      }
-      setProgress((p) => {
-        const base = p ?? emptyProgress()
-        return {
-          total: it.total || base.total,
-          checked: base.checked + 1,
-          dead: base.dead + (it.verdict === 'dead' ? 1 : 0),
-          suspect: base.suspect + (it.verdict === 'suspect' ? 1 : 0),
-          normal: base.normal + (it.verdict === 'normal' ? 1 : 0),
-          items: [it, ...base.items].slice(0, 8),
-        }
-      })
-    } else if (event === 'done') {
-      const d = payload as unknown as { checked: number; dead: number; suspect: number }
-      toast.ok(
-        d.dead === 0 && d.suspect === 0
-          ? `检测完成：${d.checked} 条全部正常 🎉`
-          : `检测完成：失效 ${d.dead}、疑似 ${d.suspect}（已在下方标注）`,
-      )
-      load()
-      refreshBadges()
-      onChecked?.()
-    } else if (event === 'error') {
-      throw new Error(String(payload.error ?? '检测失败'))
+  const startCheckup = async () => {
+    if (starting || active) return
+    setStarting(true)
+    try {
+      const r = await fetchers.linkStart(cfg, scopeFolderId === 'all' ? null : scopeFolderId)
+      setTask(r.task)
+      if (r.existing) toast.info(`已有检测在进行（范围：${r.task.scope_label}）——下面是它的实时进度`)
+    } catch (e) {
+      toast.err(`无法开始检测：${e instanceof ApiError ? e.message : String(e)}`)
+    } finally {
+      setStarting(false)
     }
   }
 
-  const runCheckup = async () => {
-    if (busy) return
-    setBusy(true)
-    setProgress(emptyProgress())
+  const stopCheckup = async () => {
     try {
-      if (isMock()) {
-        for await (const ev of mockLinkCheckStream(20)) onEvent(ev.event, ev.data)
-      } else {
-        const res = await fetch(`${cfg.serverUrl.replace(/\/+$/, '')}/api/v1/maintenance/links/run/stream?limit=20`, {
-          headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {},
-        })
-        await consumeSse(res, onEvent)
-      }
+      const r = await fetchers.linkStop(cfg)
+      if (r.task) setTask(r.task)
     } catch (e) {
-      toast.err(`检测失败：${e instanceof Error ? e.message : String(e)}`)
-    } finally {
-      setBusy(false)
+      toast.err(`停止失败：${e instanceof Error ? e.message : String(e)}`)
     }
   }
 
@@ -171,36 +179,39 @@ export function CheckupSection({ onChecked }: { onChecked?: () => void }) {
   return (
     <div className="mb-4 space-y-2 px-3">
       <div>
-        <Btn className="h-7 gap-1 px-2.5 text-xs" onClick={() => void runCheckup()} disabled={busy}>
-          {busy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />} 重新检测
+        <Btn className="h-7 gap-1 px-2.5 text-xs" onClick={() => void startCheckup()} disabled={starting || active}>
+          {starting || active ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
+          {active ? '检测中…' : scopeFolderId === 'all' ? '检测全部书签' : `检测「${scopeFolderName}」`}
         </Btn>
-        {linkReport && (
+        {active && (
+          <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={() => void stopCheckup()}>
+            <Square className="size-3" /> 停止检测
+          </Btn>
+        )}
+        {!active && linkReport && (
           <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={copySummary}>
             <Copy className="size-3" /> 复制本周摘要
           </Btn>
         )}
       </div>
-      <p className="text-muted-foreground text-xs">
-        {dead.length + suspect.length > 0
-          ? `打不开 ${dead.length} 条（确认失效${(linkReport?.findings.deadWithSnapshot ?? 0) > 0 ? ` · ${linkReport?.findings.deadWithSnapshot} 条有快照可回看` : ''}）· 疑似 ${suspect.length} 条（被反爬 / 限流 / 登录墙挡住，未必真失效）——都列在下方`
-          : '暂无失效记录'}
-      </p>
-      {busy && progress && (
+      {active && task && (
         <div className="bg-accent/40 space-y-3 rounded-xl p-3">
           <div className="flex items-center justify-between text-sm">
             <span className="text-sm font-medium tabular">
-              {progress.checked}/{progress.total || '…'} 条已检查
+              {task.checked}/{task.total || '…'} 条已检查 · 范围「{task.scope_label}」
+              {task.status === 'stopping' && '（停止中…）'}
             </span>
             <span className="flex gap-1.5">
-              <Badge variant="success">正常 {progress.normal}</Badge>
-              <Badge variant="warning">疑似 {progress.suspect}</Badge>
-              <Badge variant="destructive">失效 {progress.dead}</Badge>
+              <Badge variant="success">正常 {task.normal}</Badge>
+              <Badge variant="warning">疑似 {task.suspect}</Badge>
+              <Badge variant="destructive">失效 {task.dead}</Badge>
+              {task.skipped > 0 && <Badge variant="outline">跳过 {task.skipped}</Badge>}
             </span>
           </div>
-          <Progress value={progress.total > 0 ? Math.round((progress.checked / progress.total) * 100) : 0} />
+          <Progress value={task.total > 0 ? Math.round((task.checked / task.total) * 100) : 0} />
           <ul className="space-y-1 text-xs">
-            {progress.items.map((it) => (
-              <li key={it.i} className="flex items-center justify-between gap-2">
+            {recent.map((it, i) => (
+              <li key={`${it.title}-${it.host}-${i}`} className="flex items-center justify-between gap-2">
                 <span className="min-w-0 flex-1 truncate">
                   {it.verdict === 'dead' ? (
                     <TriangleAlert className="text-destructive inline size-3.5" />
@@ -220,8 +231,25 @@ export function CheckupSection({ onChecked }: { onChecked?: () => void }) {
               </li>
             ))}
           </ul>
+          <p className="text-muted-foreground text-[11px]">
+            检测在服务端后台运行——切换页面、关闭管理台都不会中断，回来自动继续显示进度。
+          </p>
         </div>
       )}
+      {task?.status === 'stopped' && (
+        <p className="text-muted-foreground text-xs">
+          上次检测已停止：已检 {task.checked}/{task.total} 条（正常 {task.normal} · 疑似 {task.suspect} · 失效 {task.dead}
+          ）——已检部分的结果已标注在下方，可重新开始。
+        </p>
+      )}
+      {task?.status === 'failed' && (
+        <p className="text-destructive text-xs">检测任务失败：{task.error ?? '未知原因'}——可重新开始。</p>
+      )}
+      <p className="text-muted-foreground text-xs">
+        {dead.length + suspect.length > 0
+          ? `打不开 ${dead.length} 条（确认失效${(linkReport?.findings.deadWithSnapshot ?? 0) > 0 ? ` · ${linkReport?.findings.deadWithSnapshot} 条有快照可回看` : ''}）· 疑似 ${suspect.length} 条（被反爬 / 限流 / 登录墙挡住，未必真失效）——都列在下方`
+          : '暂无失效记录'}
+      </p>
       {archiveCandidates.length > 0 && (
         <div className="rounded-xl border border-dashed p-3 text-xs">
           <div className="flex items-center justify-between gap-2">
