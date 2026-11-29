@@ -1,0 +1,49 @@
+/**
+ * 管理台静态托管：打开服务端地址即是管理台（web 构建产物，未构建则不挂）。
+ * 只托管白名单目录（assets / brand / providers），防目录穿越；index.html 每请求读取（dev 热更新）。
+ */
+import type { Hono } from "hono";
+import { readFileSync, existsSync } from "node:fs";
+import path from "node:path";
+
+export function mountStatic(root: Hono): void {
+  // ---------- Web 管理台静态托管（F6.2：单容器自带 Web 界面，打开服务端地址即是管理台） ----------
+  const webDist = process.env.WEB_DIST_DIR ?? path.join(process.cwd(), "web-dist");
+  const hasAdminUi = existsSync(path.join(webDist, "index.html"));
+  if (hasAdminUi) {
+    const ASSET_MIME: Record<string, string> = {
+      ".js": "text/javascript",
+      ".css": "text/css",
+      ".html": "text/html",
+      ".svg": "image/svg+xml",
+      ".png": "image/png",
+      ".ico": "image/x-icon",
+      ".woff2": "font/woff2",
+    };
+    // index.html 每请求读取（不缓存进内存）：dev 场景 web 构建产物更新后无需重启即生效
+    root.get("/", (c) => c.html(readFileSync(path.join(webDist, "index.html"), "utf8")));
+    // 静态目录白名单托管（2026-11-20 修复：此前只挂 /assets/*，/brand、/providers 全 404，
+    // 顶栏品牌标与管理台供应商 logo 破图）：assets/ 带 hash 可长缓存，其余固定文件名短缓存
+    const staticDirs = ["assets", "brand", "providers"] as const;
+    for (const dir of staticDirs) {
+      root.get(`/${dir}/*`, (c) => {
+        const rel = c.req.path.replace(`/${dir}/`, "");
+        // 防目录穿越
+        const rootDir = path.resolve(webDist, dir);
+        const file = path.resolve(rootDir, rel);
+        if (!file.startsWith(rootDir + path.sep)) {
+          return c.json({ error: "forbidden" }, 403);
+        }
+        try {
+          const data = readFileSync(file);
+          c.header("content-type", ASSET_MIME[path.extname(file)] ?? "application/octet-stream");
+          c.header("cache-control", dir === "assets" ? "public, max-age=86400" : "public, max-age=300");
+          return c.body(data);
+        } catch {
+          return c.json({ error: "not_found" }, 404);
+        }
+      });
+    }
+    root.get("/favicon.ico", (c) => c.body(null, 204));
+  }
+}

@@ -1,0 +1,236 @@
+/**
+ * 书签与目录：目录树 CRUD、书签 CRUD、按 URL 查重、归位建议、点击计数、搜索（全文 + 语义）。
+ * 注意：/bookmarks/top、/bookmarks/by-url 必须先于 /bookmarks/:id 注册，否则被当作 id 匹配。
+ */
+import type { Hono } from "hono";
+import { canonicalizeUrl, INBOX_FOLDER_TITLE } from "@mf/shared";
+import type { Store } from "../db/store";
+import { dispatchWebhooks } from "../services/hooks";
+import { privateVisible, type RouteContext } from "./context";
+
+export function mountBookmarks(api: Hono, ctx: RouteContext): void {
+  const { store, pipeline, semantic, listVisibleBookmarks } = ctx;
+
+  // ---------- F1.3 目录与书签 CRUD ----------
+  api.get("/folders", (c) => c.json(store.listFolders()));
+
+  // 目录树 + 计数聚合（服务端 GROUP BY，客户端不拉全量数数）
+  api.get("/folders/tree", (c) =>
+    c.json(store.folderTree(!privateVisible(c))),
+  );
+
+  // 按 URL 精确查重（索引命中 O(1)，替代拉列表遍历）
+  api.get("/bookmarks/by-url", (c) => {
+    const raw = c.req.query("url");
+    if (!raw) return c.json({ error: "url_required" }, 400);
+    const canon = canonicalizeUrl(raw);
+    if (!canon) return c.json({ error: "invalid_url" }, 400);
+    const bm = store.findByCanonical(canon.canonical);
+    if (!bm) return c.json({ found: false });
+    if (bm.is_private && !privateVisible(c)) return c.json({ found: false });
+    return c.json({ found: true, bookmark: bm });
+  });
+  api.post("/folders", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      parentId?: string;
+      isSystemInbox?: boolean;
+    };
+    if (!body.name) return c.json({ error: "name_required" }, 400);
+    const folder = store.createFolder(
+      body.name,
+      body.parentId ?? null,
+      "user",
+      body.isSystemInbox === true,
+    );
+    return c.json(folder, 201);
+  });
+
+  // 目录重命名 / 搬家（D81 §3-A：parentId 触发 reparent，校验父存在+禁止成环；收纳盒等系统目录拒绝）
+  api.patch("/folders/:id", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { name?: string; parentId?: string | null };
+    const id = c.req.param("id");
+    let folder = store.getFolder(id);
+    if (!folder) return c.json({ error: "not_found_or_system" }, 400);
+    if (body.parentId !== undefined) {
+      const moved = store.moveFolder(id, body.parentId || null);
+      if (!moved) return c.json({ error: "invalid_move", hint: "目标父目录不存在、成环或系统目录" }, 400);
+      folder = moved;
+    }
+    const name = body.name?.trim();
+    if (name) {
+      const renamed = store.renameFolder(id, name);
+      if (!renamed) return c.json({ error: "not_found_or_system" }, 400);
+      folder = renamed;
+    }
+    if (body.parentId === undefined && !name) return c.json({ error: "name_or_parentId_required" }, 400);
+    return c.json(folder);
+  });
+
+  // 删除目录：仅允许空目录（无子目录且无书签）——数据安全兜底
+  api.delete("/folders/:id", async (c) => {
+    const id = c.req.param("id");
+    const folder = store.getFolder(id);
+    if (!folder) return c.json({ error: "not_found" }, 404);
+    if (folder.is_system_inbox === 1) return c.json({ error: "system_folder" }, 400);
+    // D73：目录删除升级为树删（目录 + 全部子书签/子目录），完整同步到浏览器——
+    // 此前仅支持空目录（非空 400 不产生变更），用户删了目录浏览器永远残留。
+    // 镜像链：子书签 deleteBookmark 逐条 remove 镜像；目录删除事件带目录名，
+    // 同步引擎按名移除浏览器对应目录壳（空）；sync-apply 回执cancelled 同旧口径。
+    const acc = store.deleteFolderTree(id);
+    return c.json({ ok: true, folders: acc.folders, bookmarks: acc.bookmarks });
+  });
+
+  api.get("/bookmarks", (c) => c.json(listVisibleBookmarks(c)));
+
+  // 注意：必须先于 /bookmarks/:id 注册，否则 "top" 会被当作 id 匹配（404）
+  api.get("/bookmarks/top", (c) => {
+    const limit = Math.min(Number(c.req.query("limit") ?? 8), 24);
+    return c.json({ items: store.topClickedBookmarks(limit) });
+  });
+
+  api.get("/bookmarks/:id", (c) => {
+    const bm = store.getBookmark(c.req.param("id"));
+    if (!bm || bm.materialized_at) return c.json({ error: "not_found" }, 404);
+    if (bm.is_private && !privateVisible(c)) {
+      return c.json({ error: "private_bookmark" }, 403);
+    }
+    return c.json({ ...bm, cache: store.getCache(bm.id) ?? null });
+  });
+
+  api.post("/bookmarks", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      url?: string;
+      title?: string;
+      folderId?: string;
+      folderPath?: string[];
+      /** 原型 02 popup「为什么收藏它？」备注 */
+      description?: string;
+    };
+    if (!body.url) return c.json({ error: "url_required" }, 400);
+    const canon = canonicalizeUrl(body.url);
+    if (!canon) return c.json({ error: "invalid_url" }, 400);
+    const existing = store.findByCanonical(canon.canonical);
+    if (existing) {
+      // D91：命中已转资料的隐藏行 → 告诉收藏方「已在资料库」，不复活书签
+      return c.json({ ...existing, duplicate: true, materialized: Boolean(existing.materialized_at) }, 200);
+    }
+    const suggest = pipeline.suggest(body.url, body.title ?? body.url);
+    const folderIdForced =
+      body.folderId && store.getFolder(body.folderId) ? body.folderId : undefined;
+    const folderId = folderIdForced ??
+      (store.inboxFolder() ?? store.createFolder(INBOX_FOLDER_TITLE, null, "user", true)).id;
+    const bm = store.createBookmark({
+      folderId,
+      urlRaw: body.url,
+      urlCanonical: canon.canonical,
+        urlKeyVersion: canon.rulesVersion,
+      title: body.title ?? body.url,
+      ...(body.description ? { description: body.description.slice(0, 500) } : {}),
+    });
+    // D33 出站 Hook（异步不阻塞；隐私命中永不外发）
+    dispatchWebhooks(store, "bookmark.added", {
+      bookmarkId: bm.id,
+      url: body.url,
+      title: bm.title,
+      bookmark: { title: bm.title, folder: store.getFolder(folderId)?.name ?? null },
+    });
+    // D61 资料库：视频/图片凭 URL 形态即时入库（文章等捕获到全文后再显性化）
+    if (!store.getMaterialCandidate(bm.id)) {
+      if (pipeline.syncMode) await pipeline.materialize(bm.id);
+      else void pipeline.materialize(bm.id);
+    }
+    return c.json({ ...bm, suggest }, 201);
+  });
+
+  api.patch("/bookmarks/:id", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      folderId?: string;
+      status?: string;
+      pinned?: boolean;
+      isPrivate?: boolean;
+      /** D52：编辑 URL = 换资源，重算查重键；正文缓存随之作废 */
+      url?: string;
+      /** D52：备注（为什么收藏它） */
+      description?: string;
+    };
+    const id = c.req.param("id");
+    const bm = store.getBookmark(id);
+    if (!bm) return c.json({ error: "not_found" }, 404);
+    if (bm.materialized_at && body.folderId !== undefined) return c.json({ error: "restore_first" }, 409);
+    const fields: Parameters<Store["updateBookmark"]>[1] = {
+      ...(body.title !== undefined ? { title: body.title } : {}),
+      ...(body.folderId !== undefined ? { folder_id: body.folderId } : {}),
+      ...(body.status !== undefined ? { status: body.status } : {}),
+      ...(body.pinned !== undefined ? { pinned: body.pinned ? 1 : 0 } : {}),
+      ...(body.isPrivate !== undefined ? { is_private: body.isPrivate ? 1 : 0 } : {}),
+      ...(body.description !== undefined ? { description: body.description.slice(0, 2000) } : {}),
+    };
+    // D77：手动改目录 = 用户意图神圣 → 清自动归位状态（分类自检永不再复核此条）
+    if (body.folderId !== undefined && body.folderId !== bm.folder_id) store.clearInboxState(id);
+    if (body.url !== undefined && body.url !== bm.url_raw) {
+      const canon = canonicalizeUrl(body.url);
+      if (!canon) return c.json({ error: "invalid_url" }, 400);
+      const dup = store.findByCanonical(canon.canonical);
+      if (dup && dup.id !== id) return c.json({ error: "duplicate_url", existing_id: dup.id }, 409);
+      Object.assign(fields, {
+        url_raw: body.url,
+        url_canonical: canon.canonical,
+        url_key_version: canon.rulesVersion,
+      });
+      store.clearCache(id); // 内容归属旧 URL，快照保留（历史资产）
+    }
+    store.updateBookmark(id, fields);
+    const updated = store.getBookmark(c.req.param("id"));
+    if (updated?.is_private) {
+      // 私密书签不参与内容抓取/AI（隐私红线）
+      store.upsertCache({
+        bookmarkId: updated.id,
+        fetchedVia: "extension_capture",
+        failReason: "privacy_domain_skipped",
+      });
+    }
+    return c.json(updated);
+  });
+
+  api.delete("/bookmarks/:id", (c) => {
+    // 删除由用户显式发起（红线 3：AI 只出建议清单，不自动删除）
+    const bm = store.getBookmark(c.req.param("id"));
+    if (!bm) return c.json({ error: "not_found" }, 404);
+    // D79：盒内待分类条目取消（浏览器删盒内节点）——仅当条目仍在盒内才允许删，
+    // 防止与归位流水线竞态窗口误删已归位条目（归位后删除走普通双向同步）
+    if (c.req.query("ifInbox") === "1") {
+      const inbox = store.inboxFolder();
+      if (bm.materialized_at || !inbox || bm.folder_id !== inbox.id) return c.json({ error: "not_in_inbox" }, 409);
+    }
+    const deleted = store.deleteBookmark(c.req.param("id"));
+    if (!deleted) return c.json({ error: "not_found" }, 404);
+    return c.json({ deleted: deleted.id });
+  });
+
+  // ---------- F1.4 即时归位建议 ----------
+  api.post("/bookmarks/suggest", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { url?: string; title?: string };
+    if (!body.url) return c.json({ error: "url_required" }, 400);
+    return c.json(pipeline.suggest(body.url, body.title ?? ""));
+  });
+
+  // ---------- D29 最常访问（应用内点击计数） ----------
+  api.post("/bookmarks/:id/click", (c) => {
+    store.recordBookmarkClick(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
+  // ---------- F7 搜索（全文 + 语义） ----------
+  api.get("/search", async (c) => {
+    const q = c.req.query("q")?.trim();
+    if (!q) return c.json({ results: [] });
+    if (c.req.query("semantic") === "1") {
+      const rows = await semantic.search(q, 20, { includePrivate: privateVisible(c) });
+      return c.json({ results: rows, mode: "semantic" });
+    }
+    // DEV-02：关键词搜索默认排除私密；X-MF-Private 为已鉴权管理面的显式显示开关
+    return c.json({ results: store.search(q, 50, { includePrivate: privateVisible(c) }), mode: "fulltext" });
+  });
+}

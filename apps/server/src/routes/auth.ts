@@ -1,0 +1,230 @@
+/**
+ * 认证与账号：根级 /auth/login、/auth/register（公开）+ /api/v1/auth/*（令牌管理 / 改密 / 当前身份）。
+ * 登录三态入审计（D58）；限速 key 按场景前缀区分（用户名 / env 模式 / DB hash / 注册）。
+ */
+import type { Hono } from "hono";
+import { currentUserId, SELF_USER_ID } from "../db/tenancy";
+import { login, authEnabled } from "../security/auth";
+import { hashPassword, verifyPasswordHash } from "../security/password";
+import {
+  isProductionLike,
+  loginWithDbHash,
+  setupRequired,
+  loginRateLimited,
+  recordLoginFailure,
+  clearLoginFailures,
+} from "../security/security";
+import { clientKeyOf, type RouteContext } from "./context";
+
+export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
+  const { store, registry, userDbs, adminPassword } = ctx;
+
+  // ---------- 令牌管理（DEV-05：非密 ID 列表 / 按 ID 撤销 / logout 失效；D67 registry 承载） ----------
+  api.get("/auth/tokens", (c) => {
+    // 列表不含任何 token 原值/摘要；token_id 为随机非密 ID，可直接用于撤销。
+    // D68：恒按当前用户过滤（owner 'self' 亦然；列表不含任何 token 原值/摘要）
+    const raw = (c.req.header("authorization") ?? "").replace(/^Bearer /, "");
+    const current = raw ? registry.resolveToken(raw) : undefined;
+    return c.json({ tokens: registry.listTokens(currentUserId()).map((t) => ({ ...t, current: t.token_id === current?.tokenId })) });
+  });
+
+  api.post("/auth/tokens/revoke-others", (c) => {
+    const raw = (c.req.header("authorization") ?? "").replace(/^Bearer /, "");
+    const current = raw ? registry.resolveToken(raw) : undefined;
+    if (!current || current.userId !== currentUserId()) return c.json({ error: "unauthorized" }, 401);
+    const revoked = registry.revokeOtherTokens(currentUserId(), current.tokenId);
+    if (revoked) registry.audit("token.revoked", `撤销其他登录会话（${revoked} 个），保留当前会话`, clientKeyOf(c));
+    return c.json({ revoked });
+  });
+
+  api.delete("/auth/tokens/:tokenId", (c) => {
+    const tokenId = c.req.param("tokenId");
+    const mine = registry.listTokens(currentUserId());
+    const target = mine.find((t) => t.token_id === tokenId);
+    // 多用户边界：非本人的 tokenId 与不存在同等 404，绝不能凭 ID 撤销其他用户令牌。
+    if (!target) return c.json({ error: "not_found_or_already_revoked" }, 404);
+    const ok = registry.revokeTokenById(tokenId);
+    if (!ok) return c.json({ error: "not_found_or_already_revoked" }, 404);
+    registry.audit("token.revoked", `撤销令牌「${target?.label ?? tokenId}」`, clientKeyOf(c));
+    return c.json({ revoked: true });
+  });
+
+  api.post("/auth/logout", (c) => {
+    // 撤销当前请求使用的 token（摘要匹配）
+    const header = c.req.header("authorization") ?? "";
+    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+    const revoked = token ? registry.revokeByRawToken(token) : false;
+    if (revoked) registry.audit("token.revoked", "退出登录（撤销当前令牌）", clientKeyOf(c));
+    return c.json({ loggedOut: revoked });
+  });
+
+  // ---------- D67 账号安全：改密码 / 当前身份 ----------
+  api.post("/auth/password", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { oldPassword?: string; newPassword?: string };
+    if (!body.oldPassword || !body.newPassword) {
+      return c.json({ error: "old_new_password_required" }, 400);
+    }
+    if (body.newPassword.length < 8) return c.json({ error: "password_too_short_min_8" }, 400);
+    // 改密码是一次凭据校验 → 与登录同级的限速（key 区分场景）
+    const key = `pw:${clientKeyOf(c)}`;
+    if (loginRateLimited(key)) return c.json({ error: "rate_limited" }, 429);
+    const uid = currentUserId();
+    if (uid === SELF_USER_ID && authEnabled(adminPassword)) {
+      // owner + env 密码：凭据由部署环境管理，不提供在线改密
+      return c.json(
+        { error: "env_password_managed_externally", hint: "ADMIN_PASSWORD 由部署环境变量管理，请修改部署配置" },
+        400,
+      );
+    }
+    const owner = registry.findUserById(uid);
+    if (!owner) return c.json({ error: "unauthorized" }, 401);
+    if (!verifyPasswordHash(body.oldPassword, owner.password_hash)) {
+      recordLoginFailure(key);
+      return c.json({ error: "invalid_password" }, 401);
+    }
+    const newHash = (await hashPassword(body.newPassword)).hash;
+    registry.updateUserPassword(uid, newHash);
+    if (uid === SELF_USER_ID) {
+      // owner 双写：DB-hash 旧登录路径（{password}）与新用户名登录保持同一凭据
+      registry.setSetting("admin_password_hash", newHash);
+    }
+    clearLoginFailures(key);
+    // 红线：审计只记事件，绝不落密码
+    registry.audit("password.changed", `修改密码（${owner.username}）`, clientKeyOf(c));
+    return c.json({ changed: true });
+  });
+
+  api.get("/auth/me", (c) => {
+    const user = registry.findUserById(currentUserId());
+    return c.json({
+      userId: currentUserId(),
+      username: user?.username ?? null,
+      displayName: user?.display_name ?? null,
+      role: user?.role ?? (currentUserId() === SELF_USER_ID ? "admin" : "user"),
+      isAdmin: registry.isAdmin(currentUserId()),
+      registrationOpen: registry.registrationOpen(),
+      deployMode: "unified",
+    });
+  });
+
+  // F6.2/A4-1 + DEV-05 登录（环境变量密码或 DB hash；两种模式统一限速，key 区分模式）
+  // D67 云端：username + password 多用户登录；自建保持单管理员密码（传 username 直接拒绝）
+  root.post("/auth/login", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      username?: string;
+      password?: string;
+      label?: string;
+    };
+    if (!body.password) return c.json({ error: "password_required" }, 400);
+    const clientKey = clientKeyOf(c);
+    const label = body.label ?? "device";
+    // D58：登录三态入审计日志（限速/失败此前只在内存滑窗，重启即失、被爆破无感知）。
+    // detail 只落 label/username，绝不落密码。
+    // D68 统一：username + password 是一切部署形态的默认登录（自托管=官方云，仅地址不同）
+    if (body.username) {
+      const key = `user:${body.username}:${clientKey}`;
+      if (loginRateLimited(key)) {
+        store.audit("auth.rate_limited", `登录被限速：${body.username}`, clientKey);
+        return c.json({ error: "rate_limited" }, 429);
+      }
+      const user = registry.findUserByUsername(body.username);
+      if (!user || !verifyPasswordHash(body.password, user.password_hash)) {
+        recordLoginFailure(key);
+        // 用户不存在与密码错误同一响应：不暴露账号是否存在
+        store.audit("auth.failed", `登录失败：${body.username}（${label}）`, clientKey);
+        return c.json({ error: "invalid_password" }, 401);
+      }
+      if (user.disabled_at) {
+        store.audit("auth.failed", `停用账号尝试登录：${body.username}（${label}）`, clientKey);
+        return c.json({ error: "account_disabled" }, 403);
+      }
+      clearLoginFailures(key);
+      const created = registry.createToken(user.id, label);
+      store.audit("auth.login", `登录成功：${body.username}（${label}）`, clientKey);
+      return c.json({
+        token: created.token,
+        tokenId: created.tokenId,
+        username: user.username,
+        displayName: user.display_name,
+      });
+    }
+    // 兼容：无 username = 旧单管理员密码登录（owner；旧扩展/脚本不受影响）。
+    // 环境变量模式：同样限速（修复 E07：env 密码无速率限制）
+    if (authEnabled(adminPassword)) {
+      const key = `admin-env:${clientKey}`;
+      if (loginRateLimited(key)) {
+        store.audit("auth.rate_limited", `登录被限速（env 模式）`, clientKey);
+        return c.json({ error: "rate_limited" }, 429);
+      }
+      const result = login(registry, adminPassword, body.password, label);
+      if ("error" in result) {
+        recordLoginFailure(key);
+        store.audit("auth.failed", `登录失败：密码错误（${label}）`, clientKey);
+        return c.json(result, result.error === "auth_disabled" ? 400 : 401);
+      }
+      clearLoginFailures(key);
+      store.audit("auth.login", `登录成功（${label}）`, clientKey);
+      return c.json(result);
+    }
+    // A4-1 DB hash 模式（生产语义首启 setup 后）
+    if (isProductionLike() && !setupRequired(registry)) {
+      const result = loginWithDbHash(registry, body.password, label, `admin-db:${clientKey}`);
+      if ("status" in result) {
+        const status = result.status as 401 | 429;
+        if (result.error === "rate_limited") store.audit("auth.rate_limited", "登录被限速", clientKey);
+        else store.audit("auth.failed", `登录失败：密码错误（${label}）`, clientKey);
+        return c.json({ error: result.error }, status);
+      }
+      store.audit("auth.login", `登录成功（${label}）`, clientKey);
+      return c.json(result);
+    }
+    return c.json({ error: "auth_disabled" }, 400);
+  });
+
+  // D68 统一注册：一切部署形态开放（自托管多用户=云多用户，仅地址不同）。
+  // 注册即建用户库（迁移同版）+ 签发首令牌；限速同登录，防批量注册。
+  root.post("/auth/register", async (c) => {
+    // D73：管理员面板持久化控制；MF_REGISTER_OPEN 仅作为首次未设置时的兼容默认值。
+    if (!registry.registrationOpen()) {
+      return c.json({ error: "register_closed", hint: "该实例已关闭注册" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      username?: string;
+      password?: string;
+      displayName?: string;
+      label?: string;
+    };
+    if (!body.username || !body.password) {
+      return c.json({ error: "username_password_required" }, 400);
+    }
+    if (!/^[A-Za-z0-9_-]{3,32}$/.test(body.username)) {
+      return c.json({ error: "invalid_username", hint: "3-32 位字母/数字/-/_" }, 400);
+    }
+    if (body.password.length < 8) return c.json({ error: "password_too_short_min_8" }, 400);
+    const clientKey = clientKeyOf(c);
+    const key = `register:${clientKey}`;
+    if (loginRateLimited(key)) {
+      store.audit("auth.rate_limited", "注册被限速", clientKey);
+      return c.json({ error: "rate_limited" }, 429);
+    }
+    if (registry.findUserByUsername(body.username)) {
+      return c.json({ error: "username_taken" }, 409);
+    }
+    const { hash } = await hashPassword(body.password);
+    // 全新部署的第一个账号就是系统管理员；后续公开注册一律普通用户。
+    const firstAccount = registry.countUsers() === 0;
+    const user = registry.createUser(
+      body.username,
+      hash,
+      body.displayName ?? null,
+      firstAccount ? "admin" : "user",
+    );
+    userDbs.dbFor(user.id); // 注册即建数据文件（openDb 内含同版迁移）
+    const created = registry.createToken(user.id, body.label ?? "signup");
+    store.audit("user.registered", `注册账号 ${user.username}`, clientKey);
+    return c.json(
+      { token: created.token, tokenId: created.tokenId, username: user.username, displayName: user.display_name },
+      201,
+    );
+  });
+}

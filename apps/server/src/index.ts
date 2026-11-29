@@ -1,19 +1,32 @@
+/**
+ * 进程入口：装配依赖（db / services）→ buildApp 拉起 HTTP → 启动后台任务 → 监听。
+ * 测试不经过这里（test/test-env.ts 的 makeEnv 自行装配后直接调 buildApp）。
+ */
 import { serve } from "@hono/node-server";
 import path from "node:path";
 import { buildApp, type LlmFor } from "./app";
-import { openDb } from "./db";
-import { Store } from "./store";
-import { Registry } from "./registry";
-import { UserDbManager, currentUserId, runAsUser } from "./tenancy";
-import { Pipeline } from "./pipeline";
-import { OrganizeService } from "./organize";
-import { OrganizeTaskService } from "./organize-task";
-import { SemanticService } from "./semantic";
-import { MaintenanceService, startScheduler, startRetentionPrune, startSummaryBackfill, startCategoryBackfill, startClassificationReview, startMaterialConversionSweep, startEmbeddingProtoSweep } from "./maintenance";
-import { LinkCheckTaskService } from "./links-task";
-import { backfillMaterials, sweepOrphanCovers } from "./materials";
+import { openDb } from "./db/connection";
+import { Store } from "./db/store";
+import { Registry } from "./db/registry";
+import { UserDbManager, currentUserId, runAsUser } from "./db/tenancy";
+import { Pipeline } from "./services/pipeline";
+import { OrganizeService } from "./services/organize/organize";
+import { OrganizeTaskService } from "./services/organize/organize-task";
+import { SemanticService } from "./services/embedding/semantic";
+import { MaintenanceService } from "./services/maintenance/maintenance";
+import {
+  startScheduler,
+  startRetentionPrune,
+  startSummaryBackfill,
+  startCategoryBackfill,
+  startClassificationReview,
+  startMaterialConversionSweep,
+  startEmbeddingProtoSweep,
+} from "./jobs/scheduler";
+import { LinkCheckTaskService } from "./services/maintenance/links-task";
+import { backfillMaterials, sweepOrphanCovers } from "./services/materials/materials";
 import { LlmClient, llmFromEnv } from "@mf/ai/llm-client";
-import { EmbedProtoService, createEmbedFn, embedConfigFromEnv } from "./embed-proto";
+import { EmbedProtoService, createEmbedFn, embedConfigFromEnv } from "./services/embedding/embed-proto";
 
 const dataDir = process.env.DATA_DIR ?? path.join(process.cwd(), "data");
 

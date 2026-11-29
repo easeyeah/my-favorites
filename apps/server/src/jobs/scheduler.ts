@@ -1,0 +1,228 @@
+/**
+ * 后台任务启动器：进程启动时由 index.ts 逐个拉起的常驻定时器。
+ *
+ * 调度：env MF_MAINTENANCE_INTERVAL_HOURS 启用周检/查重（自建 compose 默认 168=每周；
+ * 默认 0=关，便于测试）；其余补扫类任务「启动即跑一次 + 固定间隔」常驻，不挂可选开关——
+ * 自动承诺必须有兜底定时器（D57 教训）。
+ * D67：传入 registry 的任务逐用户库执行（自建单用户等价于原行为）。
+ */
+import type { Store } from "../db/store";
+import type { Registry } from "../db/registry";
+import { runAsUser } from "../db/tenancy";
+import type { MaintenanceService } from "../services/maintenance/maintenance";
+
+/**
+ * D58：增长表保留裁剪（常驻，不依赖 MF_MAINTENANCE_INTERVAL_HOURS——
+ * 未设 env 的部署同样不能让 changes/events/idempotency 无限增长）。
+ * 启动即跑一次 + 每日一次；幂等可重跑。
+ * D67：传入 registry 时逐用户库裁剪（自建单用户等价于原行为）。
+ */
+export function startRetentionPrune(store: Store, registry?: Registry): void {
+  const prune = (): void => {
+    const users = registry ? registry.listUserIds() : ["self"];
+    for (const uid of users) {
+      runAsUser(uid, () => {
+        try {
+          const r = store.pruneRetention();
+          const receipts = store.pruneOpReceipts(); // D81：opId 回执 7 天裁剪
+          const tasks = store.pruneOrganizeTasks(); // D92：整理任务明细 30 天 / 最近 20 次（版本事实不裁剪）
+          const total = r.changes + r.events + r.idempotency + r.audit + receipts + tasks;
+          if (total > 0) console.log(`[retention] pruned ${total} rows (${JSON.stringify({ ...r, receipts, tasks })})`);
+        } catch (err) {
+          console.error("[retention] prune failed:", String(err));
+        }
+      });
+    }
+  };
+  prune();
+  setInterval(prune, 86400_000);
+}
+
+/**
+ * D63：L1 摘要兜底补扫（常驻，不依赖 MF_MAINTENANCE_INTERVAL_HOURS——
+ * capture 摘要本就 fire-and-forget（async 模式 void run 不阻塞捕获响应），
+ * 进程重启丢在途、LLM 当时不可用都会让摘要永久缺失；D57 教训：自动承诺必须有兜底）。
+ * 启动即跑一次 + 每 30 分钟一次；每次最多 5 条（涓流，不与整理抢 LLM 配额）；
+ * 无 LLM 配置时 backfillSummaries 返回 0（零网络零开销）。
+ * D67：传入 registry 时逐用户库执行。
+ */
+export function startSummaryBackfill(
+  pipeline: { backfillSummaries(limit?: number): number },
+  registry?: Registry,
+): void {
+  const kick = (): void => {
+    const users = registry ? registry.listUserIds() : ["self"];
+    for (const uid of users) {
+      runAsUser(uid, () => {
+        try {
+          const kicked = pipeline.backfillSummaries(5);
+          if (kicked > 0) console.log(`[summary-backfill] kicked ${kicked} summaries`);
+        } catch (err) {
+          console.error("[summary-backfill] sweep failed:", String(err));
+        }
+      });
+    }
+  };
+  kick();
+  setInterval(kick, 1800_000);
+}
+
+/**
+ * D65 资料分类回灌调度：已有 L1 摘要但缺分类的资料条目，涓流补分类。
+ * 启动即跑一次 + 每 30 分钟一次（≤5 条/轮，不与整理抢 LLM 配额）；
+ * 无 LLM 配置时 backfillCategories 返回 0（零网络零开销）。
+ * D67：传入 registry 时逐用户库执行。
+ */
+export function startCategoryBackfill(
+  pipeline: { backfillCategories(limit?: number): Promise<number> },
+  registry?: Registry,
+): void {
+  const kick = (): void => {
+    const users = registry ? registry.listUserIds() : ["self"];
+    for (const uid of users) {
+      runAsUser(uid, () => {
+        void pipeline
+          .backfillCategories(5)
+          .then((kicked) => {
+            if (kicked > 0) console.log(`[category-backfill] classified ${kicked} materials`);
+          })
+          .catch((err) => console.error("[category-backfill] sweep failed:", String(err)));
+      });
+    }
+  };
+  kick();
+  setInterval(kick, 1800_000);
+}
+
+/**
+ * D77 分类自检 patrol：自动归位条目的一次性复核涓流（启动 + 30min，≤10 条/轮）。
+ * 兜底摘要后钩子（fire-and-forget 遇重启丢失）与旧 prompt 时代存量；无 LLM 零开销。
+ * 仿 D63/D65 常驻模式——不挂可选开关，自动承诺必须有兜底定时器（D57 教训）。
+ */
+export function startClassificationReview(
+  pipeline: { backfillPlacementReviews(limit?: number): Promise<number> },
+  registry?: Registry,
+): void {
+  const kick = (): void => {
+    const users = registry ? registry.listUserIds() : ["self"];
+    for (const uid of users) {
+      runAsUser(uid, () => {
+        void pipeline
+          .backfillPlacementReviews(10)
+          .then((done) => {
+            if (done > 0) console.log(`[placement-review] reviewed ${done} placements`);
+          })
+          .catch((err) => console.error("[placement-review] sweep failed:", String(err)));
+      });
+    }
+  };
+  kick();
+  setInterval(kick, 1800_000);
+}
+
+/** D91：持久新入口候选补扫（启动+每分钟，不回溯历史；单个任务失败不阻塞其他用户）。 */
+export function startMaterialConversionSweep(
+  pipeline: { resumeMaterialCandidates(limit?: number): number },
+  registry?: Registry,
+): void {
+  const kick = (): void => {
+    for (const uid of registry ? registry.listUserIds() : ["self"]) {
+      runAsUser(uid, () => {
+        try {
+          pipeline.resumeMaterialCandidates(10);
+        } catch (err) {
+          console.error("[material-convert] sweep failed:", String(err).slice(0, 160));
+        }
+      });
+    }
+  };
+  kick();
+  setInterval(kick, 60_000);
+}
+
+/** D97：嵌入缺失/指纹失配补扫 + 原型重算（启动+每分钟涓流；无 EMBED 配置零开销）。 */
+export function startEmbeddingProtoSweep(
+  svc: {
+    sweepOnce(limit?: number): Promise<{ embedded: number; prototypes: number }>;
+    recomputeDirty(limit?: number): Promise<number>;
+  },
+  registry?: Registry,
+): void {
+  const kick = (): void => {
+    for (const uid of registry ? registry.listUserIds() : ["self"]) {
+      runAsUser(uid, () => {
+        void svc
+          .sweepOnce(40)
+          .then(async (r) => {
+            const protos = await svc.recomputeDirty(50);
+            if (r.embedded > 0 || protos > 0) {
+              console.log(`[embed-proto] embedded ${r.embedded}, prototypes ${protos}`);
+            }
+          })
+          .catch((err) => console.error("[embed-proto] sweep failed:", String(err).slice(0, 160)));
+      });
+    }
+  };
+  kick();
+  setInterval(kick, 60_000);
+}
+
+/** 进程内调度器（自建端 compose 通过 env 启用；默认关闭便于测试） */
+export function startScheduler(
+  store: Store,
+  maintenance: MaintenanceService,
+  pipeline?: { processInbox(bookmarkIds: string[], inboxFolderId: string, opts?: { deviceId?: string }): Promise<unknown> },
+  registry?: Registry,
+  /** D103：失效检测后台任务进行中时避让——同一库不并行两路探测 */
+  linkTasksBusy?: (uid: string) => boolean,
+): void {
+  const hours = Number(process.env.MF_MAINTENANCE_INTERVAL_HOURS ?? 0);
+  if (hours <= 0) return;
+  const users = (): string[] => (registry ? registry.listUserIds() : ["self"]);
+  const run = async () => {
+    for (const uid of users()) {
+      if (linkTasksBusy?.(uid)) continue;
+      runAsUser(uid, () => {
+        void (async () => {
+          try {
+            await maintenance.runLinkCheck(30);
+            maintenance.runDuplicateScan();
+          } catch (err) {
+            console.error("[maintenance] scheduled run failed:", String(err));
+          }
+        })();
+      });
+    }
+  };
+  setInterval(() => void run(), hours * 3600_000);
+  console.log(`[maintenance] scheduler on, every ${hours}h`);
+
+  // 每小时定时清扫兜底（原型 06）：离线期间堆积的收纳盒书签批量处理
+  // （浏览器事件 + 定时兜底双保险；无 deviceId = 为全部已注册设备入队镜像）
+  if (pipeline) {
+    const sweep = async (): Promise<void> => {
+      for (const uid of users()) {
+        runAsUser(uid, () => {
+          void (async () => {
+            try {
+              const inbox = store.inboxFolder();
+              if (!inbox) return;
+              const ids = store
+                .listInboxWithState()
+                .filter((i) => i.state === "pending" || i.state === "retry")
+                .map((i) => i.id);
+              if (ids.length > 0) {
+                await pipeline.processInbox(ids, inbox.id, {});
+                console.log(`[inbox] sweep processed ${ids.length}`);
+              }
+            } catch (err) {
+              console.error("[inbox] sweep failed:", String(err));
+            }
+          })();
+        });
+      }
+    };
+    setInterval(() => void sweep(), 3600_000);
+    console.log("[inbox] hourly sweep on");
+  }
+}

@@ -1,0 +1,204 @@
+/**
+ * 设置：BYOK 供应商配置（Key 加密落库 / 连通性测试 / 在线模型列表）、
+ * 偏好（通知方式 / 整理规则 / 转资料后书签处理）、出站 Webhook（D33）。
+ * 配置变更入审计（D58）：绝不落 apiKey / 密码。
+ */
+import type { Hono } from "hono";
+import { deliverHook } from "../services/hooks";
+import { guardedFetch } from "../security/fetch-guard";
+import { clientKeyOf, type RouteContext } from "./context";
+
+export function mountSettings(api: Hono, ctx: RouteContext): void {
+  const { store, guardConfig } = ctx;
+
+  // ---------- BYOK 供应商配置（F3.7 技术方案 §6.1） ----------
+  api.get("/settings/providers", (c) => c.json(store.listProviderConfigs()));
+
+  api.post("/settings/providers", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      id?: string;
+      providerId?: string;
+      baseUrl?: string;
+      apiKey?: string | null;
+      purposeModels?: Record<string, string>;
+      enabled?: boolean;
+    };
+    if (!body.providerId || !body.baseUrl) {
+      return c.json({ error: "providerId_and_baseUrl_required" }, 400);
+    }
+    let id: string;
+    try {
+      id = store.saveProviderConfig({
+        id: body.id,
+        providerId: body.providerId,
+        baseUrl: body.baseUrl,
+        apiKey: body.apiKey ?? null,
+        purposeModels: body.purposeModels ?? {},
+        enabled: body.enabled,
+      });
+    } catch (err) {
+      // A4-2：生产未配置 MF_SECRET_KEY → 明确指引（不静默明文落库）
+      if (String(err).includes("MF_SECRET_KEY_required_for_provider_keys")) {
+        return c.json(
+          { error: "MF_SECRET_KEY_required_for_provider_keys", hint: "在部署环境中设置 MF_SECRET_KEY（≥16 字符）后再保存 Provider Key" },
+          400,
+        );
+      }
+      throw err;
+    }
+    // D58：配置变更入审计——detail 只落 providerId 与启停，绝不落 apiKey
+    store.audit(
+      "provider.saved",
+      `保存 AI 供应商配置：${body.providerId}${body.enabled === false ? "（已停用）" : ""}`,
+      clientKeyOf(c),
+    );
+    return c.json({ id }, 201);
+  });
+
+  api.post("/settings/providers/test", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      baseUrl?: string;
+      apiKey?: string;
+      model?: string;
+    };
+    if (!body.baseUrl) return c.json({ error: "baseUrl_required" }, 400);
+    try {
+      const { LlmClient } = await import("@mf/ai/llm-client");
+      const client = new LlmClient({
+        baseUrl: body.baseUrl,
+        apiKey: body.apiKey ?? null,
+        model: body.model ?? "default",
+      });
+      const content = await client.chat([{ role: "user", content: "ping" }], { timeoutMs: 10_000 });
+      return c.json({ ok: true, sample: content.slice(0, 80) });
+    } catch (err) {
+      return c.json({ ok: false, error: String(err).slice(0, 200) });
+    }
+  });
+
+  // 拉取供应商在线模型列表（OpenAI 兼容 GET /models；Anthropic 走自有端点与协议头）
+  api.get("/settings/providers/:id/models", async (c) => {
+    const row = store.enabledProviderConfigs().find((r) => r.id === c.req.param("id"));
+    if (!row) return c.json({ error: "provider_not_found_or_disabled" }, 404);
+    const base = row.base_url.replace(/\/$/, "");
+    const isAnthropic = row.provider_id === "anthropic";
+    const url = isAnthropic ? `${base}/v1/models` : `${base}/models`;
+    const headers: Record<string, string> = isAnthropic
+      ? { "x-api-key": row.api_key ?? "", "anthropic-version": "2023-06-01" }
+      : row.api_key
+        ? { authorization: `Bearer ${row.api_key}` }
+        : {};
+    try {
+      // A1-4 统一出站守卫：管理员配置的 base_url 同样可能指向内网元数据端点（SSRF），
+      // 与 crawl/favicon 同规——guardedFetch（SSRF 校验+连接固定+字节上限），不用裸 fetch
+      const res = await guardedFetch(url, guardConfig, { headers }, {
+        maxBytes: 1_000_000,
+        timeoutMs: 10_000,
+        totalTimeoutMs: 15_000,
+      });
+      if (!res.ok) {
+        res.dispose();
+        return c.json({ error: `provider_returned_${res.status}` }, 502);
+      }
+      const body = await res.readBody(1_000_000);
+      const parsed = JSON.parse(body.toString("utf8")) as { data?: Array<{ id?: string }> };
+      const models = (parsed.data ?? []).map((m) => String(m.id ?? "")).filter(Boolean);
+      return c.json({ models });
+    } catch (err) {
+      return c.json({ error: String(err).slice(0, 200) }, 502);
+    }
+  });
+
+  api.get("/settings/prefs", (c) =>
+    c.json({
+      topCategories: store.topCategories(),
+      adoption: store.getPref("category_adoption") ?? {},
+      // D28 通知方式（管理台侧）：toast 轻提示（默认）/ card 通知卡 / silent 静默仅版本记录
+      notifyStyle: store.getPref("notify_style") ?? "toast",
+      // D101 转资料后书签处理：remove（默认，软移出隐藏）/ keep（保留在原目录，双份并存）
+      materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
+      // 原型 12：整理偏好记忆（用户可查看/删除的规则，如「同一文档多版本共存时不合并」）
+      organizeRules: store.getOrganizeRules(),
+    }),
+  );
+
+  // D28 + 原型 12：通知方式三档 / 整理偏好规则（管理台侧）
+  api.patch("/settings/prefs", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      notifyStyle?: unknown;
+      organizeRules?: unknown;
+      materialBookmarkPolicy?: unknown;
+    };
+    if (body.notifyStyle !== undefined && !["toast", "card", "silent"].includes(body.notifyStyle as string)) {
+      return c.json({ error: "invalid_notify_style" }, 400);
+    }
+    if (body.notifyStyle !== undefined) store.setPref("notify_style", body.notifyStyle);
+    if (body.materialBookmarkPolicy !== undefined && !["remove", "keep"].includes(body.materialBookmarkPolicy as string)) {
+      return c.json({ error: "invalid_material_bookmark_policy" }, 400);
+    }
+    if (body.materialBookmarkPolicy !== undefined) store.setPref("material_bookmark_policy", body.materialBookmarkPolicy);
+    if (body.organizeRules !== undefined) {
+      if (!Array.isArray(body.organizeRules) || body.organizeRules.some((r) => typeof r !== "string")) {
+        return c.json({ error: "invalid_organize_rules" }, 400);
+      }
+      store.setOrganizeRules(body.organizeRules as string[]);
+    }
+    // D58：偏好变更入审计（记改了哪些项，不记值——规则列表可能很长）
+    {
+      const changed: string[] = [];
+      if (body.notifyStyle !== undefined) changed.push("通知方式");
+      if (body.organizeRules !== undefined) changed.push("整理偏好规则");
+      if (body.materialBookmarkPolicy !== undefined) changed.push("转资料后书签处理");
+      if (changed.length > 0) store.audit("settings.changed", `更新偏好：${changed.join("、")}`, clientKeyOf(c));
+    }
+    return c.json({
+      ok: true,
+      notifyStyle: store.getPref("notify_style") ?? "toast",
+      organizeRules: store.getOrganizeRules(),
+      materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
+    });
+  });
+
+  // ---------- D33 集成 Hook（出站 Webhook：Key/Secret 落库、SSRF 防护、隐私前置） ----------
+  api.get("/settings/webhooks", (c) => c.json({ webhooks: store.listHooks() }));
+
+  api.post("/settings/webhooks", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      id?: string; label?: string; url?: string; events?: string[];
+      granularity?: string; secret?: string | null; enabled?: boolean;
+    };
+    if (!body.label || !body.url || !/^https?:\/\//.test(body.url) || !Array.isArray(body.events) || body.events.length === 0) {
+      return c.json({ error: "invalid_request" }, 400);
+    }
+    const { id } = store.saveHook({
+      id: body.id,
+      label: body.label,
+      url: body.url,
+      events: body.events,
+      granularity: body.granularity === "full" ? "full" : "meta",
+      secret: body.secret ?? undefined,
+      enabled: body.enabled,
+    });
+    store.audit("webhook.saved", `保存 Webhook「${body.label}」（${body.events.join("/")}）`, clientKeyOf(c));
+    return c.json({ ok: true, id }, 201);
+  });
+
+  api.delete("/settings/webhooks/:id", (c) => {
+    const target = store.getHook(c.req.param("id"));
+    const ok = store.deleteHook(c.req.param("id"));
+    if (ok) store.audit("webhook.removed", `删除 Webhook「${target?.label ?? c.req.param("id")}」`, clientKeyOf(c));
+    return ok ? c.json({ ok: true }) : c.json({ error: "not_found" }, 404);
+  });
+
+  // 测试：发一条 test 事件（走同一 SSRF/HMAC 链路；目标不可达时 ok=false + 原因，不抛 500）
+  api.post("/settings/webhooks/:id/test", async (c) => {
+    const hook = store.getHook(c.req.param("id"));
+    if (!hook) return c.json({ error: "not_found" }, 404);
+    const result = await deliverHook(hook.url, hook.secret, {
+      event: "checkup.done",
+      ts: new Date().toISOString(),
+      data: { test: true, source: "my-favorites" },
+    });
+    return c.json(result);
+  });
+}

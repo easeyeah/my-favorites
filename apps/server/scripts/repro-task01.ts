@@ -5,7 +5,7 @@
  * 用法：npx tsx apps/server/scripts/repro-task01.ts
  * 依赖：仅依赖现有 makeEnv 测试工厂（内存级临时目录 DB，不动真实数据）。
  */
-import { makeEnv } from "../src/test-env";
+import { makeEnv } from "../test/test-env";
 
 interface ReproResult {
   id: string;
