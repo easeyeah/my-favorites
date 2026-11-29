@@ -73,6 +73,3 @@ export function navAccessCookieHeader(
   ].join("; ");
 }
 
-export function navClearCookieHeader(slug: string): string {
-  return `${NAV_ACCESS_COOKIE(slug)}=; Path=/s/${slug}; HttpOnly; SameSite=Lax; Max-Age=0`;
-}
