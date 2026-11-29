@@ -106,6 +106,81 @@ export interface LinkCheckProgressItem {
   detail: string;
 }
 
+/**
+ * 单条书签探测内核（D103 收口：调度涓流与后台任务共用同一判定与落库逻辑，
+ * 修复前三问②——两条路径行为必须一致，不能各写一份）。
+ * 隐私拦截条目：不探测（红线②），但落 last_checked_at + last_fail_reason——
+ * 既是「为什么没检」的可解释记录，也让后台任务的待检判据（last_checked_at < started_at）
+ * 天然排除它们（否则批查询永远取回同一批 → 空转）。
+ */
+export async function probeBookmark(
+  store: Store,
+  bm: BookmarkRow,
+  guardConfig: FetchGuardConfig,
+): Promise<LinkCheckResult & { skipped: boolean }> {
+  const rules = store.privacyRules();
+  // 隐私红线：隐私域书签不自动探测（探测即向第三方发送"该域名在册"信号）。
+  // 例外：部署显式 allowlist 且目标为字面内网 IP（如自建 NAS 服务）时放行——
+  // 网络层守卫仍逐跳校验；域名主机不预放行（由守卫的 GuardError 归 suspect）。
+  const privacy = checkPrivacy("server_fetch", bm.url_raw, rules, {
+    isPrivateBookmark: bm.is_private === 1,
+  });
+  let explicitlyAllowed = false;
+  if (!privacy.allowed) {
+    try {
+      explicitlyAllowed = ipCoveredByAllowlist(new URL(bm.url_raw).hostname.toLowerCase(), guardConfig);
+    } catch {
+      explicitlyAllowed = false;
+    }
+  }
+  if (!privacy.allowed && !explicitlyAllowed) {
+    const detail = `隐私策略拦截（${privacy.reason}）：不自动探测，保留人工检查`;
+    store.updateBookmark(bm.id, { last_checked_at: new Date().toISOString(), last_fail_reason: detail });
+    return {
+      id: bm.id,
+      url: bm.url_raw,
+      title: bm.title,
+      verdict: "suspect",
+      detail,
+      hasSnapshot: store.hasSnapshot(bm.id),
+      folderName: store.getFolder(bm.folder_id)?.name ?? null,
+      added_at: bm.added_at,
+      skipped: true,
+    };
+  }
+  const { verdict, detail } = await checkLink(bm.url_raw, guardConfig);
+  // 原型 14：疑似失效连续周期（连续 2 周期 → 确认候选）+ 可解释失败原因落库 + 复活检测
+  let streak = bm.suspect_streak ?? 0;
+  let finalDetail = detail;
+  if (verdict === "suspect") {
+    streak += 1;
+    if (streak >= 2) finalDetail = `${detail} · 连续 ${streak} 个周期拦截（确认候选，持续观察）`;
+  }
+  if (verdict === "normal" && bm.status === "dead") {
+    finalDetail = `${detail} · 复活检测：原页已恢复`;
+  }
+  store.updateBookmark(bm.id, {
+    status: verdict,
+    last_checked_at: new Date().toISOString(),
+    ...(verdict === "suspect"
+      ? { suspect_streak: streak, last_fail_reason: detail }
+      : verdict === "dead"
+        ? { suspect_streak: 0, last_fail_reason: detail }
+        : { suspect_streak: 0, last_fail_reason: null }),
+  });
+  return {
+    id: bm.id,
+    url: bm.url_raw,
+    title: bm.title,
+    verdict,
+    detail: finalDetail,
+    hasSnapshot: store.hasSnapshot(bm.id),
+    folderName: store.getFolder(bm.folder_id)?.name ?? null,
+    added_at: bm.added_at,
+    skipped: false,
+  };
+}
+
 export class MaintenanceService {
   constructor(
     private store: Store,
@@ -113,9 +188,9 @@ export class MaintenanceService {
   ) {}
 
   /**
-   * 死链检测（带逐条进度回调）。
-   * onProgress 在每条检测完成、状态已落库后调用——SSE 端点用它实时推送。
+   * 死链检测涓流（调度器每周批用；带逐条进度回调）。
    * onProgress 返回 false 或抛错时中止检测（客户端断开场景）。
+   * D103：管理台交互入口已改为后台任务（links-task.ts），此方法保留给定时涓流。
    */
   async runLinkCheckWithProgress(
     limit: number,
@@ -125,62 +200,9 @@ export class MaintenanceService {
     const guardConfig = this.opts.guardConfig ?? fetchGuardConfigFromEnv();
     const results: LinkCheckResult[] = [];
     let aborted = false;
-    const rules = this.store.privacyRules();
     for (const [idx, bm] of candidates.entries()) {
-      // 隐私红线：隐私域书签不自动探测（探测即向第三方发送"该域名在册"信号）。
-      // 例外：部署显式 allowlist 且目标为字面内网 IP（如自建 NAS 服务）时放行——
-      // 网络层守卫仍逐跳校验；域名主机不预放行（由守卫的 GuardError 归 suspect）。
-      const privacy = checkPrivacy("server_fetch", bm.url_raw, rules, {
-        isPrivateBookmark: bm.is_private === 1,
-      });
-      let explicitlyAllowed = false;
-      if (!privacy.allowed) {
-        try {
-          explicitlyAllowed = ipCoveredByAllowlist(new URL(bm.url_raw).hostname.toLowerCase(), guardConfig);
-        } catch {
-          explicitlyAllowed = false;
-        }
-      }
-      if (!privacy.allowed && !explicitlyAllowed) {
-        results.push({
-          id: bm.id,
-          url: bm.url_raw,
-          title: bm.title,
-          verdict: "suspect",
-          detail: `隐私策略拦截（${privacy.reason}）：不自动探测，保留人工检查`,
-        });
-        continue;
-      }
-      const { verdict, detail } = await checkLink(bm.url_raw, guardConfig);
-      // 原型 14：疑似失效连续周期（连续 2 周期 → 确认候选）+ 可解释失败原因落库 + 复活检测
-      let streak = bm.suspect_streak ?? 0;
-      let finalDetail = detail;
-      if (verdict === "suspect") {
-        streak += 1;
-        if (streak >= 2) finalDetail = `${detail} · 连续 ${streak} 个周期拦截（确认候选，持续观察）`;
-      }
-      if (verdict === "normal" && bm.status === "dead") {
-        finalDetail = `${detail} · 复活检测：原页已恢复`;
-      }
-      this.store.updateBookmark(bm.id, {
-        status: verdict,
-        last_checked_at: new Date().toISOString(),
-        ...(verdict === "suspect"
-          ? { suspect_streak: streak, last_fail_reason: detail }
-          : verdict === "dead"
-            ? { suspect_streak: 0, last_fail_reason: detail }
-            : { suspect_streak: 0, last_fail_reason: null }),
-      });
-      results.push({
-        id: bm.id,
-        url: bm.url_raw,
-        title: bm.title,
-        verdict,
-        detail: finalDetail,
-        hasSnapshot: this.store.hasSnapshot(bm.id),
-        folderName: this.store.getFolder(bm.folder_id)?.name ?? null,
-        added_at: bm.added_at,
-      });
+      const res = await probeBookmark(this.store, bm, guardConfig);
+      results.push(res);
       if (onProgress) {
         let host = bm.url_raw;
         try {
@@ -189,7 +211,7 @@ export class MaintenanceService {
           // 保底原样
         }
         const ok = onProgress(
-          { i: idx + 1, id: bm.id, title: bm.title, host, verdict, detail },
+          { i: idx + 1, id: bm.id, title: bm.title, host, verdict: res.verdict, detail: res.detail },
           candidates.length,
         );
         if (ok === false) {
@@ -423,12 +445,15 @@ export function startScheduler(
   maintenance: MaintenanceService,
   pipeline?: { processInbox(bookmarkIds: string[], inboxFolderId: string, opts?: { deviceId?: string }): Promise<unknown> },
   registry?: Registry,
+  /** D103：失效检测后台任务进行中时避让——同一库不并行两路探测 */
+  linkTasksBusy?: (uid: string) => boolean,
 ): void {
   const hours = Number(process.env.MF_MAINTENANCE_INTERVAL_HOURS ?? 0);
   if (hours <= 0) return;
   const users = (): string[] => (registry ? registry.listUserIds() : ["self"]);
   const run = async () => {
     for (const uid of users()) {
+      if (linkTasksBusy?.(uid)) continue;
       runAsUser(uid, () => {
         void (async () => {
           try {

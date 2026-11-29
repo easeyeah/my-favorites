@@ -829,6 +829,38 @@ export const MIGRATION_V21_MATERIAL_JUDGE_REASON: Migration = {
   },
 };
 
+/**
+ * v22（D103 失效检测后台任务化）：
+ *  - link_check_task：失效检测任务状态（每库同时最多一个任务）——检测循环的生命周期
+ *    从「SSE 连接在则活」改为服务端后台运行：切换页签/关闭管理台/浏览器断开都不再中断。
+ *  - 进度真相在库里：待检集合不建快照表，候选 = 范围内 last_checked_at < started_at
+ *    （逐条落库天然一致），进程重启后按同一判据续跑，无需任务明细表。
+ */
+export const MIGRATION_V22_LINK_CHECK_TASK: Migration = {
+  version: 22,
+  name: "link_check_task",
+  up: (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS link_check_task (
+        id TEXT PRIMARY KEY,
+        scope_folder_id TEXT,
+        scope_label TEXT NOT NULL DEFAULT '全部书签',
+        status TEXT NOT NULL DEFAULT 'running',
+        total INTEGER NOT NULL DEFAULT 0,
+        checked INTEGER NOT NULL DEFAULT 0,
+        dead INTEGER NOT NULL DEFAULT 0,
+        suspect INTEGER NOT NULL DEFAULT 0,
+        normal INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        report_id TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+    `);
+  },
+};
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
   BASELINE_MIGRATION,
@@ -852,6 +884,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_V19_MATERIAL_PAGE_VERDICT,
   MIGRATION_V20_EMBED_PROTOTYPE,
   MIGRATION_V21_MATERIAL_JUDGE_REASON,
+  MIGRATION_V22_LINK_CHECK_TASK,
 ];
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

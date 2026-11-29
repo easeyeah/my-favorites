@@ -79,6 +79,28 @@ export interface MaterialConversionCandidate {
   updated_at: string;
 }
 
+/** D103 失效检测后台任务（每库单活动任务；进度真相在库里，页面切换/重启不丢） */
+export type LinkCheckTaskStatus = "running" | "stopping" | "done" | "stopped" | "failed";
+
+export interface LinkCheckTaskRow {
+  id: string;
+  /** null = 全部书签 */
+  scope_folder_id: string | null;
+  scope_label: string;
+  status: LinkCheckTaskStatus;
+  total: number;
+  checked: number;
+  dead: number;
+  suspect: number;
+  normal: number;
+  /** 隐私策略拦截等未探测条目（探测即外泄域名在册信号，红线②） */
+  skipped: number;
+  error: string | null;
+  report_id: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
 /** D92 目录整理任务状态（计数口径：total = moved + converted + unchanged + skipped + failed + remaining） */
 export type OrganizeTaskStatus =
   | "queued"
@@ -2257,6 +2279,109 @@ export class Store {
          ORDER BY IFNULL(last_checked_at, '1970') ASC LIMIT ${limit}`,
       )
       .all() as unknown as BookmarkRow[];
+  }
+
+  // ---------- D103 失效检测后台任务（link_check_task，每库单活动任务） ----------
+
+  createLinkTask(row: LinkCheckTaskRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO link_check_task
+         (id, scope_folder_id, scope_label, status, total, checked, dead, suspect, normal, skipped,
+          error, report_id, started_at, finished_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        row.id, row.scope_folder_id, row.scope_label, row.status, row.total, row.checked, row.dead,
+        row.suspect, row.normal, row.skipped, row.error, row.report_id, row.started_at, row.finished_at,
+      );
+  }
+
+  getLinkTask(id: string): LinkCheckTaskRow | null {
+    return (
+      (this.db.prepare("SELECT * FROM link_check_task WHERE id = ?").get(id) as LinkCheckTaskRow | undefined) ?? null
+    );
+  }
+
+  latestLinkTask(): LinkCheckTaskRow | null {
+    return (
+      (this.db.prepare("SELECT * FROM link_check_task ORDER BY started_at DESC, rowid DESC LIMIT 1").get() as
+        | LinkCheckTaskRow
+        | undefined) ?? null
+    );
+  }
+
+  updateLinkTask(id: string, fields: Partial<LinkCheckTaskRow>): void {
+    const keys = Object.keys(fields).filter((k) => fields[k as keyof LinkCheckTaskRow] !== undefined);
+    if (keys.length === 0) return;
+    // 计数列用自增写法（运行器逐条回填进度），其余字段参数化
+    const counterCols = new Set(["total", "checked", "dead", "suspect", "normal", "skipped"]);
+    const set: string[] = [];
+    const vals: (string | number | null)[] = [];
+    for (const k of keys) {
+      if (counterCols.has(k)) {
+        set.push(`${k} = ${k} + ?`);
+        vals.push(fields[k as keyof LinkCheckTaskRow] as number);
+      } else {
+        set.push(`${k} = ?`);
+        vals.push(fields[k as keyof LinkCheckTaskRow] as string | null);
+      }
+    }
+    this.db
+      .prepare(`UPDATE link_check_task SET ${set.join(", ")} WHERE id = ?`)
+      .run(...vals, id);
+  }
+
+  /** 范围内候选计数（与 pendingLinkCheckBatch 同口径：非私密/未归档/未转资料） */
+  countLinkCheckScope(scopeFolderIds: string[] | null): number {
+    const conds = `status != 'archived' AND is_private = 0 AND archived_into IS NULL AND materialized_at IS NULL`;
+    if (scopeFolderIds === null) {
+      return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM bookmarks WHERE ${conds}`).get()?.n ?? 0);
+    }
+    if (scopeFolderIds.length === 0) return 0;
+    // 极端子树截断同 listBookmarks（>500 目录截断保护 SQL 变量上限，超出分支本轮不进范围）
+    const ids = scopeFolderIds.slice(0, 500);
+    if (scopeFolderIds.length > 500) console.warn(`[linkCheck] scope folderIds truncated 500/${scopeFolderIds.length}`);
+    return Number(
+      this.db
+        .prepare(`SELECT COUNT(*) AS n FROM bookmarks WHERE ${conds} AND folder_id IN (${ids.map(() => "?").join(",")})`)
+        .get(...ids)?.n ?? 0,
+    );
+  }
+
+  /**
+   * 任务待检批次：范围内、本轮未检过（last_checked_at < started_at）、最久未检优先。
+   * 判据由落库的 last_checked_at 派生而非内存快照——进程重启后同一判据天然续跑（D103）。
+   */
+  pendingLinkCheckBatch(scopeFolderIds: string[] | null, startedAt: string, limit: number): BookmarkRow[] {
+    const conds = `status != 'archived' AND is_private = 0 AND archived_into IS NULL AND materialized_at IS NULL
+       AND (last_checked_at IS NULL OR last_checked_at < ?)`;
+    if (scopeFolderIds !== null && scopeFolderIds.length === 0) return [];
+    const args: (string | number)[] = [startedAt];
+    let sql = `SELECT * FROM bookmarks WHERE ${conds}`;
+    if (scopeFolderIds !== null) {
+      const ids = scopeFolderIds.slice(0, 500);
+      if (scopeFolderIds.length > 500) console.warn(`[linkCheck] scope folderIds truncated 500/${scopeFolderIds.length}`);
+      sql += ` AND folder_id IN (${ids.map(() => "?").join(",")})`;
+      args.push(...ids);
+    }
+    sql += ` ORDER BY IFNULL(last_checked_at, '1970') ASC LIMIT ${limit}`;
+    return this.db.prepare(sql).all(...args) as unknown as BookmarkRow[];
+  }
+
+  /** 本轮已检的最近条目（进度明细回放；内存环清空后由此还原——重启后续看的进度来源） */
+  recentLinkChecks(scopeFolderIds: string[] | null, startedAt: string, limit: number): BookmarkRow[] {
+    const conds = `last_checked_at IS NOT NULL AND last_checked_at >= ? AND is_private = 0`;
+    if (scopeFolderIds !== null && scopeFolderIds.length === 0) return [];
+    const args: (string | number)[] = [startedAt];
+    let sql = `SELECT * FROM bookmarks WHERE ${conds}`;
+    if (scopeFolderIds !== null) {
+      const ids = scopeFolderIds.slice(0, 500);
+      sql += ` AND folder_id IN (${ids.map(() => "?").join(",")})`;
+      args.push(...ids);
+    }
+    sql += ` ORDER BY last_checked_at DESC LIMIT ${limit}`;
+    return this.db.prepare(sql).all(...args) as unknown as BookmarkRow[];
   }
 
   /** 查重候选：同域同名分组（跳过私密）

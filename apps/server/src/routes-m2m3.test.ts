@@ -1,7 +1,7 @@
 /** M2/M3：鉴权/同步/死链/查重/体检/语义/BYOK/偏好/模板/密码/配额/私密/迁移 */
 import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { fixtureDummyApiKey, fixturePassword, makeEnv, type TestEnv } from "./test-env";
+import { fixtureDummyApiKey, fixturePassword, makeEnv, waitForTaskDone, type TestEnv } from "./test-env";
 import { checkLink } from "./maintenance";
 
 let env: TestEnv;
@@ -118,7 +118,7 @@ describe("死链检测 + 查重 + 体检（F5）", () => {
     okServer.close();
   });
 
-  it("DEV-04：隐私域书签不自动探测（探测即外泄域名在册信号）；报告可解释", async () => {
+  it("DEV-04：隐私域书签不自动探测（探测即外泄域名在册信号）；任务计为 skipped、报告可解释（D103）", async () => {
     env = makeEnv();
     await env.app.request("/api/v1/bookmarks/ingest", {
       method: "POST",
@@ -128,18 +128,21 @@ describe("死链检测 + 查重 + 体检（F5）", () => {
         items: [{ url: "https://icbc.bank/login", title: "银行页", folderPath: [] }],
       }),
     });
-    const res = await env.app.request("/api/v1/maintenance/links/run", {
+    // D103：run 启动后台任务（202），轮询 status 至终态
+    const startRes = await env.app.request("/api/v1/maintenance/links/run", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ limit: 10 }),
+      body: JSON.stringify({}),
     });
-    const body = (await res.json()) as {
-      checked: number;
-      results: Array<{ verdict: string; url: string; detail: string }>;
-    };
-    expect(body.checked).toBe(1);
-    expect(body.results[0]?.verdict).toBe("suspect");
-    expect(body.results[0]?.detail).toContain("隐私策略拦截");
+    expect(startRes.status).toBe(202);
+    const st = await waitForTaskDone(env);
+    expect(st.task).toBeTruthy();
+    expect(st.task?.checked).toBe(1);
+    expect(st.task?.skipped).toBe(1);
+    expect(st.task?.dead).toBe(0);
+    // 明细可解释（为什么没探测）
+    expect(st.recent[0]?.detail).toContain("隐私策略拦截");
+    expect(st.recent[0]?.verdict).toBe("suspect");
 
     // 报告可取（隐私域不误判为 dead：suspect 计数 1）
     const report = (await (

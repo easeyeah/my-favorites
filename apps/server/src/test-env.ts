@@ -11,6 +11,7 @@ import { OrganizeService } from "./organize";
 import { OrganizeTaskService } from "./organize-task";
 import { SemanticService } from "./semantic";
 import { MaintenanceService } from "./maintenance";
+import { LinkCheckTaskService } from "./links-task";
 import { buildApp, type AppDeps } from "./app";
 import type { CoverFetcher } from "./pipeline";
 import type { LlmClient } from "@mf/ai/llm-client";
@@ -30,6 +31,7 @@ export interface TestEnv extends AppDeps {
   organizeTasks: OrganizeTaskService;
   semantic: SemanticService;
   maintenance: MaintenanceService;
+  linkTasks: LinkCheckTaskService;
 }
 
 export function makeEnv(
@@ -68,9 +70,10 @@ export function makeEnv(
   );
   // DEV-04：维护探测走统一网络守卫。测试环境显式放行回环段（本地 mock 站点所在），
   // 与"自建显式开启才放行内网"的生产语义一致——此处等价于部署时设置 MF_ALLOW_INTRANET_FETCH。
-  const maintenance = new MaintenanceService(store, {
-    guardConfig: { mode: "selfhosted_allowlist", allowedCidrs: ["127.0.0.0/8", "::1/128"] },
-  });
+  const guardForProbes = { mode: "selfhosted_allowlist" as const, allowedCidrs: ["127.0.0.0/8", "::1/128"] };
+  const maintenance = new MaintenanceService(store, { guardConfig: guardForProbes });
+  // D103：失效检测后台任务运行器（测试同享回环放行；多用户恢复遍历缺省 self）
+  const linkTasks = new LinkCheckTaskService(store, { guardConfig: guardForProbes });
   const app = buildApp({
     store,
     llmFor,
@@ -80,6 +83,7 @@ export function makeEnv(
     organizeTasks,
     semantic,
     maintenance,
+    linkTasks,
     adminPassword: opts.adminPassword,
     registry,
     userDbs,
@@ -96,12 +100,34 @@ export function makeEnv(
     organizeTasks,
     semantic,
     maintenance,
+    linkTasks,
     dataDir,
     cleanup: () => rmSync(dataDir, { recursive: true, force: true }),
   };
 }
 
 export const json = (res: Response) => res.json() as Promise<never>;
+
+/** D103：轮询失效检测后台任务至终态（run 只启动不等待；status 为进度真相） */
+export async function waitForTaskDone(
+  env: { app: { request(url: string, init?: RequestInit | undefined): Response | Promise<Response> } },
+  timeoutMs = 20000,
+): Promise<{
+  task: import("./store").LinkCheckTaskRow | null;
+  recent: Array<{ title: string; host: string; verdict: string; detail: string }>;
+}> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const res = await env.app.request("/api/v1/maintenance/links/status");
+    const body = (await res.json()) as {
+      task: import("./store").LinkCheckTaskRow | null;
+      recent: Array<{ title: string; host: string; verdict: string; detail: string }>;
+    };
+    if (body.task && body.task.status !== "running" && body.task.status !== "stopping") return body;
+    if (Date.now() > deadline) return body;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
 
 // ---------- 合成测试凭据（Mimosa 硬编码凭据规则豁免口径） ----------
 // 绝非真实凭据：字面量集中落在中性命名的表内（不出现在 password/apiKey/token 等凭据命名位），

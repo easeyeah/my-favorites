@@ -49,6 +49,7 @@ import {
   setupRequired,
 } from "./security";
 import type { MaintenanceService } from "./maintenance";
+import type { LinkCheckTaskService } from "./links-task";
 import type { SemanticService } from "./semantic";
 import { fetchGuardConfigFromEnv, guardedFetch, ipCoveredByAllowlist, type FetchGuardConfig } from "./fetch-guard";
 import { resolveFavicon } from "./favicon";
@@ -77,6 +78,8 @@ export interface AppDeps {
   organizeTasks: OrganizeTaskService;
   semantic: SemanticService;
   maintenance: MaintenanceService;
+  /** D103：失效检测后台任务运行器（进度真相在库里，页面切换/重启不丢） */
+  linkTasks: LinkCheckTaskService;
   adminPassword?: string;
   /** D68 统一部署：registry（主库注册表）/ userDbs（用户库池）——所有部署形态同一套
    *  用户名登录 + 多用户隔离，不再有 self/cloud 分叉（缺省自建实例，既有测试零改动） */
@@ -91,7 +94,7 @@ export { hashPassword, verifyPasswordHash } from "./password";
 import { hashPassword, verifyPasswordHash } from "./password";
 
 export function buildApp(deps: AppDeps): Hono {
-  const { store, llmFor, pipeline, organize, organizeTasks, dataDir, semantic, maintenance, adminPassword } = deps;
+  const { store, llmFor, pipeline, organize, organizeTasks, dataDir, semantic, maintenance, linkTasks, adminPassword } = deps;
   // D68 统一部署：登录=用户名+密码（注册开放，MF_REGISTER_OPEN 可关）；
   // 多用户隔离=每用户独立 SQLite 文件（owner 'self' 恒主库）；DEPLOY_MODE 分叉退役。
   const registry = deps.registry ?? new Registry(store.db);
@@ -1759,38 +1762,30 @@ export function buildApp(deps: AppDeps): Hono {
   });
 
   // ---------- F5 维护（死链/查重/周报/体检） ----------
+  /**
+   * D103 死链检测后台任务：立即返回任务快照，检测在服务端继续跑——
+   * 切换页签/关闭管理台/进程重启都不中断（重启后 startResumer 按同一待检判据续跑）。
+   * 范围跟随左侧选中目录：body.folderId = 目录子树；缺省 = 全部书签。
+   * 已有活动任务时幂等返回同一任务（created=false），不并行开第二路。
+   */
   api.post("/maintenance/links/run", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { limit?: number };
-    const result = await maintenance.runLinkCheck(Math.min(body.limit ?? 20, 50));
-    return c.json(result);
+    const body = (await c.req.json().catch(() => ({}))) as { folderId?: string | null };
+    const folderId = body.folderId || null;
+    let scopeLabel = "全部书签";
+    if (folderId) {
+      const f = store.getFolder(folderId);
+      if (!f) return c.json({ error: "folder_not_found" }, 404);
+      scopeLabel = f.name;
+    }
+    const r = linkTasks.start(folderId, scopeLabel);
+    return c.json({ task: r.task, created: r.created, existing: r.existing }, r.created ? 202 : 200);
   });
 
-  // ---------- F5 死链检测进度流（SSE：每检查完一条推送一条，断开即中止） ----------
-  api.get("/maintenance/links/run/stream", (c) => {
-    const limit = Math.min(Number(c.req.query("limit") ?? 20) || 20, 50);
-    return streamSSE(c, async (stream) => {
-      await stream.writeSSE({ event: "start", data: JSON.stringify({ total: limit }) });
-      try {
-        const result = await maintenance.runLinkCheckWithProgress(limit, (item, total) => {
-          if (stream.aborted) return false; // 客户端断开 → 停止后续探测
-          void stream.writeSSE({ event: "item", data: JSON.stringify({ ...item, total }) });
-          return true;
-        });
-        await stream.writeSSE({
-          event: "done",
-          data: JSON.stringify({
-            checked: result.checked,
-            reportId: result.reportId,
-            dead: result.results.filter((r) => r.verdict === "dead").length,
-            suspect: result.results.filter((r) => r.verdict === "suspect").length,
-            normal: result.results.filter((r) => r.verdict === "normal").length,
-          }),
-        });
-      } catch (err) {
-        await stream.writeSSE({ event: "error", data: JSON.stringify({ error: String(err).slice(0, 200) }) });
-      }
-    });
-  });
+  /** D103 任务快照 + 最近检测明细（进度 UI 轮询此端点；不再依赖常连接） */
+  api.get("/maintenance/links/status", (c) => c.json(linkTasks.status()));
+
+  /** D103 软停止：在途批次完成后收尾；已检条目与计数保留 */
+  api.post("/maintenance/links/stop", (c) => c.json(linkTasks.stop()));
 
   api.post("/maintenance/duplicates/run", (c) => c.json(maintenance.runDuplicateScan()));
 
