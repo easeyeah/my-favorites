@@ -7,7 +7,7 @@
  * 边界（红线④）：快照仅用户私有可见；公开导航站只显示「📸 有快照」状态标识，永不展示内容。
  * 渲染：GET /snapshots/:id/view 净化视图（A4-4）入 iframe（srcdoc），原页样式随原页而定。
  * 版本切换：顶部 tab（D37 收口）；时间轴对比视图 Later。
- * 入口：?bookmarkId=xxx（书签详情/周报联动）或 ?snapshotId=xxx（直接跳转）。
+ * 入口：?bookmarkId=xxx（书签详情/体检报告联动）或 ?snapshotId=xxx（直接跳转）。
  */
 import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'

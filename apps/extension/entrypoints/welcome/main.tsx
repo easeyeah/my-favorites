@@ -515,7 +515,7 @@ function Welcome() {
                   [stat?.imported ?? 0, "书签已导入"],
                   [organizeOk ? (organize?.applied ?? 0) : "—", "已移动位置 · 可撤销"],
                   [organizeOk ? `${mergeGroupsOf(organize)} 组` : "—", "已合并重复 · 可拆回"],
-                  ["0", "归档建议（首周报开始给）"],
+                  ["0", "归档建议（首次体检后给出）"],
                 ] as Array<[string | number, string]>
               ).map(([v, l]) => (
                 <div key={l} className="rounded-xl bg-white p-3 shadow-sm dark:bg-neutral-900">

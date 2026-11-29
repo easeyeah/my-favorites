@@ -492,7 +492,7 @@ export default defineBackground((): void => {
     })();
   });
 
-  // F5.5 周报角标（留存钩子④）：每日首次启动 SW 时检查一次
+  // F5.5 体检角标（留存钩子④；§10③ 正名：数据源是 /health-report 体检 JSON，无周报 job）：每日首次启动 SW 时检查一次
   void (async () => {
     // A1-2：每日首启刷新隐私规则（修订版本同步）
     const { syncPrivacyRules } = await import("../src/lib/privacy");
@@ -504,7 +504,7 @@ export default defineBackground((): void => {
     if (report && (report.findings.dead ?? 0) + (report.findings.suspect ?? 0) > 0) {
       await saveConfig({ reportReadDate: today });
       void browser.action.setBadgeText({
-        text: `周报:${report.findings.dead ?? 0}死${report.findings.suspect ?? 0}疑`,
+        text: `体检:${report.findings.dead ?? 0}死${report.findings.suspect ?? 0}疑`,
       });
       setTimeout(() => void browser.action.setBadgeText({ text: "" }), 10_000);
       void sendEvent("weekly_report_clicked", { via: "badge" });

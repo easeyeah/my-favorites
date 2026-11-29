@@ -34,7 +34,7 @@ export interface ExtensionConfig {
   activeServer?: string;
   /** 多端同步游标（F1.7） */
   syncCursor?: number;
-  /** 周报已读标记（按天） */
+  /** 体检角标已读标记（按天；§10③ 「周报」正名——数据源是体检 JSON） */
   reportReadDate?: string;
   /** 仅兼容旧本地配置；不再消费或覆盖服务端 notify_style，通知统一在管理台设置。 */
   notifyStyle?: NotifyStyle;
@@ -366,7 +366,7 @@ export interface WeeklyReport {
   created_at: string;
 }
 
-/** 周报拉取（F5.5 留存钩子④） */
+/** 体检报告拉取（F5.5 留存钩子④；无周报生成 job，§10③ 正名） */
 export async function fetchWeeklyReport(): Promise<WeeklyReport | null> {
   try {
     return await api<WeeklyReport>("/maintenance/report/latest?type=link_check", {});
