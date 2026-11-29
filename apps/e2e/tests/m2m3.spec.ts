@@ -96,14 +96,27 @@ test("鉴权：浏览器直接访问 API 返回 401；登录后管理台可用",
   expect(noAuth.status()).toBe(401);
 });
 
-test("死链检测任务：本地可达 normal / 不可达 dead，状态落库", async () => {
-  const run = (await (
-    await api("/maintenance/links/run", { method: "POST", body: JSON.stringify({ limit: 10 }) })
-  ).json()) as { results: Array<{ verdict: string; url: string }> };
-  const alive = run.results.find((r) => r.url.includes("healthz"));
-  const dead = run.results.find((r) => r.url.includes("59996"));
-  expect(alive?.verdict).toBe("normal");
-  expect(dead?.verdict).toBe("dead");
+test("死链检测后台任务：启动即返回、终态计数落库（D103）", async () => {
+  const start = await api("/maintenance/links/run", { method: "POST", body: JSON.stringify({}) });
+  expect(start.status).toBe(202);
+  const started = (await start.json()) as { created: boolean; task: { status: string } };
+  expect(started.created).toBe(true);
+  // 轮询至终态（后台运行，不随请求结束而中断）
+  let task: { status: string; checked: number; normal: number; dead: number } | null = null;
+  for (let i = 0; i < 60; i++) {
+    const st = (await (await api("/maintenance/links/status")).json()) as {
+      task: { status: string; checked: number; normal: number; dead: number } | null;
+    };
+    if (st.task && st.task.status !== "running" && st.task.status !== "stopping") {
+      task = st.task;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  expect(task?.status).toBe("done");
+  expect(task?.checked).toBe(3);
+  expect(task?.normal).toBeGreaterThanOrEqual(1); // healthz 本地可达
+  expect(task?.dead).toBeGreaterThanOrEqual(1); // 59996 不可达
   // 周报可取
   const report = (await (await api("/maintenance/report/latest?type=link_check")).json()) as {
     findings: { dead: number };
