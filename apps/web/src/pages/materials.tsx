@@ -177,7 +177,8 @@ export function Materials() {
         toast.ok("已恢复为书签，资料仍保留；浏览器收藏夹将在同步后出现");
       } else {
         await fetchers.materialDismiss(cfg, it.id);
-        toast.ok("已移出资料库（书签仍保留在书签库）");
+        // D100：已转资料（隐藏态）的条目一步移出——资料软删 + 书签同事务回原目录
+        toast.ok(it.materialized === 1 ? "已移出资料库，书签已回原目录" : "已移出资料库（书签仍保留在书签库）");
       }
       // 刷新失败独立可见，不把已确认的写入误报为失败；load 内校准合法页码。
       await load(true).catch(() => { /* loadError 提供重试入口。 */ });
@@ -430,32 +431,31 @@ export function Materials() {
                         >
                           {pending === "export" ? <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" /> : <Download data-icon="inline-start" aria-hidden="true" />}
                         </Button>
-                        {it.materialized === 1 ? (
-                          // D91：恢复保留资料，服务端确认后切换为「移出资料库」。
+                        {it.materialized === 1 && (
+                          // D91：恢复保留资料（书签回原目录 + 资料仍留库，双份并存）。
                           <Button
                             variant="ghost"
                             size="xs"
                             className="size-7 p-0"
-                            title="恢复为书签（资料保留；浏览器收藏夹节点同步后重建）"
+                            title="恢复为书签（资料保留在资料库）"
                             aria-label={`恢复为书签：${it.title}（资料保留）`}
                             disabled={busy}
                             onClick={() => void runAction(it, "restore")}
                           >
                             {pending === "restore" ? <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" /> : <RotateCcw data-icon="inline-start" aria-hidden="true" />}
                           </Button>
-                        ) : (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            className="size-7 p-0"
-                            title="移出资料库（书签保留）"
-                            aria-label={`移出资料库：${it.title}（书签保留）`}
-                            disabled={busy}
-                            onClick={() => void runAction(it, "dismiss")}
-                          >
-                            {pending === "dismiss" ? <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" /> : <Trash2 data-icon="inline-start" aria-hidden="true" />}
-                          </Button>
                         )}
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          className="size-7 p-0 hover:text-destructive"
+                          title={it.materialized === 1 ? "移出资料库（书签自动回原目录）" : "移出资料库（书签保留）"}
+                          aria-label={`移出资料库：${it.title}${it.materialized === 1 ? "（书签自动回原目录）" : "（书签保留）"}`}
+                          disabled={busy}
+                          onClick={() => void runAction(it, "dismiss")}
+                        >
+                          {pending === "dismiss" ? <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" /> : <Trash2 data-icon="inline-start" aria-hidden="true" />}
+                        </Button>
                       </div>
                     </div>
                     {i < items.length - 1 && <div aria-hidden="true" className="bg-border/40 mx-4 h-px" />}
