@@ -51,6 +51,15 @@ async function folderExists(name: string): Promise<boolean> {
   return folders.some((f) => f.name === name);
 }
 
+async function createFolder(name: string, parentId?: string): Promise<void> {
+  const res = await env.app.request("/api/v1/folders", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, ...(parentId ? { parentId } : {}) }),
+  });
+  expect(res.status).toBeLessThan(300);
+}
+
 /** 建系统收纳盒 + 直接把书签丢进去（与既有 setupInboxAndAdd 同款） */
 async function addInboxItem(url: string, title: string): Promise<string> {
   const inbox = (await (
@@ -200,15 +209,6 @@ describe("D71 新目录创建门槛", () => {
 });
 
 describe("D98 规则/LLM 归位复用编号前缀目录", () => {
-  async function createFolder(name: string, parentId?: string): Promise<void> {
-    const res = await env.app.request("/api/v1/folders", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, ...(parentId ? { parentId } : {}) }),
-    });
-    expect(res.status).toBeLessThan(300);
-  }
-
   it("规则类目「开发」复用带编号前缀的「B 开发」，不再静默新建「开发」", async () => {
     env = makeEnv(null); // 无 LLM：纯规则路径（域映射 0.85 即归位）
     await createFolder("B 开发");
@@ -249,5 +249,50 @@ describe("D98 规则/LLM 归位复用编号前缀目录", () => {
     const r = await processInbox(bmId);
     expect((r as { moved: Array<{ to: string }> }).moved[0]?.to).toBe("B 开发");
     expect(await folderExists("开发")).toBe(false);
+  });
+});
+
+describe("D98 真实案例回归：GeZi-downloader（用户实机报告的原始 URL/标题）", () => {
+  /** 2026-11-29 实机收藏原文（规则归位按域名命中，标题原样带入以便回归保真） */
+  const GEZI_URL = "https://github.com/easeyeah/GeZi-downloader";
+  const GEZI_TITLE =
+    "easeyeah/GeZi-downloader: 鸽子下载 —— Windows 上的四网盘下载器，支持夸克、UC、阿里云盘、迅雷云盘，可分享链接解析、免转存直链、多连接并发、边下边播与断点续传。";
+
+  it("库里有「B 开发」且无精确「开发」→ 归位 B 开发，不再新建通用目录（规则路径、不依赖 LLM）", async () => {
+    env = makeEnv(null); // 事故路径 = 阶段一规则命中即短路，LLM 从未参与
+    await createFolder("B 开发");
+    const bmId = await addInboxItem(GEZI_URL, GEZI_TITLE);
+    const r = await processInbox(bmId);
+    const moved = (r as { moved: Array<{ to: string; source: string }> }).moved;
+    expect(moved).toHaveLength(1);
+    expect(moved[0]).toMatchObject({ to: "B 开发", source: "rule" });
+
+    // 落点真实落库 + 状态机/版本可撤销痕迹齐全
+    const folders = (await (await env.app.request("/api/v1/folders")).json()) as Array<{
+      id: string;
+      name: string;
+    }>;
+    const bDev = folders.find((f) => f.name === "B 开发")!;
+    expect(env.store.getBookmark(bmId)?.folder_id).toBe(bDev.id);
+    expect(env.store.getInboxState(bmId)).toMatchObject({ state: "placed", reason: "B 开发" });
+    const versions = env.store.db
+      .prepare("SELECT actions FROM organize_version ORDER BY created_at DESC LIMIT 1")
+      .all() as Array<{ actions: string }>;
+    expect(versions[0]?.actions).toContain('"meta":"inbox_rule"');
+    expect(await folderExists("开发")).toBe(false); // 不再悄悄长出通用目录
+  });
+
+  it("现状提醒：库里还留着事故产物的空「开发」目录时，精确匹配优先会吃住 github 条目（删除该目录后才轮到归一化复用）", async () => {
+    env = makeEnv(null);
+    await createFolder("B 开发");
+    await createFolder("开发"); // 事故残留
+    const bmId = await addInboxItem(GEZI_URL, GEZI_TITLE);
+    const r = await processInbox(bmId);
+    expect((r as { moved: Array<{ to: string }> }).moved[0]?.to).toBe("开发");
+    const folders = (await (await env.app.request("/api/v1/folders")).json()) as Array<{
+      id: string;
+      name: string;
+    }>;
+    expect(env.store.getBookmark(bmId)?.folder_id).toBe(folders.find((f) => f.name === "开发")!.id);
   });
 });
