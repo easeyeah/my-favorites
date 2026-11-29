@@ -301,13 +301,19 @@ export class Pipeline {
    */
   async convertExplicit(
     bookmarkId: string,
-  ): Promise<{ status: "created" | "already"; type: string } | { status: "failed"; reason: string }> {
+  ): Promise<{ status: "created" | "already"; type: string; bookmark: "removed" | "kept" } | { status: "failed"; reason: string }> {
     const bm = this.store.getBookmark(bookmarkId);
     if (!bm) return { status: "failed", reason: "not_found" };
     if (bm.is_private === 1 || this.privacyCheck(bm.url_raw)) return { status: "failed", reason: "privacy_domain" };
     if (bm.archived_into) return { status: "failed", reason: "bookmark_archived" };
     const existing = this.store.getActiveMaterialByBookmark(bookmarkId);
-    if (existing) return { status: "already", type: String(this.store.getMaterial(existing.id)?.type ?? "article") };
+    if (existing) {
+      return {
+        status: "already",
+        type: String(this.store.getMaterial(existing.id)?.type ?? "article"),
+        bookmark: bm.materialized_at ? "removed" : "kept",
+      };
+    }
     // 曾被用户显式移出（dismissed）→ 不复活，去资料页「恢复」（D61 语义）
     if (this.store.getMaterialByBookmark(bookmarkId)) return { status: "failed", reason: "material_dismissed" };
     const cls = classifyMaterialKind(bm.url_canonical);
@@ -321,7 +327,8 @@ export class Pipeline {
         this.store.setMaterialCandidateState(bookmarkId, "done", "converted_explicitly");
         this.hideBookmarkAfterMaterialize(bookmarkId);
       }
-      return made ? { status: "created", type: cls.kind } : { status: "failed", reason: "materialize_failed" };
+      if (!made) return { status: "failed", reason: "materialize_failed" };
+      return { status: "created", type: cls.kind, bookmark: this.store.getBookmark(bookmarkId)?.materialized_at ? "removed" : "kept" };
     }
 
     let text = typeof this.store.getCache(bookmarkId)?.l2_text === "string" ? (this.store.getCache(bookmarkId)!.l2_text as string) : "";
@@ -354,7 +361,7 @@ export class Pipeline {
     this.store.setMaterialCandidateState(bookmarkId, "done", "converted_explicitly");
     this.hideBookmarkAfterMaterialize(bookmarkId);
     await this.maybeSummarize(bookmarkId);
-    return { status: "created", type: "article" };
+    return { status: "created", type: "article", bookmark: this.store.getBookmark(bookmarkId)?.materialized_at ? "removed" : "kept" };
   }
 
   /** 封面下载落盘（网络执行者；server_fetch 策略判定在此前置——不信任任何上游"已检查"声明） */

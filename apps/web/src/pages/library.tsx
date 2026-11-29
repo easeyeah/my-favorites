@@ -156,8 +156,10 @@ export function Library() {
     const [editing, setEditing] = useState(false)
     const [editForm, setEditForm] = useState({ title: '', url: '', description: '' })
     const [savingEdit, setSavingEdit] = useState(false)
-    // D100 显式转资料在途态（跳过判定直接入库，meta.user_forced，可从资料页移出撤销）
-    const [converting, setConverting] = useState(false)
+    // D100 显式转资料在途态（跳过判定直接入库，meta.user_forced，可从资料页移出撤销）；
+    // D101 反馈三件套：带 id 供行内定位，ref 防同帧连击（最长 45s 显式预算，必须可见且防狂点）
+    const [convertingId, setConvertingId] = useState<string | null>(null)
+    const convertingRef = useRef<string | null>(null)
     const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; b: Bookmark } | null>(null)
     // ---- D89 目录右键菜单（与书签行右键同款轻量浮层；收纳盒行另有专属菜单）----
     const [folderCtx, setFolderCtx] = useState<{ x: number; y: number; folder: FolderTreeNode } | null>(null)
@@ -753,11 +755,17 @@ export function Library() {
                 icon: <Archive className="size-3.5" />,
                 run: () => void patch(b.id, { status: 'archived' }, '已归档（可恢复）'),
             },
-        {
-            label: '转资料',
-            icon: <BookMarked className="size-3.5" />,
-            run: () => void convertMaterial(b),
-        },
+        convertingId === b.id
+            ? {
+                label: '转资料中…',
+                icon: <Loader2 className="size-3.5 animate-spin" />,
+                run: () => undefined,
+            }
+            : {
+                label: '转资料',
+                icon: <BookMarked className="size-3.5" />,
+                run: () => void convertMaterial(b),
+            },
         {
             label: '复制链接',
             icon: <Check className="size-3.5" />,
@@ -796,19 +804,29 @@ export function Library() {
 
     /** D100 显式即入库：跳过内容判定直接转资料；失败原因如实提示，绝不凭空造资料 */
     const convertMaterial = async (b: Bookmark) => {
-        setConverting(true)
+        if (convertingRef.current) return // 在途防重：转资料最长 45s（显式放宽预算），狂点只会重复排队
+        convertingRef.current = b.id
+        setConvertingId(b.id)
+        toast.info('正在转资料，正在读取页面正文…大页面可能需要几秒')
         try {
-            const r = await apiCall<{ status: 'created' | 'already'; type: string }>(cfg, '/materials/convert', {
+            const r = await apiCall<{ status: 'created' | 'already'; type: string; bookmark: 'removed' | 'kept' }>(cfg, '/materials/convert', {
                 method: 'POST',
                 body: JSON.stringify({ bookmarkId: b.id }),
             })
-            toast.ok(r.status === 'created' ? '已转入资料库' : '已在资料库')
+            if (r.status === 'already') {
+                toast.ok(r.bookmark === 'removed' ? '这条已在资料库中（原书签已移出）' : '这条已在资料库中（书签仍在原目录）')
+            } else {
+                toast.ok(r.bookmark === 'removed'
+                    ? '已转入资料库——原书签已按设置移出，可在资料页「恢复书签」找回'
+                    : `已转入资料库（${r.type === 'article' ? '文章' : r.type === 'video' ? '视频' : '图片'}），书签保留在原目录`)
+            }
             reloadView()
         } catch (e) {
             const reason = e instanceof ApiError ? e.message : String(e)
             toast.err(`转资料失败：${convertFailText(reason)}`)
         } finally {
-            setConverting(false)
+            convertingRef.current = null
+            setConvertingId(null)
         }
     }
 
@@ -2074,10 +2092,11 @@ export function Library() {
                                                                         </button>
                                                                         <button
                                                                             className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
-                                                                            disabled={converting}
+                                                                            disabled={convertingId !== null}
                                                                             onClick={() => void convertMaterial(detail)}
                                                                         >
-                                                                            {converting ? <Loader2 className="size-3.5 animate-spin" /> : <BookMarked className="size-3.5" />} 转资料
+                                                                            {convertingId === detail.id ? <Loader2 className="size-3.5 animate-spin" /> : <BookMarked className="size-3.5" />}
+                                                                            {convertingId === detail.id ? '转资料中…' : '转资料'}
                                                                         </button>
                                                                     </div>
                                                                 )}
