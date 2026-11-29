@@ -66,6 +66,7 @@ import {
     type FolderTreeNode,
     type LinkCheckReport,
     type InboxPlaced,
+    apiDownloadBlob,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
@@ -276,18 +277,11 @@ export function Library() {
             .catch(() => setDetailSnaps([]))
     }, [detailId, cfg])
 
-    /** 查看快照：拉净化视图 → blob 新标签打开（带鉴权头，不能直接链接） */
+    /** 查看快照：拉净化视图 → blob 新标签打开（走统一下载层：鉴权头 / 失败原因 / ?mock 演示分支） */
     const openSnapshot = async (snapshotId: string) => {
         try {
-            const res = await fetch(`${cfg.serverUrl.replace(/\/+$/, '')}/api/v1/snapshots/${snapshotId}/view`, {
-                headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {},
-            })
-            if (!res.ok) {
-                const err = (await res.json().catch(() => ({}))) as { error?: string }
-                toast.err(`快照打开失败：${res.status} ${err.error ?? res.statusText}`)
-                return
-            }
-            const html = await res.text()
+            const blob = await apiDownloadBlob(cfg, `/snapshots/${snapshotId}/view`)
+            const html = await blob.text()
             const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
             window.open(url, '_blank')
             setTimeout(() => URL.revokeObjectURL(url), 60_000)
