@@ -57,7 +57,7 @@ test("规则模式：发起 → 真实结果与计数 → 整次撤销 → 书�
   const dialog = page.locator("[data-organize-task]");
   await expect(dialog).toBeVisible();
   // 规则模式如实说明：不是「AI 整理完成」，也不是「结构已经很好」
-  await expect(dialog.getByText(/已按本地规则归位 2 条/)).toBeVisible({ timeout: 15_000 });
+  await expect(dialog.getByText(/已按本地规则与原型归位 2 条/)).toBeVisible({ timeout: 15_000 });
   await expect(dialog.getByText(/未配置模型/)).toBeVisible();
   await expect(dialog.getByRole("tab", { name: /书签移动 2/ })).toBeVisible();
   await expect(dialog.getByRole("tab", { name: /保持 2/ })).toBeVisible();
@@ -129,7 +129,7 @@ test("收起 ≠ 停止：Esc 关闭对话框后任务继续到完成，可从�
   await expect(dialog.locator("li").first()).toContainText("收起验收");
   await dialog.locator("li button").first().click();
   await expect(dialog.getByRole("button", { name: "返回整理记录" })).toBeVisible();
-  await expect(dialog.getByText(/已按本地规则归位 2 条/)).toBeVisible();
+  await expect(dialog.getByText(/已按本地规则与原型归位 2 条/)).toBeVisible();
   expect((await tasks()).total).toBe(before); // 查看记录没有创建新任务
 
   await browser.close();
@@ -194,7 +194,7 @@ test("落点不限于来源目录（D94）：来源里没有对应目录时归�
   await page.locator("[data-organize-start]").click();
   const dialog = page.locator("[data-organize-task]");
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText(/已按本地规则归位 1 条/)).toBeVisible({ timeout: 15_000 });
+  await expect(dialog.getByText(/已按本地规则与原型归位 1 条/)).toBeVisible({ timeout: 15_000 });
   // 明细写出完整去向；状态块单独说明有条目移到了这个目录之外
   await expect(dialog.getByText("跨根来源 → 跨根目标 / 设计")).toBeVisible();
   await expect(dialog.locator("[data-task-moved-outside]")).toHaveText(/其中 1 条归入了这个目录之外/);
