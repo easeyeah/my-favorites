@@ -2792,6 +2792,10 @@ function scanReasonLabel(reason: string): string {
     if (r.startsWith('crawl_failed:')) return `抓取失败：${r.slice('crawl_failed:'.length).slice(0, 60)}`
     if (r === 'content_too_thin') return '正文过少（不像内容页）'
     if (r === 'not_content_page') return '判定为非内容页'
+    if (r === 'previously_judged_entry') return '此前已判定为入口页，保留书签'
+    if (r === 'judge_llm_unavailable') return 'AI 不可用：未判定，书签保留原位'
+    if (r === 'model_output_incomplete') return '模型输出不完整：未判定，书签保留原位'
+    if (r === 'low_confidence_kept_bookmark') return '把握不足：保留书签（不转资料）'
     return r
 }
 
