@@ -79,7 +79,7 @@ export interface MaterialConversionCandidate {
   updated_at: string;
 }
 
-/** D103 失效检测后台任务（每库单活动任务；进度真相在库里，页面切换/重启不丢） */
+/** D105 失效检测后台任务（每库单活动任务；进度真相在库里，页面切换/重启不丢） */
 export type LinkCheckTaskStatus = "running" | "stopping" | "done" | "stopped" | "failed";
 
 export interface LinkCheckTaskRow {
@@ -2281,7 +2281,7 @@ export class Store {
       .all() as unknown as BookmarkRow[];
   }
 
-  // ---------- D103 失效检测后台任务（link_check_task，每库单活动任务） ----------
+  // ---------- D105 失效检测后台任务（link_check_task，每库单活动任务） ----------
 
   createLinkTask(row: LinkCheckTaskRow): void {
     this.db
@@ -2351,7 +2351,7 @@ export class Store {
 
   /**
    * 任务待检批次：范围内、本轮未检过（last_checked_at < started_at）、最久未检优先。
-   * 判据由落库的 last_checked_at 派生而非内存快照——进程重启后同一判据天然续跑（D103）。
+   * 判据由落库的 last_checked_at 派生而非内存快照——进程重启后同一判据天然续跑（D105）。
    */
   pendingLinkCheckBatch(scopeFolderIds: string[] | null, startedAt: string, limit: number): BookmarkRow[] {
     const conds = `status != 'archived' AND is_private = 0 AND archived_into IS NULL AND materialized_at IS NULL

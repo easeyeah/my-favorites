@@ -51,7 +51,7 @@ export interface AppDeps {
   organizeTasks: OrganizeTaskService;
   semantic: SemanticService;
   maintenance: MaintenanceService;
-  /** D103：失效检测后台任务运行器（进度真相在库里，页面切换/重启不丢） */
+  /** D105：失效检测后台任务运行器（进度真相在库里，页面切换/重启不丢） */
   linkTasks: LinkCheckTaskService;
   adminPassword?: string;
   /** D68 统一部署：registry（主库注册表）/ userDbs（用户库池）——所有部署形态同一套

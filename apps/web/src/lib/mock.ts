@@ -815,7 +815,7 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   if (method === "GET" && seg[0] === "maintenance" && seg[1] === "report" && seg[2] === "latest") {
     return ctx.query.get("type") === "duplicate_scan" ? db.lastDup : db.lastLink;
   }
-  // D103 失效检测后台任务（演示态）：内存任务按时间惰性推进，进度快照可轮询
+  // D105 失效检测后台任务（演示态）：内存任务按时间惰性推进，进度快照可轮询
   if (method === "GET" && path === "/maintenance/links/status") {
     return { task: mockLinkTask ? advanceMockLinkTask() : null, recent: mockLinkRecent };
   }
@@ -1327,7 +1327,7 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
 
   // ---------- 维护任务 ----------
   if (method === "POST" && path === "/crawl/run") return { processed: 5 };
-  // D103 失效检测后台任务（演示态）：启动即返回任务快照
+  // D105 失效检测后台任务（演示态）：启动即返回任务快照
   if (method === "POST" && path === "/maintenance/links/run") {
     const body = (ctx.body ?? {}) as { folderId?: string | null };
     if (mockLinkTask && (mockLinkTask.status === "running" || mockLinkTask.status === "stopping")) {
@@ -1557,7 +1557,7 @@ export function mockBlob(path: string): Blob {
 }
 
 /**
- * D103 失效检测后台任务（演示态）：内存任务 + 按时间惰性推进（每条约 400ms），
+ * D105 失效检测后台任务（演示态）：内存任务 + 按时间惰性推进（每条约 400ms），
  * 轮询 /maintenance/links/status 时按流逝时间补齐进度——与真实服务端「后台运行、
  * 快照查询」的交互形态一致，进度不依赖组件生命周期。
  */

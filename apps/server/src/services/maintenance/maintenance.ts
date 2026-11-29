@@ -16,7 +16,7 @@ export class MaintenanceService {
   /**
    * 死链检测涓流（调度器每周批用；带逐条进度回调）。
    * onProgress 返回 false 或抛错时中止检测（客户端断开场景）。
-   * D103：管理台交互入口已改为后台任务（links-task.ts），此方法保留给定时涓流。
+   * D105：管理台交互入口已改为后台任务（links-task.ts），此方法保留给定时涓流。
    */
   async runLinkCheckWithProgress(
     limit: number,

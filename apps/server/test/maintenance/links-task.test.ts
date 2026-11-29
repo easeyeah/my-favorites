@@ -1,4 +1,4 @@
-/** D103 失效检测后台任务：启动即返回 / 全量检（>20 回退锁）/ 目录范围 / 停止 / 重启续跑 */
+/** D105 失效检测后台任务：启动即返回 / 全量检（>20 回退锁）/ 目录范围 / 停止 / 重启续跑 */
 import { afterEach, describe, expect, it } from "vitest";
 import http from "node:http";
 import { makeEnv, waitForTaskDone, type TestEnv } from "../test-env";
@@ -52,7 +52,7 @@ async function foldersByName(env: TestEnv): Promise<Map<string, string>> {
   return new Map(rows.map((f) => [f.name, f.id]));
 }
 
-describe("POST /maintenance/links/run（D103 后台任务）", () => {
+describe("POST /maintenance/links/run（D105 后台任务）", () => {
   it("启动即返回 202；范围超出旧上限（>20 条）全量检完——旧 limit=20/50 上限的回退锁", async () => {
     env = makeEnv();
     const alive = await startAliveServer(31811);

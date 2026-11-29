@@ -9,7 +9,7 @@
  * 隐私域书签不自动探测（探测行为本身会向第三方暴露该域名在册）。
  *
  * 消费方：MaintenanceService（调度涓流）与 LinkCheckTaskService（管理台后台任务）
- * 共用同一份 probeBookmark——两条路径的判定与落库必须一致（D103 收口）。
+ * 共用同一份 probeBookmark——两条路径的判定与落库必须一致（D105 收口）。
  */
 import type { Store, BookmarkRow } from "../../db/store";
 import {
@@ -107,7 +107,7 @@ export interface LinkCheckProgressItem {
 }
 
 /**
- * 单条书签探测内核（D103 收口：调度涓流与后台任务共用同一判定与落库逻辑，
+ * 单条书签探测内核（D105 收口：调度涓流与后台任务共用同一判定与落库逻辑，
  * 修复前三问②——两条路径行为必须一致，不能各写一份）。
  * 隐私拦截条目：不探测（红线②），但落 last_checked_at + last_fail_reason——
  * 既是「为什么没检」的可解释记录，也让后台任务的待检判据（last_checked_at < started_at）

@@ -10,7 +10,7 @@ export function mountMaintenance(api: Hono, ctx: RouteContext): void {
 
   // ---------- F5 维护（死链/查重/周报/体检） ----------
   /**
-   * D103 死链检测后台任务：立即返回任务快照，检测在服务端继续跑——
+   * D105 死链检测后台任务：立即返回任务快照，检测在服务端继续跑——
    * 切换页签/关闭管理台/进程重启都不中断（重启后 startResumer 按同一待检判据续跑）。
    * 范围跟随左侧选中目录：body.folderId = 目录子树；缺省 = 全部书签。
    * 已有活动任务时幂等返回同一任务（created=false），不并行开第二路。
@@ -28,10 +28,10 @@ export function mountMaintenance(api: Hono, ctx: RouteContext): void {
     return c.json({ task: r.task, created: r.created, existing: r.existing }, r.created ? 202 : 200);
   });
 
-  /** D103 任务快照 + 最近检测明细（进度 UI 轮询此端点；不再依赖常连接） */
+  /** D105 任务快照 + 最近检测明细（进度 UI 轮询此端点；不再依赖常连接） */
   api.get("/maintenance/links/status", (c) => c.json(linkTasks.status()));
 
-  /** D103 软停止：在途批次完成后收尾；已检条目与计数保留 */
+  /** D105 软停止：在途批次完成后收尾；已检条目与计数保留 */
   api.post("/maintenance/links/stop", (c) => c.json(linkTasks.stop()));
 
   api.post("/maintenance/duplicates/run", (c) => c.json(maintenance.runDuplicateScan()));

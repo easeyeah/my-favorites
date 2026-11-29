@@ -442,7 +442,7 @@ export interface LinkCheckReport {
   };
 }
 
-/** D103 失效检测后台任务快照（进度真相在服务端，页面切换/重启不丢） */
+/** D105 失效检测后台任务快照（进度真相在服务端，页面切换/重启不丢） */
 export interface LinkCheckTaskView {
   id: string;
   /** null = 全部书签 */
@@ -820,7 +820,7 @@ export const fetchers = {
   versions: (cfg: AdminConfig) => api<{ versions: VersionRow[] }>(cfg, "/organize/versions"),
   linkReport: (cfg: AdminConfig, signal?: AbortSignal) =>
     api<LinkCheckReport>(cfg, "/maintenance/report/latest?type=link_check", { signal }),
-  /** D103 失效检测后台任务：启动（folderId=null=全部书签）/进度快照/软停止 */
+  /** D105 失效检测后台任务：启动（folderId=null=全部书签）/进度快照/软停止 */
   linkStart: (cfg: AdminConfig, folderId?: string | null) =>
     api<{ task: LinkCheckTaskView; created: boolean; existing: boolean }>(cfg, "/maintenance/links/run", {
       method: "POST",

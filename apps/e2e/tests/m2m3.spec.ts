@@ -96,7 +96,7 @@ test("鉴权：浏览器直接访问 API 返回 401；登录后管理台可用",
   expect(noAuth.status()).toBe(401);
 });
 
-test("死链检测后台任务：启动即返回、终态计数落库（D103）", async () => {
+test("死链检测后台任务：启动即返回、终态计数落库（D105）", async () => {
   const start = await api("/maintenance/links/run", { method: "POST", body: JSON.stringify({}) });
   expect(start.status).toBe(202);
   const started = (await start.json()) as { created: boolean; task: { status: string } };

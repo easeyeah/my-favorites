@@ -118,7 +118,7 @@ describe("死链检测 + 查重 + 体检（F5）", () => {
     okServer.close();
   });
 
-  it("DEV-04：隐私域书签不自动探测（探测即外泄域名在册信号）；任务计为 skipped、报告可解释（D103）", async () => {
+  it("DEV-04：隐私域书签不自动探测（探测即外泄域名在册信号）；任务计为 skipped、报告可解释（D105）", async () => {
     env = makeEnv();
     await env.app.request("/api/v1/bookmarks/ingest", {
       method: "POST",
@@ -128,7 +128,7 @@ describe("死链检测 + 查重 + 体检（F5）", () => {
         items: [{ url: "https://icbc.bank/login", title: "银行页", folderPath: [] }],
       }),
     });
-    // D103：run 启动后台任务（202），轮询 status 至终态
+    // D105：run 启动后台任务（202），轮询 status 至终态
     const startRes = await env.app.request("/api/v1/maintenance/links/run", {
       method: "POST",
       headers: { "content-type": "application/json" },

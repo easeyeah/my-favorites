@@ -73,7 +73,7 @@ const pipeline = new Pipeline(store, llmFor, {
 const organize = new OrganizeService(store, llmFor);
 // D92：目录整理任务——持久任务 + 分批提交 + 整次撤销；后台恢复按注册用户逐库执行
 const organizeTasks = new OrganizeTaskService(store, llmFor, pipeline, organize, () => registry.listUserIds());
-// D103：失效检测后台任务——进度真相在库里，页面切换/进程重启不丢；重启续跑按同一待检判据
+// D105：失效检测后台任务——进度真相在库里，页面切换/进程重启不丢；重启续跑按同一待检判据
 const linkTasks = new LinkCheckTaskService(store, { listUserIds: () => registry.listUserIds() });
 
 const app = buildApp({
@@ -93,7 +93,7 @@ const app = buildApp({
 
 // D92：启动即恢复中断的整理任务/撤销（任务真相在库里，进程重启不丢），之后每分钟巡检失联 worker
 organizeTasks.startResumer();
-// D103：启动即恢复中断的失效检测（running 续跑 / stopping 遗留收尾）
+// D105：启动即恢复中断的失效检测（running 续跑 / stopping 遗留收尾）
 linkTasks.startResumer();
 
 startScheduler(
@@ -102,7 +102,7 @@ startScheduler(
   // 每小时收纳盒清扫兜底（原型 06）：离线堆积批量处理 + 全设备镜像入队
   pipeline,
   registry,
-  (uid) => linkTasks.isBusy(uid), // D103：后台检测任务在途时，每周涓流避让不并行
+  (uid) => linkTasks.isBusy(uid), // D105：后台检测任务在途时，每周涓流避让不并行
 );
 
 // D58：增长表保留裁剪（常驻，不依赖调度器开关）；D67 云端逐用户库执行

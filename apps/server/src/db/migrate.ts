@@ -830,7 +830,7 @@ export const MIGRATION_V21_MATERIAL_JUDGE_REASON: Migration = {
 };
 
 /**
- * v22（D103 失效检测后台任务化）：
+ * v22（D105 失效检测后台任务化）：
  *  - link_check_task：失效检测任务状态（每库同时最多一个任务）——检测循环的生命周期
  *    从「SSE 连接在则活」改为服务端后台运行：切换页签/关闭管理台/浏览器断开都不再中断。
  *  - 进度真相在库里：待检集合不建快照表，候选 = 范围内 last_checked_at < started_at

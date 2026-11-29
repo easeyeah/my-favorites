@@ -72,7 +72,7 @@ export function makeEnv(
   // 与"自建显式开启才放行内网"的生产语义一致——此处等价于部署时设置 MF_ALLOW_INTRANET_FETCH。
   const guardForProbes = { mode: "selfhosted_allowlist" as const, allowedCidrs: ["127.0.0.0/8", "::1/128"] };
   const maintenance = new MaintenanceService(store, { guardConfig: guardForProbes });
-  // D103：失效检测后台任务运行器（测试同享回环放行；多用户恢复遍历缺省 self）
+  // D105：失效检测后台任务运行器（测试同享回环放行；多用户恢复遍历缺省 self）
   const linkTasks = new LinkCheckTaskService(store, { guardConfig: guardForProbes });
   const app = buildApp({
     store,
@@ -108,7 +108,7 @@ export function makeEnv(
 
 export const json = (res: Response) => res.json() as Promise<never>;
 
-/** D103：轮询失效检测后台任务至终态（run 只启动不等待；status 为进度真相） */
+/** D105：轮询失效检测后台任务至终态（run 只启动不等待；status 为进度真相） */
 export async function waitForTaskDone(
   env: { app: { request(url: string, init?: RequestInit | undefined): Response | Promise<Response> } },
   timeoutMs = 20000,

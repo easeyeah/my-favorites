@@ -173,7 +173,7 @@ export function startScheduler(
   maintenance: MaintenanceService,
   pipeline?: { processInbox(bookmarkIds: string[], inboxFolderId: string, opts?: { deviceId?: string }): Promise<unknown> },
   registry?: Registry,
-  /** D103：失效检测后台任务进行中时避让——同一库不并行两路探测 */
+  /** D105：失效检测后台任务进行中时避让——同一库不并行两路探测 */
   linkTasksBusy?: (uid: string) => boolean,
 ): void {
   const hours = Number(process.env.MF_MAINTENANCE_INTERVAL_HOURS ?? 0);
