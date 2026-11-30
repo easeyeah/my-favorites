@@ -62,11 +62,13 @@ interface OrganizeRunResponse {
 export function CheckupSection({
   scopeFolderId,
   scopeFolderName,
+  /** 实时失效视图的行（status='dead'）——一键归档的数据源是当下真相，不是检测报告快照 */
+  deadRows = [],
   onChecked,
 }: {
-  /** 当前左侧选中目录（'all' = 全部书签） */
   scopeFolderId: string | 'all'
   scopeFolderName: string
+  deadRows?: Array<{ id: string; title: string }>
   onChecked?: () => void
 }) {
   const { cfg, refreshBadges } = useShell()
@@ -172,29 +174,31 @@ export function CheckupSection({
     if (archivingDead || dead.length === 0) return
     setArchivingDead(true)
     let ok = 0
-    const done = new Set<string>()
-    for (const r of dead) {
+    let gone = 0
+    const firstError: string[] = []
+    for (const r of deadRows) {
       try {
         await apiCall(cfg, `/bookmarks/${r.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'archived' }) })
         ok++
-        done.add(r.id)
-      } catch {
-        /* 单条失败不中断（可能已被手动删除），最后统一汇报 */
+      } catch (e) {
+        gone++
+        if (firstError.length < 1 && e instanceof ApiError && e.status === 404) firstError.push('404')
       }
     }
     setArchivingDead(false)
     if (ok > 0) {
-      toast.ok(`已归档 ${ok} 条失效书签——可在「已归档」标签随时恢复`)
-      // 报告是检测快照：把已归档项从本地清单移除，按钮计数递减、归完自动消失
-      setLinkReport((prev) => {
-        if (!prev) return prev
-        const results = (prev.findings.results ?? []).filter((r) => !done.has(r.id))
-        return { ...prev, findings: { ...prev.findings, results } }
-      })
+      toast.ok(
+        gone > 0
+          ? `已归档 ${ok} 条失效书签，另 ${gone} 条已被删除/移动而跳过——可在「已归档」标签随时恢复`
+          : `已归档 ${ok} 条失效书签——可在「已归档」标签随时恢复`,
+      )
       refreshBadges()
       onChecked?.()
+    } else if (gone > 0 && firstError[0] === '404') {
+      // 清单里的失效书签已全部不存在（用户手动删除或同步移除）——如实说明，不是错误操作
+      toast.info(`这 ${gone} 条失效书签已被删除（可能你手动清理过或同步移除），无需归档`)
     } else {
-      toast.err('归档失败：全部条目处理出错（可能已被删除或移动）')
+      toast.err(`归档失败：${firstError[0] ?? '全部条目处理出错'}`)
     }
   }
 
@@ -227,10 +231,10 @@ export function CheckupSection({
             <Copy className="size-3" /> 复制本周摘要
           </Btn>
         )}
-        {!active && dead.length > 0 && (
+        {!active && deadRows.length > 0 && (
           <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={() => void archiveDead()} disabled={archivingDead}>
             {archivingDead ? <Loader2 className="size-3 animate-spin" /> : <Archive className="size-3" />}
-            {archivingDead ? '归档中…' : `一键归档失效（${dead.length}）`}
+            {archivingDead ? '归档中…' : `一键归档失效（${deadRows.length}）`}
           </Btn>
         )}
       </div>

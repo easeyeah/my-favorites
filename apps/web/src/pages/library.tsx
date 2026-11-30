@@ -1814,6 +1814,9 @@ export function Library() {
                         <CheckupSection
                             scopeFolderId={selected}
                             scopeFolderName={tree.find((f) => f.id === selected)?.name ?? '所选目录'}
+                            /** 一键归档作用在「实时失效视图」而非检测报告快照——报告会过期（D108 教训：
+                             *  用户手动删除后报告清单全部 404），items 才是当下真相 */
+                            deadRows={(items ?? []).filter((b) => b.status === 'dead')}
                             onChecked={() => {
                                 void loadPage(selected, 0, false, statusFilter)
                                 reloadFindings()
