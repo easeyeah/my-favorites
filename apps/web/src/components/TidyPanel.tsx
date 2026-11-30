@@ -24,6 +24,7 @@ import {
   Square,
   TriangleAlert,
   X,
+  Archive,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
@@ -164,6 +165,39 @@ export function CheckupSection({
       toast.err(`归档失败：${e instanceof ApiError ? e.message : String(e)}`)
     }
   }
+  /** §D108 追加：一键归档本次检测出的全部失效项（软归档可恢复，红线③——用户显式点击，永不自动执行）；
+   *  疑似项不参与（未必真失效）；逐条走既有归档通道，单条失败不中断，完成后刷新报告与列表。 */
+  const [archivingDead, setArchivingDead] = useState(false)
+  const archiveDead = async () => {
+    if (archivingDead || dead.length === 0) return
+    setArchivingDead(true)
+    let ok = 0
+    const done = new Set<string>()
+    for (const r of dead) {
+      try {
+        await apiCall(cfg, `/bookmarks/${r.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'archived' }) })
+        ok++
+        done.add(r.id)
+      } catch {
+        /* 单条失败不中断（可能已被手动删除），最后统一汇报 */
+      }
+    }
+    setArchivingDead(false)
+    if (ok > 0) {
+      toast.ok(`已归档 ${ok} 条失效书签——可在「已归档」标签随时恢复`)
+      // 报告是检测快照：把已归档项从本地清单移除，按钮计数递减、归完自动消失
+      setLinkReport((prev) => {
+        if (!prev) return prev
+        const results = (prev.findings.results ?? []).filter((r) => !done.has(r.id))
+        return { ...prev, findings: { ...prev.findings, results } }
+      })
+      refreshBadges()
+      onChecked?.()
+    } else {
+      toast.err('归档失败：全部条目处理出错（可能已被删除或移动）')
+    }
+  }
+
   const copySummary = () => {
     const d = linkReport?.findings
     if (!d) return
@@ -191,6 +225,12 @@ export function CheckupSection({
         {!active && linkReport && (
           <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={copySummary}>
             <Copy className="size-3" /> 复制本周摘要
+          </Btn>
+        )}
+        {!active && dead.length > 0 && (
+          <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={() => void archiveDead()} disabled={archivingDead}>
+            {archivingDead ? <Loader2 className="size-3 animate-spin" /> : <Archive className="size-3" />}
+            {archivingDead ? '归档中…' : `一键归档失效（${dead.length}）`}
           </Btn>
         )}
       </div>
