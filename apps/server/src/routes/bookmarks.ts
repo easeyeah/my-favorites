@@ -209,6 +209,12 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
     return c.json({ deleted: deleted.id });
   });
 
+  // ---------- 清空已归档（D108 追加）：彻底删除全部归档书签，二次确认在前端 ----------
+  api.post("/bookmarks/purge-archived", (c) => {
+    const r = store.purgeArchived();
+    return c.json({ deleted: r.deleted, freedSnapshots: r.freedSnapshots });
+  });
+
   // ---------- F1.4 即时归位建议 ----------
   api.post("/bookmarks/suggest", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { url?: string; title?: string };

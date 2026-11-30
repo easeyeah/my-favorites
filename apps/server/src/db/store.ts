@@ -658,6 +658,25 @@ export class Store {
     return before;
   }
 
+  /**
+   * 清空全部已归档书签（D108 追加；用户显式发起——管理台「清空归档」按钮 + 强二次确认，
+   * 红线③不受影响：自动/AI 永不调用）。逐条走 deleteBookmark 内核（浏览器镜像 remove 入队、
+   * 变更日志、镜像开关与 skip 语义全部一致），快照行随书签一并移除（文件沿用既有孤儿现状）。
+   */
+  purgeArchived(): { deleted: number; freedSnapshots: number } {
+    const rows = this.db
+      .prepare("SELECT id FROM bookmarks WHERE status = 'archived' AND archived_into IS NULL AND materialized_at IS NULL")
+      .all() as Array<{ id: string }>;
+    let deleted = 0;
+    let freedSnapshots = 0;
+    const freeSnap = this.db.prepare("DELETE FROM snapshot WHERE bookmark_id = ?");
+    for (const { id } of rows) {
+      freedSnapshots += Number(freeSnap.run(id).changes);
+      if (this.deleteBookmark(id)) deleted++;
+    }
+    return { deleted, freedSnapshots };
+  }
+
   /** 新收纳盒入口登记；已恢复/已取消的条目不会被自动重新转换。 */
   registerMaterialCandidate(bookmarkId: string, newEntry = false): void {
     const bm = this.getBookmark(bookmarkId);

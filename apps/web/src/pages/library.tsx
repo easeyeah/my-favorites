@@ -558,6 +558,24 @@ export function Library() {
         reloadView()
         toast.ok(okLabel(ok))
     }
+    /** D108 追加：清空全部已归档书签（用户显式发起 + 强二次确认；红线③不冲突——自动/AI 永不调用） */
+    const [purgeArchivedOpen, setPurgeArchivedOpen] = useState(false)
+    const [purgingArchived, setPurgingArchived] = useState(false)
+    const purgeArchived = async () => {
+        setPurgingArchived(true)
+        try {
+            const r = await apiCall<{ deleted: number; freedSnapshots: number }>(cfg, '/bookmarks/purge-archived', { method: 'POST', body: JSON.stringify({}) })
+            toast.ok(`已彻底删除 ${r.deleted} 条归档书签${r.freedSnapshots > 0 ? `（含 ${r.freedSnapshots} 份快照）` : ''}`)
+            reloadView()
+            refreshBadges()
+        } catch (e) {
+            toast.err(`清空失败：${e instanceof ApiError ? e.message : String(e)}`)
+        } finally {
+            setPurgingArchived(false)
+            setPurgeArchivedOpen(false)
+        }
+    }
+
     const batchDelete = async () => {
         const ids = [...checked]
         let ok = 0
@@ -1617,6 +1635,7 @@ export function Library() {
                         </Btn>
                     </div>
                 ) : (
+                    <>
                     <div className="bg-muted/60 flex items-center gap-0.5 rounded-full p-1">
                         {STATUS_CHIPS.map(([value, label]) => (
                             <button
@@ -1638,6 +1657,15 @@ export function Library() {
                             </button>
                         ))}
                     </div>
+                    {statusFilter === 'archived' && !searching && (items?.length ?? 0) > 0 && (
+                        <button
+                            onClick={() => setPurgeArchivedOpen(true)}
+                            className="text-destructive/80 hover:bg-destructive/10 hover:text-destructive ml-1.5 flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs transition-colors"
+                        >
+                            <Trash2 className="size-3" /> 清空归档
+                        </button>
+                    )}
+                    </>
                 )}
             </div>
 
@@ -2418,6 +2446,30 @@ export function Library() {
                             onClick={() => pendingDelete && void remove(pendingDelete)}
                         >
                             <Trash2 /> 删除
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* D108 追加：清空全部已归档（真删除 + 浏览器节点同步移除，强二次确认） */}
+            <Dialog open={purgeArchivedOpen} onOpenChange={open => !open && setPurgeArchivedOpen(false)}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <Trash2 className="text-destructive size-5" />
+                            清空全部已归档书签
+                        </DialogTitle>
+                        <DialogDescription>
+                            将<strong>彻底删除全部</strong>已归档书签（不只是当前页），此操作不可恢复。
+                            已同步到浏览器的书签会一并从浏览器移除；关联的正文缓存与快照将一并删除。
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter>
+                        <DialogClose asChild>
+                            <Btn>取消</Btn>
+                        </DialogClose>
+                        <Button variant="destructive" size="sm" disabled={purgingArchived} onClick={() => void purgeArchived()}>
+                            {purgingArchived ? <Loader2 className="animate-spin" /> : <Trash2 />} 全部删除
                         </Button>
                     </DialogFooter>
                 </DialogContent>

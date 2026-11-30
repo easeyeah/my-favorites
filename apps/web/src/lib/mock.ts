@@ -1105,6 +1105,17 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
     return { items };
   }
   if (method === "POST" && /^\/bookmarks\/[\w-]+\/click$/.test(path)) return { ok: true };
+  // D108 追加：清空全部已归档（演示态）——真删 db 里 archived 行
+  if (method === "POST" && path === "/bookmarks/purge-archived") {
+    let deleted = 0;
+    for (let i = db.bookmarks.length - 1; i >= 0; i--) {
+      if (db.bookmarks[i]!.status === "archived") {
+        db.bookmarks.splice(i, 1);
+        deleted++;
+      }
+    }
+    return { deleted, freedSnapshots: 0 };
+  }
   if (method === "GET" && path === "/snapshots" && ctx.query.get("bookmarkId")) {
     return { snapshots: [{ id: nid("snap"), created_at: new Date().toISOString(), size: 2.1 * 1024 * 1024, via: "extension_capture" }] };
   }
