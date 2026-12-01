@@ -59,6 +59,29 @@ export function isVirtualBookmarkRootTitle(title: string | undefined, depth: num
   return depth === 0 && VIRTUAL_BOOKMARK_ROOT_TITLES.has((title ?? "").trim());
 }
 
+/**
+ * Netscape 文件通道目录归一（D116）：剥掉开头**连续**的虚拟根再按 schema 上限截断。
+ * Chrome/Firefox/Edge 导出的第一层是「收藏夹栏 / 书签栏 / Bookmarks Bar」等容器名，
+ * 原样入库会凭空建出同名壳目录（树通道 flattenBookmarkTree 却跳过了——两条通道结果必须一致）。
+ * 服务端 /bookmarks/ingest/html 与扩展 welcome 文件通道共用这一实现（D102 ②：同一原则装汇聚点）。
+ * 第 2 层及以后的同名目录（如用户自建「链接」）不受影响——剥根语义与 isVirtualBookmarkRootTitle 的
+ * 「仅第一层」判定一致。
+ */
+export function normalizeFolderPath(
+  path: string[],
+  limits: { maxDepth?: number; maxName?: number } = {},
+): string[] {
+  const maxDepth = limits.maxDepth ?? 16;
+  const maxName = limits.maxName ?? 256;
+  let i = 0;
+  while (i < path.length && VIRTUAL_BOOKMARK_ROOT_TITLES.has((path[i] ?? "").trim())) i++;
+  return path
+    .slice(i)
+    .slice(0, maxDepth)
+    .map((name) => name.trim().slice(0, maxName))
+    .filter((name) => name.length > 0);
+}
+
 export interface Bookmark {
   id: string;
   folderId: string;

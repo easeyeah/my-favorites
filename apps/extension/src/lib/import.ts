@@ -9,7 +9,7 @@
  * - 按服务端 schema 上限截断（标题 / 目录名 / 目录深度）——一条超限会让整批 100 条 400
  * - 保留 addedAt（浏览器 dateAdded）与 browserId（D44 身份映射）
  */
-import { VIRTUAL_BOOKMARK_ROOT_TITLES, isVirtualBookmarkRootTitle } from "@mf/shared";
+import { isVirtualBookmarkRootTitle } from "@mf/shared";
 
 export interface BookmarkImportItem {
   url: string;
@@ -53,12 +53,9 @@ function clampPath(path: string[]): string[] {
  * Netscape 文件通道：剥掉顶层虚拟根再截断。
  * Chrome/Firefox 导出的第一层是「书签栏」「Bookmarks Bar」等容器名，
  * 原样入库会凭空建出同名目录（树通道却跳过了——两条通道结果必须一致）。
+ * D116 起实现收口到 @mf/shared（服务端 /bookmarks/ingest/html 同用一份）——此处仅转发保持既有导入路径。
  */
-export function normalizeFolderPath(path: string[]): string[] {
-  let i = 0;
-  while (i < path.length && VIRTUAL_BOOKMARK_ROOT_TITLES.has((path[i] ?? "").trim())) i++;
-  return clampPath(path.slice(i));
-}
+export { normalizeFolderPath } from "@mf/shared";
 
 /** 两条通道共用的 ingest 条目归一（schema 上限 + 标题兜底） */
 export function normalizeIngestItem(

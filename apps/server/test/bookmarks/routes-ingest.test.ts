@@ -92,6 +92,45 @@ describe("POST /bookmarks/ingest（F1.1）", () => {
 });
 
 describe("Netscape HTML 导入与导出（F1.1 通道2 / F1.6）", () => {
+  it("HTML 导入剥掉第一层虚拟根（D116）：收藏夹栏不建壳目录、真实目录直接落顶级、第 2 层同名「链接」保留", async () => {
+    env = makeEnv();
+    const html = [
+      "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+      "<DL><p>",
+      "<DT><H3>收藏夹栏</H3>",
+      "<DL><p>",
+      "<DT><H3>待阅读</H3>",
+      "<DL><p>",
+      '<DT><A HREF="https://read.example/1" ADD_DATE="1690000011">待读一</A>',
+      "</DL><p>",
+      "<DT><H3>技术</H3>",
+      "<DL><p>",
+      "<DT><H3>链接</H3>",
+      "<DL><p>",
+      '<DT><A HREF="https://tech.example/link" ADD_DATE="1690000012">二级同名链接</A>',
+      "</DL><p>",
+      '<DT><A HREF="https://tech.example/1" ADD_DATE="1690000013">技术一</A>',
+      "</DL><p>",
+      "</DL><p>",
+      "</DL><p>",
+    ].join("\n");
+    const res = await env.app.request("/api/v1/bookmarks/ingest/html", {
+      method: "POST",
+      headers: { "content-type": "text/html" },
+      body: html,
+    });
+    const body = (await res.json()) as { imported: number };
+    expect(body.imported).toBe(3);
+    const folderRows = (await (await env.app.request("/api/v1/folders")).json()) as Array<{ id: string; name: string; parent_id: string | null }>;
+    expect(folderRows.find((f) => f.name === "收藏夹栏")).toBeUndefined(); // 第一层虚拟根不建壳目录
+    const readLater = folderRows.find((f) => f.name === "待阅读");
+    expect(readLater?.parent_id).toBeNull(); // 真实目录直接落顶级
+    const tech = folderRows.find((f) => f.name === "技术" && f.parent_id === null);
+    expect(tech).toBeDefined();
+    const links = folderRows.find((f) => f.name === "链接");
+    expect(links?.parent_id).toBe(tech!.id); // 第 2 层同名「链接」是用户目录，保留（D55 语义一致）
+  });
+
   it("HTML 导入保留目录与时间", async () => {
     env = makeEnv();
     const html = [

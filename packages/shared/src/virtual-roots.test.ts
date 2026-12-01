@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { VIRTUAL_BOOKMARK_ROOT_TITLES, isVirtualBookmarkRootTitle } from "./index";
+import { VIRTUAL_BOOKMARK_ROOT_TITLES, isVirtualBookmarkRootTitle, normalizeFolderPath } from "./index";
 
 describe("D55 书签树虚拟顶层（浏览器平台差异回归锁）", () => {
   it("Chrome/Edge 中英文第一层虚拟名全部识别", () => {
@@ -18,5 +18,25 @@ describe("D55 书签树虚拟顶层（浏览器平台差异回归锁）", () => 
     for (const biz of ["开发", "未整理", "私人收藏", "前端"]) {
       expect(VIRTUAL_BOOKMARK_ROOT_TITLES.has(biz)).toBe(false);
     }
+  });
+});
+
+describe("normalizeFolderPath（D116：Netscape 文件通道剥虚拟根，与树通道同一语义）", () => {
+  it("剥掉开头连续的虚拟根：收藏夹栏/书签栏链式剥净", () => {
+    expect(normalizeFolderPath(["收藏夹栏", "待阅读"])).toEqual(["待阅读"]);
+    expect(normalizeFolderPath(["Bookmarks Bar", "技术", "前端"])).toEqual(["技术", "前端"]);
+    expect(normalizeFolderPath(["收藏夹栏", "其他书签", "开发"])).toEqual(["开发"]); // 连续虚拟根链
+    expect(normalizeFolderPath(["收藏夹栏"])).toEqual([]);
+  });
+
+  it("第 2 层及以后的同名目录保留（与 isVirtualBookmarkRootTitle 仅第一层判定一致）", () => {
+    expect(normalizeFolderPath(["收藏夹栏", "技术", "链接"])).toEqual(["技术", "链接"]);
+    expect(normalizeFolderPath(["链接", "开发"])).toEqual(["开发"]); // 第一层「链接」是 Edge 虚拟名
+  });
+
+  it("schema 上限截断：深度 16、目录名 256（与扩展通道 clampPath 同口径）", () => {
+    const deep = Array.from({ length: 20 }, (_, i) => `L${i}`);
+    expect(normalizeFolderPath(deep)).toHaveLength(16);
+    expect(normalizeFolderPath(["x".repeat(300)])[0]).toHaveLength(256);
   });
 });

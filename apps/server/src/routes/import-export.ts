@@ -3,7 +3,7 @@
  * 导入不进收纳盒（红线 5）：直接落映射目录；/export/user 为显式「导出我的全部数据」（不含凭据）。
  */
 import type { Hono } from "hono";
-import { ingestRequest, canonicalizeUrl, parseNetscapeBookmarks, exportNetscapeHtml } from "@mf/shared";
+import { ingestRequest, canonicalizeUrl, parseNetscapeBookmarks, exportNetscapeHtml, normalizeFolderPath } from "@mf/shared";
 import { newId, now } from "../db/connection";
 import { currentUserId } from "../db/tenancy";
 import { buildUserExport } from "../services/user-export";
@@ -79,6 +79,9 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
       return c.json({ error: "invalid_netscape_html" }, 400);
     }
     const items = parseNetscapeBookmarks(html);
+    // D116：与扩展树通道同一套虚拟根语义（shared normalizeFolderPath）——第一层「收藏夹栏/书签栏」
+    // 是容器名不是用户目录，原样入库会凭空建壳目录（第 2 层同名目录保留，D55）
+    const normalized = items.map((it) => ({ ...it, folderPath: normalizeFolderPath(it.folderPath) }));
     const key = c.req.header("Idempotency-Key") ?? newId();
     const cached = store.getIdempotent(key);
     if (cached) {
@@ -86,7 +89,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
     }
     let imported = 0;
     let skippedDuplicate = 0;
-    for (const item of items) {
+    for (const item of normalized) {
       const canon = canonicalizeUrl(item.url);
       if (!canon || store.findByCanonical(canon.canonical)) {
         skippedDuplicate++;
