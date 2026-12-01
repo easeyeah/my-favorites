@@ -35,7 +35,7 @@ import {
   ApiError,
   apiCall,
   fetchers,
-  type DupScanReport,
+  type DupView,
   type LinkCheckStatus,
   type LinkCheckTaskView,
   type LinkSummary,
@@ -360,22 +360,38 @@ export function CheckupSection({
   )
 }
 
-/** 重复书签区块（「重复」标签页）：组明细 + 合并全部（删除类，执行前确认） */
+/**
+ * 重复书签区块（「重复」标签页）：组明细 + 合并全部（D28：一次调用直接生效，7 天内版本可恢复）。
+ * D109：清单取**实时视图**（GET /maintenance/duplicates，与「合并全部」共用服务端同一实现）——
+ * 页签列什么、合并就合什么。此前读落库的 duplicate_scan 报告快照，而全仓没有入口重新生成它：
+ * 真实实例的快照停在 12 天前，合并后页签纹丝不动、新进的重复永远不出现。
+ */
 export function DupSection() {
   const { cfg, refreshBadges } = useShell()
-  const [dupReport, setDupReport] = useState<DupScanReport | null>(null)
+  const [view, setView] = useState<DupView | null>(null)
+  const viewRef = useRef<DupView | null>(null)
+  viewRef.current = view
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const load = useCallback(() => {
-    fetchers.dupReport(cfg).then(setDupReport).catch(() => setDupReport(null))
+  const load = useCallback(async () => {
+    try {
+      setView(await fetchers.duplicates(cfg))
+      setLoadError(null)
+    } catch (e) {
+      // 首次就失败 → 如实给出原因与重试（此前停在转圈）；后台校准失败 → 保留已有清单
+      if (viewRef.current === null) setLoadError(e instanceof ApiError ? e.message : String(e))
+    }
   }, [cfg])
-  useEffect(load, [load])
-  // D82：重复视图随门铃校准（外部删除/归档改变重复组）；失败保留旧报告，不回退加载态
+  useEffect(() => {
+    void load()
+  }, [load])
+  // D82：重复视图随门铃校准（外部删除/归档改变重复组）；失败保留旧清单，不回退加载态
   useServerChanges(() => {
-    fetchers.dupReport(cfg).then(setDupReport).catch(() => {})
+    void load()
   })
 
-  const groups = dupReport?.findings.suggestions ?? []
+  const groups = view?.suggestions ?? []
 
   /** 合并全部（D28：一次调用直接生效——保留最早收藏的一条，其余软归档，7 天内版本可恢复） */
   const mergeAll = async () => {
@@ -386,14 +402,15 @@ export function DupSection() {
         method: 'POST',
         body: JSON.stringify({ message: '合并重复' }),
       })
-      if (r.status === 'applied') {
-        tidyNotify.ok(`已合并 ${r.applied} 条重复，7 天内可在版本历史恢复`)
-      } else {
-        tidyNotify.ok('没有需要合并的重复书签')
-      }
-      load()
+      await load()
       refreshBadges()
       window.dispatchEvent(new Event('mf:versions-changed'))
+      if (r.status === 'applied' && (r.applied ?? 0) > 0) {
+        tidyNotify.ok(`已合并 ${r.applied} 组重复，7 天内可在版本历史恢复`)
+      } else {
+        // 显式点击的结果必须看得见：「无需合并」属于需要知道的事，不走可被静默档吞掉的成功提示
+        toast.info('没有需要合并的重复书签（可能刚刚已被处理）')
+      }
     } catch (e) {
       toast.err(`合并失败：${e instanceof ApiError ? e.message : String(e)}`)
     } finally {
@@ -401,8 +418,26 @@ export function DupSection() {
     }
   }
 
-  // 报告未返回时不闪「没有重复书签」空态
-  if (dupReport === null) {
+  // 首次加载失败：给出原因与重试，不停在转圈
+  if (view === null && loadError) {
+    return (
+      <div className="mb-4">
+        <EmptyState
+          icon="⚠️"
+          title="重复书签加载失败"
+          hint={loadError}
+          action={
+            <Btn className="h-7 gap-1 px-2.5 text-xs" onClick={() => void load()}>
+              <RotateCcw className="size-3" /> 重试
+            </Btn>
+          }
+        />
+      </div>
+    )
+  }
+
+  // 视图未返回时不闪「没有重复书签」空态
+  if (view === null) {
     return (
       <div className="mb-4 flex items-center justify-center py-8">
         <Loader2 className="text-muted-foreground animate-spin" />
@@ -429,17 +464,17 @@ export function DupSection() {
       <p className="text-muted-foreground text-xs">
         {groups.length > 0
           ? `${groups.length} 组重复 · 保留最早收藏的一条，可在版本历史撤销`
-          : '正在扫描重复书签…'}
+          : '正在刷新重复书签…'}
       </p>
       {groups.length > 0 && (
         <ul className="divide-border/60 divide-y">
           {groups.map((g) => (
             <li key={g.keep} className="flex items-start gap-2.5 py-3">
-              <SiteIcon title={g.title} url={g.items?.find((it) => it.isKeep)?.url} size="sm" />
+              <SiteIcon title={g.title} url={g.items.find((it) => it.isKeep)?.url} size="sm" />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] font-medium">{g.title}</div>
                 <div className="text-muted-foreground/80 mt-0.5 space-y-0.5 text-[11px]">
-                  {(g.items ?? [])
+                  {g.items
                     .filter((it) => !it.isKeep)
                     .map((it) => (
                       <p key={it.id} className="truncate">

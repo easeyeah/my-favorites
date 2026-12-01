@@ -5,7 +5,8 @@
  */
 import type {
   Bookmark,
-  DupScanReport,
+  DupSuggestion,
+  DupView,
   FolderTreeNode,
   HealthReport,
   LinkCheckReport,
@@ -104,7 +105,6 @@ interface MockDb {
   /** D58 操作审计日志（演示态） */
   audit: Array<{ id: number; kind: string; detail: string; source: string | null; created_at: string }>;
   lastLink: LinkCheckReport;
-  lastDup: DupScanReport;
 }
 
 const h = (n: number) => new Date(Date.now() - n * 3600_000).toISOString();
@@ -246,25 +246,6 @@ function seed(): MockDb {
       ],
     },
   };
-  const lastDup: DupScanReport = {
-    id: "rpt-dup-1",
-    created_at: h(28),
-    findings: {
-      groups: 1,
-      suggestions: [
-        {
-          keep: "b-3",
-          title: "Tailwind CSS v4 官方文档",
-          dupes: ["b-4"],
-          items: [
-            { id: "b-3", title: "Tailwind CSS v4 官方文档", url: "https://tailwindcss.com/docs", isKeep: true },
-            { id: "b-4", title: "Tailwind CSS v4 文档（备用镜像）", url: "https://tailwindcss.com/docs/", isKeep: false },
-          ],
-        },
-      ],
-    },
-  };
-
   const versions: MockVersion[] = [
     { id: "ver-d91-convert", session_id: null, kind: "收纳盒自动归位", label: "material_convert", reverted: 0, created_at: h(1), actionCount: 1, moves: [], convertIds: ["b-v1"] },
     { id: "ver-a1b2c3d4", session_id: null, kind: "收纳盒自动归位", reverted: 0, created_at: h(2), actionCount: 3, moves: [] },
@@ -371,7 +352,6 @@ function seed(): MockDb {
       { id: 1, kind: "setup.done", detail: "管理员密码初始化完成（引导凭据已失效）", source: "192.168.1.8", created_at: d(17) },
     ],
     lastLink,
-    lastDup,
   };
 }
 
@@ -551,29 +531,32 @@ function addVersion(kind: string, actionCount: number): void {
   db.versions.unshift({ id: nid("ver"), session_id: null, kind, reverted: 0, created_at: now(), actionCount, moves: [] });
 }
 
-/** 重新扫描重复组并写回 lastDup（合并/删除后调用，保持角标与确认弹窗口径一致） */
-function rebuildDupReport(): void {
-  const groups: DupScanReport["findings"]["suggestions"] = [];
+/**
+ * 重复书签建议（演示态）：每次调用按当前书签现算——与服务端 GET /maintenance/duplicates 同语义（D109）。
+ * 此前这里是「合并后手动重建的快照」，恰好掩盖了真实服务端快照永不更新的缺陷。
+ * 保留方 = 收藏最早的一条（同刻按 id 决胜），与服务端规则一致。
+ */
+function dupSuggestions(): DupView["suggestions"] {
   const byKey = new Map<string, string[]>();
   for (const b of db.bookmarks) {
     const key = b.url_canonical.replace(/\/$/, "").toLowerCase();
     byKey.set(key, [...(byKey.get(key) ?? []), b.id]);
   }
+  const groups: DupSuggestion[] = [];
   for (const ids of byKey.values()) {
-    if (ids.length > 1) {
-      const keep = ids[0]!;
-      groups.push({
-        keep,
-        title: db.bookmarks.find((b) => b.id === keep)!.title,
-        dupes: ids.slice(1),
-        items: ids.map((id) => {
-          const b = db.bookmarks.find((x) => x.id === id)!;
-          return { id, title: b.title, url: b.url_canonical, isKeep: id === keep };
-        }),
-      });
-    }
+    if (ids.length < 2) continue;
+    const sorted = ids
+      .map((id) => db.bookmarks.find((b) => b.id === id)!)
+      .sort((a, b) => a.added_at.localeCompare(b.added_at) || a.id.localeCompare(b.id));
+    const keep = sorted[0]!;
+    groups.push({
+      keep: keep.id,
+      title: keep.title,
+      dupes: sorted.slice(1).map((b) => b.id),
+      items: sorted.map((b) => ({ id: b.id, title: b.title, url: b.url_canonical, added_at: b.added_at, isKeep: b.id === keep.id })),
+    });
   }
-  db.lastDup = { id: nid("rpt"), created_at: now(), findings: { groups: groups.length, suggestions: groups } };
+  return groups;
 }
 
 // ---------- 请求路由 ----------
@@ -746,7 +729,7 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
     const r: HealthReport = {
       dead: db.bookmarks.filter((b) => b.status === "dead").length,
       suspect: db.bookmarks.filter((b) => b.status === "suspect").length,
-      duplicates: db.lastDup.findings.groups,
+      duplicates: dupSuggestions().length,
       stale: 12,
       oldestBookmark: d(2400),
       snapshotUsageMb: 86,
@@ -816,7 +799,13 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
     return { versions: db.versions.slice(offset, offset + limit), total: db.versions.length };
   }
   if (method === "GET" && seg[0] === "maintenance" && seg[1] === "report" && seg[2] === "latest") {
-    return ctx.query.get("type") === "duplicate_scan" ? db.lastDup : db.lastLink;
+    // D109：duplicate_scan 报告快照已退役（真实服务端 410）——演示态同样不提供，避免照着 mock 写出读快照的页面
+    return ctx.query.get("type") === "link_check" ? db.lastLink : undefined;
+  }
+  // D109 重复书签实时视图：每次请求现算（与「合并全部」同源）
+  if (method === "GET" && path === "/maintenance/duplicates") {
+    const suggestions = dupSuggestions();
+    return { groups: suggestions.length, suggestions };
   }
   // D105 失效检测后台任务（演示态）：内存任务按时间惰性推进，进度快照可轮询
   if (method === "GET" && path === "/maintenance/links/status") {
@@ -1201,7 +1190,7 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
     const msg = String((ctx.body as { message?: string })?.message ?? "");
     const id = nid("ses");
     if (/合并|重复/.test(msg)) {
-      const sugg = db.lastDup.findings.suggestions;
+      const sugg = dupSuggestions();
       if (sugg.length === 0) {
         return {
           sessionId: id,
@@ -1213,7 +1202,6 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
       const dupes = sugg.flatMap((g) => g.dupes);
       db.bookmarks = db.bookmarks.filter((b) => !dupes.includes(b.id));
       addVersion("合并重复", dupes.length);
-      rebuildDupReport();
       return {
         sessionId: id,
         status: "applied",
@@ -1403,10 +1391,6 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   if (method === "POST" && path === "/maintenance/links/stop") {
     if (mockLinkTask && mockLinkTask.status === "running") mockLinkTask.status = "stopping";
     return { task: mockLinkTask ? advanceMockLinkTask() : null };
-  }
-  if (method === "POST" && path === "/maintenance/duplicates/run") {
-    rebuildDupReport();
-    return { ok: true };
   }
 
   // ---------- 导航站 ----------

@@ -481,20 +481,21 @@ export interface LinkCheckStatus {
   recent: Array<{ title: string; host: string; verdict: 'normal' | 'suspect' | 'dead'; detail: string }>;
 }
 
+/**
+ * 重复书签实时视图（D109）：服务端每次请求现算，「重复」页签列什么、「合并全部」就合什么。
+ * 不再读落库的 duplicate_scan 报告快照——没有入口重新生成它，快照会停在生成那一刻。
+ */
 export interface DupSuggestion {
   keep: string;
   title: string;
   dupes: string[];
-  items?: Array<{ id: string; title: string; url: string; isKeep: boolean }>;
+  /** 组内全部条目，保留方在首位（站点图标与「重复副本」行据此渲染） */
+  items: Array<{ id: string; title: string; url: string; added_at: string; isKeep: boolean }>;
 }
 
-export interface DupScanReport {
-  id: string;
-  created_at: string;
-  findings: {
-    groups: number;
-    suggestions: DupSuggestion[];
-  };
+export interface DupView {
+  groups: number;
+  suggestions: DupSuggestion[];
 }
 
 export interface VersionRow {
@@ -846,7 +847,9 @@ export const fetchers = {
     api<LinkCheckStatus>(cfg, "/maintenance/links/status", { signal }),
   linkStop: (cfg: AdminConfig) =>
     api<{ task: LinkCheckTaskView | null }>(cfg, "/maintenance/links/stop", { method: "POST" }),
-  dupReport: (cfg: AdminConfig) => api<DupScanReport>(cfg, "/maintenance/report/latest?type=duplicate_scan"),
+  /** D109：重复书签实时视图（与「合并全部」共用服务端同一实现） */
+  duplicates: (cfg: AdminConfig, signal?: AbortSignal) =>
+    api<DupView>(cfg, "/maintenance/duplicates", { signal }),
   navSites: (cfg: AdminConfig) => api<NavSite[]>(cfg, "/nav/sites"),
   navSiteDetail: (cfg: AdminConfig, slug: string) => api<NavSiteDetail>(cfg, `/nav/sites/${slug}`),
   providers: (cfg: AdminConfig) => api<ProviderConfigRow[]>(cfg, "/settings/providers"),
