@@ -395,4 +395,42 @@ describe("D97 二阶段：偏好记忆与 rule_only 原型直出", () => {
     expect(env.store.getBookmark(near.id)?.folder_id).toBe(fa.id);
     expect(env.store.getBookmark(mid.id)?.folder_id).toBe(staging.id);
   });
+
+  it("sweep 防饿死：嵌入缺失/失败/最老优先（created_at 降序窗口曾饿死全部积压）", async () => {
+    env = makeEnv(null);
+    let calls = 0;
+    const svc = new EmbedProtoService(
+      env.store,
+      async (inputs) => {
+        calls += 1;
+        return inputs.map(() => vecA()); // 每个输入一个向量（批量契约）
+      },
+      "test-model",
+    );
+    const folder = env.store.ensurePath(["starve"]);
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const bm = env.store.createBookmark({
+        folderId: folder.id,
+        urlRaw: `https://st${i}.example.com/`,
+        urlCanonical: `https://st${i}.example.com/`,
+        title: `st-${i}`,
+        urlKeyVersion: 1,
+      });
+      ids.push(bm.id);
+    }
+    await svc.embedPending(ids);
+    expect(calls).toBe(1); // 6 条合并一批（BATCH=16）
+    // 错开嵌入行时间戳（raw SQL，确定性）：ids[0] 最老，其余次之
+    env.store.db.prepare("UPDATE bookmark_embedding SET updated_at = ? WHERE bookmark_id = ?").run("2020-01-01T00:00:00.000Z", ids[0]!);
+    for (const id of ids.slice(1)) {
+      env.store.db.prepare("UPDATE bookmark_embedding SET updated_at = ? WHERE bookmark_id = ?").run("2021-01-01T00:00:00.000Z", id);
+    }
+    // 最老条目输入变更（指纹失配）——旧排序（created_at DESC 窗口）看不见它 → 饿死
+    env.store.updateBookmark(ids[0]!, { title: "changed-title" });
+    const r = await svc.sweepOnce(1); // 窗口 = limit*4 = 4
+    expect(r.embedded).toBe(1);
+    const emb = env.store.getBookmarkEmbedding(ids[0]!);
+    expect(emb?.fingerprint).toBe(sha256Text("changed-title"));
+  });
 });

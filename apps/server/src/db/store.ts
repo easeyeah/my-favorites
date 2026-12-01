@@ -1211,6 +1211,8 @@ export class Store {
   }
 
   /** 候选：非私密/未转资料/未归档书签 + 现有嵌入指纹（JS 侧比对失配/缺失），上限放大给调用方过滤 */
+  /** 候选（D97 涓流防饿死序）：缺失嵌入优先 → 失败重试次之 → 嵌入时间最老优先（轮转，
+   *  保证窗口永远装得下积压最老的条目）；同组内新收藏优先。上限放大给调用方过滤。 */
   embeddingCandidates(limit: number): Array<{ id: string; title: string; description: string | null; excerpt: string | null; fingerprint: string | null }> {
     return this.db
       .prepare(
@@ -1221,7 +1223,7 @@ export class Store {
          LEFT JOIN bookmark_embedding be ON be.bookmark_id = b.id
          WHERE b.is_private = 0 AND b.materialized_at IS NULL AND b.archived_into IS NULL
            AND b.status != 'archived'
-         ORDER BY b.created_at DESC, b.id LIMIT ?`,
+         ORDER BY (be.bookmark_id IS NULL) DESC, (IFNULL(be.fail_reason,'') <> '') DESC, be.updated_at ASC, b.created_at DESC, b.id LIMIT ?`,
       )
       .all(limit) as unknown as Array<{ id: string; title: string; description: string | null; excerpt: string | null; fingerprint: string | null }>;
   }
