@@ -65,12 +65,15 @@ import {
     type BookmarkDetail,
     type FolderTreeNode,
     type LinkCheckReport,
+    type LinkSummary,
     type InboxPlaced,
     apiDownloadBlob,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 const PAGE = 100
+/** 状态筛选 → API status 参数。「失效」页用服务端合并视图 invalid（确认失效在前、疑似在后，可翻页，D108） */
+const apiStatus = (status: StatusFilter) => (status === 'all' ? undefined : status === 'dead' ? 'invalid' : status)
 const PLACED_PAGE_SIZE = 10
 
 // 收纳盒显示名唯一出口（E2E inbox-label.spec 回归锁死）：数据层目录名已固化「📥 收纳盒」（D36），
@@ -137,6 +140,8 @@ export function Library() {
     const [q, setQ] = useState('')
     const [searching, setSearching] = useState(false)
     const [hasMore, setHasMore] = useState(false)
+    // D108：「失效」页实时摘要（数字与列表同口径）——头部计数 / 分组计数 / 空态文案都取自它
+    const [invalidSummary, setInvalidSummary] = useState<LinkSummary | null>(null)
     const [detail, setDetail] = useState<BookmarkDetail | null>(null)
     const [detailId, setDetailId] = useState<string | null>(null)
     // 原型 11 详情抽屉：快照版本列表（原型 08：失效≠丢失，「失效→有出路」闭环）
@@ -339,22 +344,12 @@ export function Library() {
                 setHasMore(false)
                 return
             }
-            // 「失效」= 确认打不开 + 疑似（反爬/限流拦截，未必失效）合并成一个列表对照看
-            if (status === 'dead') {
-                const folderId = view === 'all' ? undefined : view
-                const [deadList, suspectList] = await Promise.all([
-                    fetchers.bookmarks(cfg, { folderId, status: 'dead', limit: 200 }),
-                    fetchers.bookmarks(cfg, { folderId, status: 'suspect', limit: 200 }),
-                ]).catch(() => [[], []] as Bookmark[][])
-                if (staleGen()) return
-                listGenRef.current++
-                setItems(prev => (append ? dedupeById([...(prev ?? []), ...deadList, ...suspectList]) : [...deadList, ...suspectList]))
-                setHasMore(false)
-                return
-            }
+            // 「失效」= 确认打不开 + 疑似（反爬/限流拦截，未必失效）合并成一个列表对照看。
+            // D108：合并与排序（失效在前）由服务端 status=invalid 一条查询完成，走与普通列表相同的翻页通道。
+            // 此前 web 各取 200 条硬拼且无翻页；疑似查询口径还与检测写回的状态不一致——597 条疑似一条都看不到。
             const query = {
                 folderId: view === 'all' ? undefined : view,
-                status: status === 'all' ? undefined : status,
+                status: apiStatus(status),
                 limit: PAGE,
                 offset,
             }
@@ -564,7 +559,8 @@ export function Library() {
     const purgeArchived = async () => {
         setPurgingArchived(true)
         try {
-            const r = await apiCall<{ deleted: number; freedSnapshots: number }>(cfg, '/bookmarks/purge-archived', { method: 'POST', body: JSON.stringify({}) })
+            // 服务端要求显式 confirm（D108：一次被当作「验证」的裸调用清空过 63 条归档）
+            const r = await apiCall<{ deleted: number; freedSnapshots: number }>(cfg, '/bookmarks/purge-archived', { method: 'POST', body: JSON.stringify({ confirm: true }) })
             toast.ok(`已彻底删除 ${r.deleted} 条归档书签${r.freedSnapshots > 0 ? `（含 ${r.freedSnapshots} 份快照）` : ''}`)
             reloadView()
             refreshBadges()
@@ -1093,7 +1089,7 @@ export function Library() {
                   [...s.multiFolders].map(id =>
                       fetchers.bookmarks(cfg, {
                           folderId: id,
-                          status: status === 'all' ? undefined : status, // duplicate 已在入口早退（DupSection 自校准）
+                          status: apiStatus(status), // duplicate 已在入口早退（DupSection 自校准）
                           limit: PAGE,
                       }, signal),
                   ),
@@ -1103,17 +1099,6 @@ export function Library() {
               const next: Bookmark[] = []
               for (const list of lists) for (const b of list) if (!seen.has(b.id)) { seen.add(b.id); next.push(b) }
               applyRefreshedItems(next, false)
-              return
-          }
-          if (status === 'dead') {
-              // 失效视图 = 确认打不开 + 疑似合并（与 loadPage 同口径）
-              const folderId = s.selected === 'all' ? undefined : s.selected
-              const [deadList, suspectList] = await Promise.all([
-                  fetchers.bookmarks(cfg, { folderId, status: 'dead', limit: 200 }, signal),
-                  fetchers.bookmarks(cfg, { folderId, status: 'suspect', limit: 200 }, signal),
-              ])
-              if (stale()) { pendingAnchorRef.current = null; return }
-              applyRefreshedItems([...deadList, ...suspectList], false)
               return
           }
           // 单目录普通列表：重取当前已加载窗口（不能只刷第一页）；遵守 API 单页上限 1000，必要时顺序分页
@@ -1126,7 +1111,7 @@ export function Library() {
               const lim = Math.min(1000, windowSize - offset)
               const batch = await fetchers.bookmarks(cfg, {
                   folderId,
-                  status: status === 'all' ? undefined : status,
+                  status: apiStatus(status),
                   limit: lim,
                   offset,
               }, signal)
@@ -1524,9 +1509,11 @@ export function Library() {
                             ` · ${
                                 statusFilter === 'duplicate'
                                     ? '按重复分组'
-                                    : items
-                                      ? `${items.length}${hasMore ? '+' : ''} 条`
-                                      : '…'
+                                    : statusFilter === 'dead' && invalidSummary
+                                      ? `${invalidSummary.dead + invalidSummary.suspect} 条`
+                                      : items
+                                        ? `${items.length}${hasMore ? '+' : ''} 条`
+                                        : '…'
                             }`}
                         {/* D82：刷新失败安静提示（退避自动重试 + 手动重试入口）；正常更新不弹 toast */}
                         {refreshError && (
@@ -1814,9 +1801,8 @@ export function Library() {
                         <CheckupSection
                             scopeFolderId={selected}
                             scopeFolderName={tree.find((f) => f.id === selected)?.name ?? '所选目录'}
-                            /** 一键归档作用在「实时失效视图」而非检测报告快照——报告会过期（D108 教训：
-                             *  用户手动删除后报告清单全部 404），items 才是当下真相 */
-                            deadRows={(items ?? []).filter((b) => b.status === 'dead')}
+                            // D108：摘要数字取实时、与列表同口径——回传给本页做头部计数 / 分组计数 / 空态文案
+                            onSummary={setInvalidSummary}
                             onChecked={() => {
                                 void loadPage(selected, 0, false, statusFilter)
                                 reloadFindings()
@@ -1844,7 +1830,9 @@ export function Library() {
                                     searching
                                         ? '换个关键词试试，或检查一下目录 / 状态筛选'
                                         : statusFilter === 'dead'
-                                          ? '能访问的都正常，打不开的还没查出——点上方「重新检测」跑一遍'
+                                          ? invalidSummary?.lastCheck
+                                            ? `最近一次检测 ${fmtDate(invalidSummary.lastCheck.at)}，共检 ${invalidSummary.lastCheck.checked} 条——当前没有失效或疑似的书签`
+                                            : '还没检测过——点上方「检测」跑一遍'
                                           : inboxView
                                             ? '丢进来的增量已全部自动归位——最近的归位记录见下方，可随时撤销'
                                             : '点右上角「添加书签」，或在浏览器里随手收藏'
@@ -1860,20 +1848,28 @@ export function Library() {
                             />
                             <ul className="p-1">
                                 {(() => {
-                                    // 「失效」视图里两类分组：确认打不开 / 疑似（反爬拦截，未必失效）
-                                    const isSuspect = (b: Bookmark) =>
-                                        b.status === 'suspect' || failById.get(b.id)?.verdict === 'suspect'
+                                    // 「失效」视图里两类分组：确认打不开 / 疑似（反爬拦截，未必失效）。
+                                    // 服务端已按「失效在前」排序，故非确认失效即疑似（疑似含检测标注与 403 拦截两种来源）
+                                    const isSuspect = (b: Bookmark) => b.status !== 'dead'
                                     const firstSuspect = statusFilter === 'dead' ? items.findIndex(isSuspect) : -1
                                     const firstDead = statusFilter === 'dead' ? items.findIndex(b => !isSuspect(b)) : -1
                                     // findIndex 未命中返回 -1：无疑似项时计数须归 0（否则 减 -1 得负数）
-                                    const suspectCount = statusFilter === 'dead' && firstSuspect >= 0 ? items.length - firstSuspect : 0
+                                    // 分组计数取实时总数（未加载的页也算在内）；摘要尚未回传时退回本页计数
+                                    const suspectCount = statusFilter === 'dead'
+                                        ? (invalidSummary?.suspect ?? (firstSuspect >= 0 ? items.length - firstSuspect : 0))
+                                        : 0
+                                    const deadCount = statusFilter === 'dead'
+                                        ? (invalidSummary?.dead ?? (firstDead >= 0 ? (firstSuspect >= 0 ? firstSuspect : items.length) - firstDead : 0))
+                                        : 0
                                     return items.map((b, i) => {
                                     const f = failById.get(b.id)
                                     const suspectRow = f?.verdict === 'suspect' || b.status === 'suspect'
                                     // D89：正常状态收敛为图标左上角绿点（满屏「正常」文字是噪音）；
                                     // 失效/疑似/已归档仍保留行尾文字徽章（那才是需要被看见的信号）
                                     const isNormal = !suspectRow && b.status === 'normal'
-                                    const showFail = f !== undefined && (b.status === 'dead' || suspectRow)
+                                    // D108：失败原因优先取书签行自带的 last_fail_reason（检测写回、实时），报告快照只作兜底
+                                    const failDetail = b.last_fail_reason || f?.detail
+                                    const showFail = Boolean(failDetail) && (b.status === 'dead' || suspectRow)
                                     return (
                                         <Fragment key={b.id}>
                                             {i === firstDead && (
@@ -1882,7 +1878,7 @@ export function Library() {
                                                         <span className="size-1.5 rounded-full bg-red-500" /> 打不开
                                                     </span>
                                                     <span className="text-muted-foreground text-[11px]">
-                                                        确认失效 · {items.length - suspectCount} 条
+                                                        确认失效 · {deadCount} 条
                                                     </span>
                                                 </li>
                                             )}
@@ -1990,7 +1986,7 @@ export function Library() {
                                                                 : 'text-muted-foreground/80',
                                                         )}
                                                     >
-                                                        {showFail && f ? f.detail : hostOf(b.url_canonical)}
+                                                        {showFail && failDetail ? failDetail : hostOf(b.url_canonical)}
                                                     </div>
                                                 </div>
                                                 {!isNormal && <StatusBadge status={suspectRow ? 'suspect' : b.status} />}

@@ -784,7 +784,10 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
       const ids = subtreeIds(folderId);
       list = list.filter((b) => ids.has(b.folder_id));
     }
-    if (status === "suspect") {
+    if (status === "invalid") {
+      // D108：「失效」页合并视图——确认失效在前、疑似在后（与服务端 status=invalid 同序，可翻页）
+      list = [...list.filter((b) => b.status === "dead"), ...list.filter((b) => b.status === "normal" && cacheFail(b)?.startsWith("403"))];
+    } else if (status === "suspect") {
       // 疑似失效：未被确认失效、抓取被 403 反爬拦截（保守规则仅标注）
       list = list.filter((b) => b.status === "normal" && cacheFail(b)?.startsWith("403"));
     } else if (status) {
@@ -1105,8 +1108,33 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
     return { items };
   }
   if (method === "POST" && /^\/bookmarks\/[\w-]+\/click$/.test(path)) return { ok: true };
-  // D108 追加：清空全部已归档（演示态）——真删 db 里 archived 行
+  // D108：失效页实时摘要（演示态由内存库实时派生——与真实服务端「数字取实时、报告只说明上次检了多少」同口径）
+  if (method === "GET" && path === "/maintenance/links/summary") {
+    const fid = ctx.query.get("folderId");
+    const scope = db.bookmarks.filter((b) => !(b as DemoBookmark).materialized && (!fid || subtreeIds(fid).has(b.folder_id)));
+    return {
+      dead: scope.filter((b) => b.status === "dead").length,
+      suspect: scope.filter((b) => b.status === "normal" && cacheFail(b)?.startsWith("403")).length,
+      lastCheck: { at: new Date(Date.now() - 2 * 86_400_000).toISOString(), checked: db.bookmarks.filter((b) => b.status !== "archived").length },
+      archiveCandidates: [],
+    };
+  }
+  // D108：一键归档范围内全部确认失效书签（演示态）
+  if (method === "POST" && path === "/bookmarks/archive-dead") {
+    const fid = (ctx.body as { folderId?: string | null } | undefined)?.folderId ?? null;
+    const ids = fid ? subtreeIds(fid) : null;
+    let archived = 0;
+    for (const b of db.bookmarks) {
+      if (b.status === "dead" && (ids === null || ids.has(b.folder_id))) {
+        b.status = "archived";
+        archived++;
+      }
+    }
+    return { archived };
+  }
+  // D108 追加：清空全部已归档（演示态）——与服务端一样要求显式 confirm；真删 db 里 archived 行
   if (method === "POST" && path === "/bookmarks/purge-archived") {
+    if ((ctx.body as { confirm?: boolean } | undefined)?.confirm !== true) return undefined;
     let deleted = 0;
     for (let i = db.bookmarks.length - 1; i >= 0; i--) {
       if (db.bookmarks[i]!.status === "archived") {

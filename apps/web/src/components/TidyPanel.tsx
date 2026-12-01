@@ -28,7 +28,7 @@ import {
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
-import { Btn, EmptyState, NumberedPagination, SiteIcon, hostOf, tidyNotify, timeAgo, toast } from '@/components/shared'
+import { Btn, EmptyState, NumberedPagination, SiteIcon, fmtDate, hostOf, tidyNotify, timeAgo, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
 import { useServerChanges } from '@/lib/events'
 import {
@@ -36,9 +36,9 @@ import {
   apiCall,
   fetchers,
   type DupScanReport,
-  type LinkCheckReport,
   type LinkCheckStatus,
   type LinkCheckTaskView,
+  type LinkSummary,
   type ProposalAction,
   type VersionRow,
 } from '@/lib/api'
@@ -58,30 +58,53 @@ interface OrganizeRunResponse {
  * 失效检测区块（D105 后台任务化）：检测在服务端后台运行，本组件只做
  * 「启动 / 轮询进度快照 / 软停止」——切换页签、关闭管理台都不中断检测；
  * 范围跟随左侧选中目录（scopeFolderId='all' = 全部书签）。
+ *
+ * D108：这里展示的数字与可操作对象一律取**实时状态**（/maintenance/links/summary，与下方列表
+ * 同口径同范围），库里任何变更后随门铃刷新。检测报告只是时点快照——书签被归档/删除后它不会变；
+ * 曾直接拿它当「当前有多少失效」展示，页面写着「打不开 63 条——都列在下方」而下方一条都没有。
  */
 export function CheckupSection({
   scopeFolderId,
   scopeFolderName,
-  /** 实时失效视图的行（status='dead'）——一键归档的数据源是当下真相，不是检测报告快照 */
-  deadRows = [],
+  onSummary,
   onChecked,
 }: {
   scopeFolderId: string | 'all'
   scopeFolderName: string
-  deadRows?: Array<{ id: string; title: string }>
+  /** 实时摘要回传父级：头部计数、分组计数、空态文案与本区同源 */
+  onSummary?: (s: LinkSummary) => void
   onChecked?: () => void
 }) {
-  const { cfg, refreshBadges } = useShell()
-  const [linkReport, setLinkReport] = useState<LinkCheckReport | null>(null)
+  const { cfg, refreshBadges, connected } = useShell()
+  const [summary, setSummary] = useState<LinkSummary | null>(null)
   const [task, setTask] = useState<LinkCheckTaskView | null>(null)
   const [recent, setRecent] = useState<LinkCheckStatus['recent']>([])
   const [starting, setStarting] = useState(false)
+  const [archivingDead, setArchivingDead] = useState(false)
+  const [archivingOld, setArchivingOld] = useState(false)
   const prevStatus = useRef<string | null>(null)
+  const scopeFolder = scopeFolderId === 'all' ? null : scopeFolderId
+  // 父级传的是内联回调：用 ref 持有，避免依赖它们的 effect / useCallback 每次渲染都变身份
+  const onSummaryRef = useRef(onSummary)
+  onSummaryRef.current = onSummary
+  const onCheckedRef = useRef(onChecked)
+  onCheckedRef.current = onChecked
 
-  const load = useCallback(() => {
-    fetchers.linkReport(cfg).then(setLinkReport).catch(() => setLinkReport(null))
-  }, [cfg])
-  useEffect(load, [load])
+  const loadSummary = useCallback(async () => {
+    try {
+      const s = await fetchers.linkSummary(cfg, scopeFolder ?? undefined)
+      setSummary(s)
+      onSummaryRef.current?.(s)
+    } catch {
+      // 摘要暂不可得时保留旧值（不影响检测与列表）
+    }
+  }, [cfg, scopeFolder])
+
+  useEffect(() => {
+    void loadSummary()
+  }, [loadSummary])
+  // 库里任何变更（行内归档/删除、检测写回、其它端改动）后摘要跟着刷新——与顶栏角标同一门铃
+  useServerChanges(() => void loadSummary(), connected)
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -122,19 +145,22 @@ export function CheckupSection({
     } else if (status === 'stopped') {
       toast.info(`检测已停止：已检 ${task?.checked ?? 0}/${task?.total ?? 0} 条，已检部分的结果已保留`)
     }
-    load()
+    void loadSummary()
     refreshBadges()
-    onChecked?.()
-  }, [task, load, refreshBadges, onChecked])
+    onCheckedRef.current?.()
+  }, [task, loadSummary, refreshBadges])
 
-  const dead = (linkReport?.findings.results ?? []).filter((r) => r.verdict === 'dead')
-  const suspect = (linkReport?.findings.results ?? []).filter((r) => r.verdict === 'suspect')
+  const dead = summary?.dead ?? 0
+  const suspect = summary?.suspect ?? 0
+  const invalidTotal = dead + suspect
+  const lastCheck = summary?.lastCheck ?? null
+  const archiveCandidates = summary?.archiveCandidates ?? []
 
   const startCheckup = async () => {
     if (starting || active) return
     setStarting(true)
     try {
-      const r = await fetchers.linkStart(cfg, scopeFolderId === 'all' ? null : scopeFolderId)
+      const r = await fetchers.linkStart(cfg, scopeFolder)
       setTask(r.task)
       if (r.existing) toast.info(`已有检测在进行（范围：${r.task.scope_label}）——下面是它的实时进度`)
     } catch (e) {
@@ -153,63 +179,61 @@ export function CheckupSection({
     }
   }
 
-  // 原型 14：归档建议清单（检测报告带回；永不自动执行——一键归档由用户点，红线③）
-  const archiveCandidates = linkReport?.findings.archiveCandidates ?? []
-  const archiveAll = async () => {
-    if (archiveCandidates.length === 0) return
+  /**
+   * 一键归档范围内全部确认失效书签（D108）：服务端按**当下库里的状态**取数——不依赖检测报告快照，
+   * 也不受下方列表「已加载几页」限制；软归档可在「已归档」恢复，疑似项不参与（未必真失效）。
+   */
+  const archiveDead = async () => {
+    if (archivingDead || dead === 0) return
+    setArchivingDead(true)
     try {
-      for (const c of archiveCandidates) {
-        await apiCall(cfg, `/bookmarks/${c.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'archived' }) })
-      }
-      tidyNotify.ok(`已归档 ${archiveCandidates.length} 条（软归档可恢复，历史不删）`)
-      load()
+      const r = await apiCall<{ archived: number }>(cfg, '/bookmarks/archive-dead', {
+        method: 'POST',
+        body: JSON.stringify({ folderId: scopeFolder }),
+      })
+      if (r.archived > 0) tidyNotify.ok(`已归档 ${r.archived} 条失效书签——可在「已归档」标签随时恢复`)
+      else toast.info('没有需要归档的失效书签（可能刚刚已被处理）')
+      await loadSummary()
+      refreshBadges()
+      onCheckedRef.current?.()
     } catch (e) {
       toast.err(`归档失败：${e instanceof ApiError ? e.message : String(e)}`)
-    }
-  }
-  /** §D108 追加：一键归档本次检测出的全部失效项（软归档可恢复，红线③——用户显式点击，永不自动执行）；
-   *  疑似项不参与（未必真失效）；逐条走既有归档通道，单条失败不中断，完成后刷新报告与列表。 */
-  const [archivingDead, setArchivingDead] = useState(false)
-  const archiveDead = async () => {
-    if (archivingDead || dead.length === 0) return
-    setArchivingDead(true)
-    let ok = 0
-    let gone = 0
-    const firstError: string[] = []
-    for (const r of deadRows) {
-      try {
-        await apiCall(cfg, `/bookmarks/${r.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'archived' }) })
-        ok++
-      } catch (e) {
-        gone++
-        if (firstError.length < 1 && e instanceof ApiError && e.status === 404) firstError.push('404')
-      }
-    }
-    setArchivingDead(false)
-    if (ok > 0) {
-      toast.ok(
-        gone > 0
-          ? `已归档 ${ok} 条失效书签，另 ${gone} 条已被删除/移动而跳过——可在「已归档」标签随时恢复`
-          : `已归档 ${ok} 条失效书签——可在「已归档」标签随时恢复`,
-      )
-      refreshBadges()
-      onChecked?.()
-    } else if (gone > 0 && firstError[0] === '404') {
-      // 清单里的失效书签已全部不存在（用户手动删除或同步移除）——如实说明，不是错误操作
-      toast.info(`这 ${gone} 条失效书签已被删除（可能你手动清理过或同步移除），无需归档`)
-    } else {
-      toast.err(`归档失败：${firstError[0] ?? '全部条目处理出错'}`)
+    } finally {
+      setArchivingDead(false)
     }
   }
 
+  // 原型 14：归档建议清单（实时取「两年前收藏且非置顶」；永不自动执行——一键归档由用户点，红线③）
+  const archiveAll = async () => {
+    if (archivingOld || archiveCandidates.length === 0) return
+    setArchivingOld(true)
+    let ok = 0
+    let failed = 0
+    for (const c of archiveCandidates) {
+      try {
+        await apiCall(cfg, `/bookmarks/${c.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'archived' }) })
+        ok++
+      } catch {
+        failed++ // 单条失败不中断（条目可能刚被删除）；候选是实时清单，刷新后自动消失
+      }
+    }
+    setArchivingOld(false)
+    if (ok > 0) {
+      tidyNotify.ok(`已归档 ${ok} 条${failed > 0 ? `，${failed} 条未成功（可能刚被删除）` : ''}——软归档可恢复，历史不删`)
+    } else {
+      toast.err('归档未成功：这些条目可能已被删除或移动')
+    }
+    void loadSummary()
+    refreshBadges()
+    onCheckedRef.current?.()
+  }
+
   const copySummary = () => {
-    const d = linkReport?.findings
-    if (!d) return
+    if (!summary) return
     const lines = [
       `🩺 my-favorites 维护摘要（${new Date().toLocaleDateString('zh-CN')}）`,
-      `确认失效 ${d.dead} 条（${d.deadWithSnapshot ?? 0} 条有快照可回看）`,
-      `疑似失效 ${d.suspect} 条（反爬拦截，仅标注）`,
-      `正常 ${d.normal} 条 · 共检测 ${d.checked} 条`,
+      `确认失效 ${dead} 条 · 疑似失效 ${suspect} 条（反爬 / 限流 / 登录墙拦截，仅标注）`,
+      lastCheck ? `最近一次检测 ${fmtDate(lastCheck.at)}，共检 ${lastCheck.checked} 条` : '尚未检测过',
     ]
     void navigator.clipboard.writeText(lines.join('\n')).then(() => toast.ok('本周摘要已复制'))
   }
@@ -226,15 +250,15 @@ export function CheckupSection({
             <Square className="size-3" /> 停止检测
           </Btn>
         )}
-        {!active && linkReport && (
+        {!active && summary && (
           <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={copySummary}>
             <Copy className="size-3" /> 复制本周摘要
           </Btn>
         )}
-        {!active && deadRows.length > 0 && (
+        {!active && dead > 0 && (
           <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={() => void archiveDead()} disabled={archivingDead}>
             {archivingDead ? <Loader2 className="size-3 animate-spin" /> : <Archive className="size-3" />}
-            {archivingDead ? '归档中…' : `一键归档失效（${deadRows.length}）`}
+            {archivingDead ? '归档中…' : `一键归档失效（${dead}）`}
           </Btn>
         )}
       </div>
@@ -289,17 +313,30 @@ export function CheckupSection({
       {task?.status === 'failed' && (
         <p className="text-destructive text-xs">检测任务失败：{task.error ?? '未知原因'}——可重新开始。</p>
       )}
-      <p className="text-muted-foreground text-xs">
-        {dead.length + suspect.length > 0
-          ? `打不开 ${dead.length} 条（确认失效${(linkReport?.findings.deadWithSnapshot ?? 0) > 0 ? ` · ${linkReport?.findings.deadWithSnapshot} 条有快照可回看` : ''}）· 疑似 ${suspect.length} 条（被反爬 / 限流 / 登录墙挡住，未必真失效）——都列在下方`
-          : '暂无失效记录'}
-      </p>
+      {/* 摘要行：数字 = 当前库里真实存在的失效/疑似（与下方列表同范围），不是某次检测的快照 */}
+      {summary ? (
+        <p className="text-muted-foreground px-1 text-xs">
+          {invalidTotal > 0 ? (
+            <>
+              打不开 <span className="text-foreground font-medium">{dead}</span> 条（确认失效）· 疑似{' '}
+              <span className="text-foreground font-medium">{suspect}</span> 条（被反爬 / 限流 / 登录墙挡住，未必真失效）——都列在下方
+              {lastCheck && ` · 最近一次检测 ${fmtDate(lastCheck.at)}，共检 ${lastCheck.checked} 条`}
+            </>
+          ) : lastCheck ? (
+            <>当前没有失效或疑似的书签——最近一次检测 {fmtDate(lastCheck.at)}，共检 {lastCheck.checked} 条</>
+          ) : (
+            <>还没检测过——点上方「检测」跑一遍</>
+          )}
+        </p>
+      ) : (
+        !active && <p className="text-muted-foreground px-1 text-xs">摘要加载中…</p>
+      )}
       {archiveCandidates.length > 0 && (
         <div className="rounded-xl border border-dashed p-3 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium">🗄 归档建议清单（{archiveCandidates.length}）——两年前收藏，没有自动执行</span>
-            <Btn className="h-6 gap-1 px-2 text-[11px]" onClick={() => void archiveAll()}>
-              一键全部归档
+            <Btn className="h-6 gap-1 px-2 text-[11px]" onClick={() => void archiveAll()} disabled={archivingOld}>
+              {archivingOld ? '归档中…' : '一键全部归档'}
             </Btn>
           </div>
           <ul className="divide-border/60 mt-1.5 divide-y">

@@ -342,6 +342,8 @@ export interface Bookmark {
   title: string;
   description: string | null;
   status: string; // normal | dead | suspect | archived
+  /** 最近一次检测/抓取写回的失败原因（服务端 SELECT * 带回；失效页行的原因文案以此为准，实时） */
+  last_fail_reason?: string | null;
   favicon_url: string | null;
   added_at: string;
   last_checked_at: string | null;
@@ -444,6 +446,14 @@ export interface LinkCheckReport {
     /** 归档建议（永不自动执行，红线③；一键归档由用户点） */
     archiveCandidates?: ArchiveCandidate[];
   };
+}
+
+/** D108 「失效」页实时摘要：数字与下方列表同口径同范围；检测报告只用于「上次何时检了多少」 */
+export interface LinkSummary {
+  dead: number;
+  suspect: number;
+  lastCheck: { at: string; checked: number } | null;
+  archiveCandidates: ArchiveCandidate[];
 }
 
 /** D105 失效检测后台任务快照（进度真相在服务端，页面切换/重启不丢） */
@@ -829,6 +839,9 @@ export const fetchers = {
       method: "POST",
       body: JSON.stringify({ folderId: folderId ?? null }),
     }),
+  /** D108：失效页实时摘要（folderId 缺省 = 全部书签） */
+  linkSummary: (cfg: AdminConfig, folderId?: string, signal?: AbortSignal) =>
+    api<LinkSummary>(cfg, `/maintenance/links/summary${folderId ? `?folderId=${encodeURIComponent(folderId)}` : ""}`, { signal }),
   linkStatus: (cfg: AdminConfig, signal?: AbortSignal) =>
     api<LinkCheckStatus>(cfg, "/maintenance/links/status", { signal }),
   linkStop: (cfg: AdminConfig) =>

@@ -1538,6 +1538,8 @@ const AUDIT_KINDS: Record<string, { label: string; badge: "destructive" | "warni
   "user.registered": { label: "账号注册", badge: "secondary" },
   "user.exported": { label: "导出用户", badge: "secondary" },
   "data.exported": { label: "导出数据", badge: "secondary" },
+  "bookmarks.dead_archived": { label: "归档失效", badge: "warning" },
+  "bookmarks.purge_archived": { label: "清空归档", badge: "destructive" },
   "password.changed": { label: "修改密码", badge: "secondary" },
 };
 
