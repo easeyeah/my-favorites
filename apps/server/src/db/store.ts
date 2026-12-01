@@ -819,6 +819,76 @@ export class Store {
     return v === "keep" ? "keep" : "remove";
   }
 
+  // ---------- sensitive_word（D123 用户词表：内置常量之外用户自己增删的词素） ----------
+
+  listSensitiveWords(): Array<{ id: string; pattern: string; created_at: string }> {
+    return this.db
+      .prepare("SELECT id, pattern, created_at FROM sensitive_word ORDER BY created_at, pattern")
+      .all() as Array<{ id: string; pattern: string; created_at: string }>;
+  }
+
+  /** 归一化后的词素入库；同词素重复返回已有行（幂等，不产生重复项） */
+  addSensitiveWord(pattern: string): { id: string; pattern: string; created: boolean } {
+    const existing = this.db.prepare("SELECT id, pattern FROM sensitive_word WHERE pattern = ?").get(pattern) as
+      | { id: string; pattern: string }
+      | undefined;
+    if (existing) return { ...existing, created: false };
+    const id = newId();
+    this.db.prepare("INSERT INTO sensitive_word (id, pattern, created_at) VALUES (?,?,?)").run(id, pattern, now());
+    return { id, pattern, created: true };
+  }
+
+  deleteSensitiveWord(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM sensitive_word WHERE id = ?").run(id);
+    return Number(res.changes) > 0;
+  }
+
+  /** 归一化词素列表（出网关卡每轮取一次快照，避免循环内重复查库） */
+  userSensitivePatterns(): string[] {
+    return (this.db.prepare("SELECT pattern FROM sensitive_word ORDER BY created_at").all() as Array<{ pattern: string }>)
+      .map((r) => r.pattern);
+  }
+
+  // ---------- llm_reject_cache（D123 拒收负缓存：肇因条目指纹，重跑不再付费） ----------
+
+  getRejectCache(fingerprints: string[]): Set<string> {
+    const out = new Set<string>();
+    if (fingerprints.length === 0) return out;
+    const stmt = this.db.prepare("SELECT 1 FROM llm_reject_cache WHERE fingerprint = ?");
+    for (const fp of fingerprints) if (stmt.get(fp)) out.add(fp);
+    return out;
+  }
+
+  saveRejectCache(rows: Array<{ fingerprint: string; model?: string; reason?: string }>): void {
+    if (rows.length === 0) return;
+    const stmt = this.db.prepare(
+      "INSERT OR IGNORE INTO llm_reject_cache (fingerprint, model, reason, created_at) VALUES (?,?,?,?)",
+    );
+    for (const r of rows) stmt.run(r.fingerprint, r.model ?? "", (r.reason ?? "").slice(0, 120), now());
+  }
+
+  pruneRejectCache(days = 90): number {
+    const cutoff = new Date(Date.now() - days * 86400_000).toISOString();
+    const res = this.db.prepare("DELETE FROM llm_reject_cache WHERE created_at < ?").run(cutoff);
+    return Number(res.changes);
+  }
+
+  // ---------- sensitive_ignore（D123 体检忽略：用户确认不是敏感内容） ----------
+
+  listSensitiveIgnores(): Set<string> {
+    return new Set(
+      (this.db.prepare("SELECT bookmark_id FROM sensitive_ignore").all() as Array<{ bookmark_id: string }>).map(
+        (r) => r.bookmark_id,
+      ),
+    );
+  }
+
+  addSensitiveIgnore(bookmarkId: string): void {
+    this.db
+      .prepare("INSERT OR IGNORE INTO sensitive_ignore (bookmark_id, created_at) VALUES (?,?)")
+      .run(bookmarkId, now());
+  }
+
   /** 恢复仍保留资料；原普通目录不在则落「未整理」。恢复/撤销都取消自动转换资格。 */
   restoreMaterialBookmark(bookmarkId: string, expected?: { revision: number; generation: number; versionId: string }): BookmarkRow | undefined {
     const bm = this.getBookmark(bookmarkId);
@@ -1208,6 +1278,47 @@ export class Store {
     } catch {
       return undefined;
   }
+  }
+
+  /**
+   * D124 语义闸原型采样：非私密 / 未转资料 / 未归档 / 已成功嵌入的条目，按 id 稳定排序取前 N。
+   * 抽样而非全库：2000+ 行 × 1024 维 JSON 解析太重；稳定排序保证同一库多次取样一致（阈值可复现）。
+   */
+  embeddedBookmarksSample(limit: number): Array<{ id: string; title: string; url_canonical: string; vec: number[] }> {
+    const rows = this.db
+      .prepare(
+        `SELECT b.id, b.title, b.url_canonical, be.vec
+         FROM bookmarks b JOIN bookmark_embedding be ON be.bookmark_id = b.id
+         WHERE b.is_private = 0 AND b.materialized_at IS NULL AND b.archived_into IS NULL
+           AND b.status != 'archived' AND be.input_fingerprint <> '' AND be.vec <> '[]'
+         ORDER BY b.id LIMIT ?`,
+      )
+      .all(limit) as unknown as Array<{ id: string; title: string; url_canonical: string; vec: string }>;
+    const out: Array<{ id: string; title: string; url_canonical: string; vec: number[] }> = [];
+    for (const r of rows) {
+      try {
+        const vec = JSON.parse(r.vec) as number[];
+        if (Array.isArray(vec) && vec.length > 0) out.push({ id: r.id, title: r.title, url_canonical: r.url_canonical, vec });
+      } catch {
+        // 坏向量跳过（不当作证据，也不中断整轮）
+      }
+    }
+    return out;
+  }
+
+  /** D124 语义覆盖率（同一口径的分子/分母，供体检页如实展示） */
+  countEmbeddedBookmarks(): { embedded: number; eligible: number } {
+    const row = this.db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN be.input_fingerprint <> '' AND be.vec <> '[]' THEN 1 ELSE 0 END) AS embedded,
+           COUNT(*) AS eligible
+         FROM bookmarks b LEFT JOIN bookmark_embedding be ON be.bookmark_id = b.id
+         WHERE b.is_private = 0 AND b.materialized_at IS NULL AND b.archived_into IS NULL
+           AND b.status != 'archived'`,
+      )
+      .get() as { embedded: number | null; eligible: number } | undefined;
+    return { embedded: Number(row?.embedded ?? 0), eligible: Number(row?.eligible ?? 0) };
   }
 
   /** 候选：非私密/未转资料/未归档书签 + 现有嵌入指纹（JS 侧比对失配/缺失），上限放大给调用方过滤 */
@@ -2406,7 +2517,7 @@ export class Store {
    *  - audit_log：保最近 1000 条。
    * 幂等可重跑：调用点 = 启动一次 + startScheduler 每日一次。
    */
-  pruneRetention(): { changes: number; events: number; idempotency: number; audit: number } {
+  pruneRetention(): { changes: number; events: number; idempotency: number; audit: number; rejects: number } {
     const count = (sql: string, ...args: Array<string | number>): number => {
       const r = this.db.prepare(sql).run(...args);
       return Number(r.changes);
@@ -2416,6 +2527,8 @@ export class Store {
       changes: count("DELETE FROM changes WHERE created_at < ?", daysAgo(14)),
       events: count("DELETE FROM events WHERE created_at < ?", daysAgo(90)),
       idempotency: count("DELETE FROM idempotency WHERE created_at < ?", daysAgo(7)),
+      // D123 拒收负缓存：90 天（与 events 同档）——超过窗口重发一次可接受，缓存不是事实源
+      rejects: count("DELETE FROM llm_reject_cache WHERE created_at < ?", daysAgo(90)),
       audit: count(
         "DELETE FROM audit_log WHERE id <= (SELECT MAX(id) - 1000 FROM audit_log)",
       ),

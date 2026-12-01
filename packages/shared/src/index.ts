@@ -8,6 +8,8 @@ export * from "./netscape";
 export * from "./eval-samples";
 export * from "./privacy";
 export * from "./sensitive";
+export * from "./sensitive-audit";
+export * from "./sensitive-semantic";
 export * from "./widgets";
 
 /** 领域类型 —— 技术方案 §4 数据模型的 TS 侧镜像（DB schema 以 server 端 Drizzle 为准） */

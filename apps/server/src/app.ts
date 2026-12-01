@@ -33,6 +33,7 @@ import { mountSync } from "./routes/sync";
 import { mountEvents } from "./routes/events";
 import { mountMaintenance } from "./routes/maintenance";
 import { mountSettings } from "./routes/settings";
+import { mountSensitive } from "./routes/sensitive";
 import { mountStats } from "./routes/stats";
 import { mountAudit } from "./routes/audit";
 import { mountAuth } from "./routes/auth";
@@ -131,6 +132,7 @@ export function buildApp(deps: AppDeps): Hono {
   mountEvents(api, ctx);
   mountMaintenance(api, ctx);
   mountSettings(api, ctx);
+  mountSensitive(api, ctx);
   mountStats(api, ctx);
   mountAudit(api, ctx);
 

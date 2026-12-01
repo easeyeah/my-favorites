@@ -861,6 +861,32 @@ export const MIGRATION_V22_LINK_CHECK_TASK: Migration = {
   },
 };
 
+
+export const MIGRATION_V26_SENSITIVE_GOVERNANCE: Migration = {
+  version: 26,
+  name: "sensitive_governance",
+  up: (db) => {
+    // D123 用户词表：内置常量之外用户自己增删的词素（host 片段或中文标题词）
+    db.exec(`CREATE TABLE IF NOT EXISTS sensitive_word (
+      id TEXT PRIMARY KEY,
+      pattern TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL
+    )`);
+    // D123 拒收负缓存：二分隔离定位到的肇因条目按指纹落库——下次整理不再重发、不再付费
+    db.exec(`CREATE TABLE IF NOT EXISTS llm_reject_cache (
+      fingerprint TEXT PRIMARY KEY,
+      model TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    )`);
+    // D123 体检忽略：用户判定「不是敏感内容」的条目，体检不再列出（数据层，本期无列表 UI）
+    db.exec(`CREATE TABLE IF NOT EXISTS sensitive_ignore (
+      bookmark_id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL
+    )`);
+  },
+};
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
   BASELINE_MIGRATION,
@@ -885,6 +911,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_V20_EMBED_PROTOTYPE,
   MIGRATION_V21_MATERIAL_JUDGE_REASON,
   MIGRATION_V22_LINK_CHECK_TASK,
+  MIGRATION_V26_SENSITIVE_GOVERNANCE,
 ];
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

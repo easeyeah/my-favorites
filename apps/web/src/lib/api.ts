@@ -512,6 +512,57 @@ export interface VersionRow {
   task_batch?: number | null;
 }
 
+/** D123 用户词表行（`sensitive_word`） */
+export interface SensitiveWordRow {
+  id: string;
+  pattern: string;
+  created_at: string;
+}
+
+/** D123 体检档位：hit 词表命中 / high 双信号 / medium 仅标题 / low 仅可疑 TLD */
+export type SensitiveAuditTier = "hit" | "high" | "medium" | "low";
+
+export interface SensitiveAuditCandidate {
+  bookmarkId: string;
+  title: string;
+  url: string;
+  folderId: string;
+  folderName: string;
+  tier: SensitiveAuditTier;
+  score: number;
+  signals: string[];
+  /** 模型曾拒收过它（比启发式更硬的证据） */
+  inRejectCache: boolean;
+}
+
+export interface SensitiveAuditResult {
+  scanned: number;
+  counts: { hit: number; high: number; medium: number; low: number };
+  candidates: SensitiveAuditCandidate[];
+  /** D124 语义第二道闸的状态（请求带 semantic=1 时返回；只读已有向量，零模型调用） */
+  semantic?: SensitiveAuditSemantic;
+}
+
+/** D124 语义层不可用原因：no_vectors 未配置本地 embedding / insufficient_seeds 种子不足 5 条 */
+export type SensitiveSemanticReason = "ready" | "no_vectors" | "insufficient_seeds";
+
+export interface SensitiveSemanticLayer {
+  available: boolean;
+  reason: SensitiveSemanticReason;
+  threshold: number;
+  minSim: number;
+  sensitiveCount: number;
+  normalCount: number;
+  embedded: number;
+  eligible: number;
+}
+
+export interface SensitiveAuditSemantic {
+  layer: SensitiveSemanticLayer;
+  judged: number;
+  flagged: number;
+}
+
 export interface ProposalAction {
   type: string; // move | merge | createFolder | ...
   bookmarkTitle?: string;
@@ -878,6 +929,30 @@ export const fetchers = {
   revokeToken: (cfg: AdminConfig, tokenId: string) =>
     api<{ revoked: boolean }>(cfg, `/auth/tokens/${tokenId}`, { method: "DELETE" }),
   privacyRules: (cfg: AdminConfig) => api<{ patterns: string[]; revision: number }>(cfg, "/privacy/rules"),
+  // ---------- D123 敏感内容治理 ----------
+  sensitiveWords: (cfg: AdminConfig) =>
+    api<{ words: SensitiveWordRow[]; builtinCount: number }>(cfg, "/sensitive/words"),
+  addSensitiveWord: (cfg: AdminConfig, pattern: string) =>
+    api<{ id: string; pattern: string; created: boolean }>(cfg, "/sensitive/words", {
+      method: "POST",
+      body: JSON.stringify({ pattern }),
+    }),
+  deleteSensitiveWord: (cfg: AdminConfig, id: string) =>
+    api<{ ok: boolean }>(cfg, `/sensitive/words/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  sensitiveAudit: (cfg: AdminConfig, opts: { semantic?: boolean } = {}) =>
+    api<SensitiveAuditResult>(cfg, `/sensitive/audit${opts.semantic ? "?semantic=1" : ""}`, {
+      headers: privateHeaders(),
+    }),
+  markSensitivePrivate: (cfg: AdminConfig, bookmarkIds: string[]) =>
+    api<{ marked: number; versionId: string | null; folderName: string }>(cfg, "/sensitive/audit/mark", {
+      method: "POST",
+      body: JSON.stringify({ bookmarkIds }),
+    }),
+  ignoreSensitive: (cfg: AdminConfig, bookmarkIds: string[]) =>
+    api<{ ignored: number }>(cfg, "/sensitive/audit/ignore", {
+      method: "POST",
+      body: JSON.stringify({ bookmarkIds }),
+    }),
   // ---------- D61 资料库 ----------
   materials: (
     cfg: AdminConfig,
