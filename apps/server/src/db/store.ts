@@ -206,6 +206,17 @@ export interface MaterialFilter {
   includePrivate?: boolean;
 }
 
+/**
+ * 「失效」页判定口径（单一来源：列表 listBookmarks、计数 countInvalid、一键归档 archiveDead 共用——
+ * D103「报告与执行同源」）。疑似有两种来源，必须并集：① 链接检测探测后标为 status='suspect'；
+ * ② 内容抓取被 403 拦截（status 仍为 normal、fail_reason 以 403 开头，尚未经过检测）。
+ * 曾只认 ②——全库检测后的 597 条疑似在「失效」页一条都看不到，页面却写着「疑似 599 条——都列在下方」
+ * （D108 修正）。b / cc 是固定别名，使用处必须带同别名的 LEFT JOIN content_cache。
+ */
+const INVALID_SUSPECT_COND = "(b.status = 'suspect' OR (b.status = 'normal' AND cc.fail_reason LIKE '403%'))";
+const INVALID_DEAD_COND = "b.status = 'dead'";
+const INVALID_BASE_WHERE = "b.archived_into IS NULL AND b.materialized_at IS NULL";
+
 export class Store {
   /**
    * D67：数据源可以是固定 Db（自建/既有测试）或解析器（云端按请求上下文取用户库）。
@@ -933,20 +944,24 @@ export class Store {
     }
     // 疑似失效：未被确认失效、抓取被 403 反爬拦截（保守规则仅标注，见功能文档 D 系列）
     const wantSuspect = filter?.status === "suspect";
-    if (filter?.status && !wantSuspect) {
+    // D108：「失效」页合并视图（确认失效在前、疑似在后）——一条查询一次取，列表才能真正翻页
+    // （此前 web 各取 200 条硬拼、无翻页：597 条疑似只能看到 200 条）
+    const wantInvalid = filter?.status === "invalid";
+    const joined = wantSuspect || wantInvalid;
+    if (wantInvalid) {
+      conds.push(`(${INVALID_DEAD_COND} OR ${INVALID_SUSPECT_COND})`);
+    } else if (wantSuspect) {
+      conds.push(INVALID_SUSPECT_COND);
+    } else if (filter?.status) {
       conds.push("status = ?");
       args.push(filter.status);
     }
-    if (wantSuspect) {
-      conds.push("b.status = 'normal'");
-      conds.push("cc.fail_reason LIKE '403%'");
-    }
     // 站点类型 / 有快照筛选（原型 11；与 suspect 探测路径不同 SQL 形态，互斥使用）
-    if (!wantSuspect && filter?.siteType) {
+    if (!joined && filter?.siteType) {
       conds.push("site_type = ?");
       args.push(filter.siteType);
     }
-    if (!wantSuspect && filter?.hasSnapshot) {
+    if (!joined && filter?.hasSnapshot) {
       conds.push("id IN (SELECT bookmark_id FROM snapshot)");
     }
     const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
@@ -955,8 +970,8 @@ export class Store {
     const offset = filter?.offset ?? 0;
     // D104：limit="all" 不拼 LIMIT/OFFSET——全库操作（整理/查重/合并）不允许静默窗口
     const page = filter?.limit === "all" ? "" : ` LIMIT ${limit} OFFSET ${offset}`;
-    const sql = wantSuspect
-      ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + " AND" : "WHERE"} b.archived_into IS NULL AND b.materialized_at IS NULL ORDER BY b.pinned DESC, b.added_at DESC, b.id${page}`
+    const sql = joined
+      ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + " AND" : "WHERE"} ${INVALID_BASE_WHERE} ORDER BY ${wantInvalid ? "(b.status = 'dead') DESC, " : ""}b.pinned DESC, b.added_at DESC, b.id${page}`
       : `SELECT * FROM bookmarks ${where ? where + " AND" : "WHERE"} archived_into IS NULL AND materialized_at IS NULL ORDER BY pinned DESC, added_at DESC, id${page}`;
     return this.db.prepare(sql).all(...args) as unknown as BookmarkRow[];
   }
@@ -976,6 +991,39 @@ export class Store {
          LIMIT ?`,
       )
       .all(like, like, like, like, limit) as unknown as BookmarkRow[];
+  }
+
+  /** 「失效」页实时计数：与 listBookmarks({ status: "invalid" }) 同口径同范围（folderId = 该目录的直属书签） */
+  countInvalid(folderId?: string): { dead: number; suspect: number } {
+    const row = this.db
+      .prepare(
+        `SELECT SUM(${INVALID_DEAD_COND}) AS dead, SUM(${INVALID_SUSPECT_COND}) AS suspect
+         FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id
+         WHERE ${INVALID_BASE_WHERE}${folderId ? " AND b.folder_id = ?" : ""}`,
+      )
+      .get(...(folderId ? [folderId] : [])) as { dead: number | null; suspect: number | null };
+    return { dead: row.dead ?? 0, suspect: row.suspect ?? 0 };
+  }
+
+  /**
+   * 一键归档范围内的全部确认失效书签（D108；用户显式点击，软归档可恢复）。按**当下库里的状态**取数，
+   * 不依赖检测报告快照；逐条走 updateBookmark 内核（修订递增 + 变更日志，与单条归档完全一致），整体一个事务。
+   */
+  archiveDead(folderId?: string): number {
+    this.db.exec("BEGIN");
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT b.id FROM bookmarks b WHERE ${INVALID_DEAD_COND} AND ${INVALID_BASE_WHERE}${folderId ? " AND b.folder_id = ?" : ""} ORDER BY b.added_at DESC, b.id`,
+        )
+        .all(...(folderId ? [folderId] : [])) as Array<{ id: string }>;
+      for (const { id } of rows) this.updateBookmark(id, { status: "archived" });
+      this.db.exec("COMMIT");
+      return rows.length;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   countBookmarks(): { total: number; dead: number; suspect: number } {

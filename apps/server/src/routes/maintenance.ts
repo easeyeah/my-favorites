@@ -34,6 +34,23 @@ export function mountMaintenance(api: Hono, ctx: RouteContext): void {
   /** D105 软停止：在途批次完成后收尾；已检条目与计数保留 */
   api.post("/maintenance/links/stop", (c) => c.json(linkTasks.stop()));
 
+  /**
+   * D108：「失效」页摘要——数字一律实时（与下方列表同口径同范围），检测报告只提供「上次何时检了多少」。
+   * 曾直接展示报告里的计数：报告是时点快照，书签被归档/删除后数字不变，页面写着
+   * 「打不开 63 条——都列在下方」而下方一条都没有。
+   */
+  api.get("/maintenance/links/summary", (c) => {
+    const folderId = c.req.query("folderId") || undefined;
+    const report = store.latestReport("link_check");
+    const findings = (report?.findings ?? null) as { checked?: number } | null;
+    return c.json({
+      ...store.countInvalid(folderId),
+      lastCheck: report ? { at: report.created_at, checked: findings?.checked ?? 0 } : null,
+      // 归档建议同样取实时（两年前收藏且非置顶）——报告快照里的候选在归档后不会消失，再点即全部 404
+      archiveCandidates: store.archiveCandidates(),
+    });
+  });
+
   api.post("/maintenance/duplicates/run", (c) => c.json(maintenance.runDuplicateScan()));
 
   api.get("/maintenance/report/latest", (c) => {

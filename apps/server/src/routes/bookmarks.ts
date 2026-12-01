@@ -6,7 +6,7 @@ import type { Hono } from "hono";
 import { canonicalizeUrl, INBOX_FOLDER_TITLE } from "@mf/shared";
 import type { Store } from "../db/store";
 import { dispatchWebhooks } from "../services/hooks";
-import { privateVisible, type RouteContext } from "./context";
+import { clientKeyOf, privateVisible, type RouteContext } from "./context";
 
 export function mountBookmarks(api: Hono, ctx: RouteContext): void {
   const { store, pipeline, semantic, listVisibleBookmarks } = ctx;
@@ -209,9 +209,33 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
     return c.json({ deleted: deleted.id });
   });
 
-  // ---------- 清空已归档（D108 追加）：彻底删除全部归档书签，二次确认在前端 ----------
-  api.post("/bookmarks/purge-archived", (c) => {
+  // ---------- 一键归档失效（D108）：按实时状态取范围内全部确认失效书签，软归档可恢复 ----------
+  api.post("/bookmarks/archive-dead", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { folderId?: string | null };
+    const archived = store.archiveDead(body.folderId || undefined);
+    if (archived > 0) {
+      store.audit(
+        "bookmarks.dead_archived",
+        `一键归档 ${archived} 条失效书签（范围：${body.folderId ? "所选目录" : "全部书签"}；可在「已归档」恢复）`,
+        clientKeyOf(c),
+      );
+    }
+    return c.json({ archived });
+  });
+
+  // ---------- 清空已归档（D108）：不可恢复的批量删除——必须显式确认，且留审计 ----------
+  api.post("/bookmarks/purge-archived", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { confirm?: boolean } | null;
+    // D108 事故：一次被当作「端点存在性验证」的裸调用清空了 63 条归档——缺的就是这道门
+    if (body?.confirm !== true) {
+      return c.json({ error: "confirm_required", hint: "清空归档不可恢复，请求体必须带 confirm: true（管理台弹窗确认后会带上）" }, 400);
+    }
     const r = store.purgeArchived();
+    store.audit(
+      "bookmarks.purge_archived",
+      `清空归档：彻底删除 ${r.deleted} 条书签${r.freedSnapshots > 0 ? `（含 ${r.freedSnapshots} 份快照记录）` : ""}`,
+      clientKeyOf(c),
+    );
     return c.json({ deleted: r.deleted, freedSnapshots: r.freedSnapshots });
   });
 
