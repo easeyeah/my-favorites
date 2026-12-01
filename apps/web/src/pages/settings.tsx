@@ -728,11 +728,19 @@ function ProvidersCard() {
     return null;
   };
 
+  /** 用途分配的写入目标：已有归属用归属行；尚未分配时落到第一个启用的供应商行（首次分配入口，按 created_at 序） */
+  const purposeTarget = (key: "organize" | "summarize" | "embedding") => {
+    const owner = ownerOf(key);
+    if (owner) return owner;
+    const first = rows.find((r) => r.enabled);
+    return first ? { rowId: first.id, providerId: first.provider_id, model: "" } : null;
+  };
+
   /** 切换用途归属：改写对应供应商的 purpose_models 并整包保存（即时生效） */
   const assignPurpose = async (key: "organize" | "summarize" | "embedding", model: string) => {
-    const owner = ownerOf(key);
-    const row = owner ? rows.find((r) => r.id === owner.rowId) : undefined;
-    if (!owner || !row) return;
+    const target = purposeTarget(key);
+    const row = target ? rows.find((r) => r.id === target.rowId) : undefined;
+    if (!target || !row) return;
     const purposeModels = { ...(row.purpose_models ?? {}), [key]: model };
     try {
       await apiCall(cfg, "/settings/providers", {
@@ -823,8 +831,9 @@ function ProvidersCard() {
         <ul className="divide-border/60 mt-2 divide-y">
           {PURPOSES.map((pu) => {
             const owner = ownerOf(pu.key);
+            const target = purposeTarget(pu.key);
             const model = purposeDraft[pu.key] !== undefined ? purposeDraft[pu.key] : owner?.model ?? "";
-            const options = owner ? purposeOptionsFor(owner.rowId, owner.providerId) : [];
+            const options = target ? purposeOptionsFor(target.rowId, target.providerId) : [];
             const commit = () => {
               const v = (purposeDraft[pu.key] ?? "").trim();
               setPurposeDraft((prev) => {
@@ -832,7 +841,7 @@ function ProvidersCard() {
                 delete next[pu.key];
                 return next;
               });
-              if (owner && v && v !== owner.model) void assignPurpose(pu.key, v);
+              if (target && v && v !== target.model) void assignPurpose(pu.key, v);
             };
             return (
               <li key={pu.key} className="flex items-center justify-between gap-6 py-3.5">
@@ -845,8 +854,8 @@ function ProvidersCard() {
                   <Input
                     list={`purpose-models-${pu.key}`}
                     className="h-8 font-mono text-xs"
-                    placeholder={owner ? "选择或输入模型 id" : "先在上方启用供应商"}
-                    disabled={!owner}
+                    placeholder={target ? "选择或输入模型 id" : "先在上方启用供应商"}
+                    disabled={!target}
                     value={model}
                     onChange={(e) => setPurposeDraft((prev) => ({ ...prev, [pu.key]: e.target.value }))}
                     onBlur={commit}
@@ -858,7 +867,11 @@ function ProvidersCard() {
                     ))}
                   </datalist>
                   <p className="text-muted-foreground mt-0.5 text-[11px]">
-                    {owner ? `供应商：${providerName(owner.providerId)}` : "未分配"}
+                    {owner
+                      ? `供应商：${providerName(owner.providerId)}`
+                      : target
+                        ? `将分配到 ${providerName(target.providerId)}`
+                        : "未分配"}
                   </p>
                 </div>
               </li>
