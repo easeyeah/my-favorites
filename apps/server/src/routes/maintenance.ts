@@ -1,9 +1,15 @@
 /**
- * 维护：失效检测后台任务（启动 / 快照 / 软停止，D105）、查重扫描、历史报告、体检 JSON。
+ * 维护：失效检测后台任务（启动 / 快照 / 软停止，D105）、重复书签实时视图、历史报告、体检 JSON。
  * 检测生命周期归属库里而非连接——切换页签 / 关闭管理台 / 进程重启都不中断。
+ * 报告快照只回答「上次何时检了多少」这类历史事实；可操作的清单与计数一律实时（失效见 links/summary，重复见 duplicates）。
  */
 import type { Hono } from "hono";
 import type { RouteContext } from "./context";
+
+/** 已退役的报告类型：旧快照行还躺在存量库里，再被当作现状读取就是缺陷——明确拒绝并指向替代端点 */
+const RETIRED_REPORT_TYPES: Record<string, string> = {
+  duplicate_scan: "重复书签每次请求实时计算，请改用 GET /maintenance/duplicates",
+};
 
 export function mountMaintenance(api: Hono, ctx: RouteContext): void {
   const { store, maintenance, linkTasks } = ctx;
@@ -51,10 +57,21 @@ export function mountMaintenance(api: Hono, ctx: RouteContext): void {
     });
   });
 
-  api.post("/maintenance/duplicates/run", (c) => c.json(maintenance.runDuplicateScan()));
+  /**
+   * 重复书签实时视图（D109）：每次请求现算，「重复」页签与「合并全部」共用 store.duplicateSuggestions——
+   * 页签列什么、合并就合什么。此前页签读落库的 duplicate_scan 报告快照，而全仓没有任何入口重新生成它：
+   * 真实实例的快照停在 12 天前，合并后页签纹丝不动、新进的重复永远不出现。
+   * 查重是纯内存计算（全库一次 SELECT + 分组），没有值得缓存的扫描成本，不落快照。
+   */
+  api.get("/maintenance/duplicates", (c) => {
+    const suggestions = store.duplicateSuggestions();
+    return c.json({ groups: suggestions.length, suggestions });
+  });
 
   api.get("/maintenance/report/latest", (c) => {
     const type = c.req.query("type") ?? "link_check";
+    const retired = RETIRED_REPORT_TYPES[type];
+    if (retired) return c.json({ error: "report_type_retired", hint: retired }, 410);
     const report = store.latestReport(type);
     if (!report) return c.json({ error: "no_report_yet" }, 404);
     return c.json(report);

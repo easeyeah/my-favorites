@@ -21,7 +21,7 @@ services:
       LLM_EMBEDDING_MODEL: nomic-embed-text
       # NAS 红线资源限制（可用 docker stats 验证 <300MB）
       MEM_LIMIT: 300m
-      # 每周维护任务（死链/查重自动执行）
+      # 每周维护任务（死链涓流；查重每次请求实时计算，不属调度 D109）
       MF_MAINTENANCE_INTERVAL_HOURS: 168
       # 数据落盘（SQLite + 快照）
       DATA_DIR: /data

@@ -152,10 +152,12 @@ describe("死链检测 + 查重 + 体检（F5）", () => {
     expect(report.findings.suspect).toBe(1);
   });
 
-  it("查重扫描产出合并建议（不自动删除，红线 3）", async () => {
+  it("重复书签实时视图产出合并建议（不自动删除，红线 3）", async () => {
     env = makeEnv();
     await seed(env);
-    const res = await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" });
+    // 无需先「跑一次扫描」：每次请求现算（D109）
+    const res = await env.app.request("/api/v1/maintenance/duplicates");
+    expect(res.status).toBe(200);
     const body = (await res.json()) as { groups: number; suggestions: Array<{ keep: string; dupes: string[] }> };
     expect(body.groups).toBe(1);
     expect(body.suggestions[0]?.dupes).toHaveLength(1);

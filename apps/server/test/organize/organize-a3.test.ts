@@ -223,10 +223,8 @@ describe("D103 报告与执行同源：合并全部覆盖全库而非前 500 条
     // 复现缺陷前提：旧实现窗口（最新 500 条）里没有这组重复
     expect(env.store.listBookmarks({ limit: 500 }).some((b) => b.title === "深处重复页")).toBe(false);
 
-    // 重复页签（报告）恰好报出这 1 组（填充标题唯一，不产生别的组）
-    const report = (await (
-      await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
-    ).json()) as { groups: number };
+    // 重复页签（实时视图）恰好报出这 1 组（填充标题唯一，不产生别的组）
+    const report = (await (await env.app.request("/api/v1/maintenance/duplicates")).json()) as { groups: number };
     expect(report.groups).toBe(1);
 
     // 合并全部：报得出的组合得掉，且保留方 = 更早收藏的一条
@@ -236,10 +234,8 @@ describe("D103 报告与执行同源：合并全部覆盖全库而非前 500 条
     expect(env.store.getBookmark(pair[0]!.id)?.archived_into).toBeNull();
     expect(env.store.getBookmark(pair[1]!.id)?.archived_into).toBe(pair[0]!.id);
 
-    // 合并后报告归零（软归档行不再参与查重）——报告与执行同一口径
-    const after = (await (
-      await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
-    ).json()) as { groups: number };
+    // 合并后实时视图归零（软归档行不再参与查重）——页签与执行同一口径
+    const after = (await (await env.app.request("/api/v1/maintenance/duplicates")).json()) as { groups: number };
     expect(after.groups).toBe(0);
   });
 });
@@ -276,9 +272,7 @@ describe("D104 全库无截断", () => {
     // 复现缺陷前提：旧 duplicateGroups 的 10000 窗口看不到这组
     expect(env.store.listBookmarks({ limit: 10000 }).some((b) => b.title === "万条之外重复页")).toBe(false);
 
-    const report = (await (
-      await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
-    ).json()) as { groups: number };
+    const report = (await (await env.app.request("/api/v1/maintenance/duplicates")).json()) as { groups: number };
     expect(report.groups).toBe(1);
 
     const applied = await run(env, "合并重复");
@@ -286,9 +280,7 @@ describe("D104 全库无截断", () => {
     expect(applied.applied).toBe(1);
     expect(env.store.getBookmark("bm-far-new")?.archived_into).toBe("bm-far-old");
 
-    const after = (await (
-      await env.app.request("/api/v1/maintenance/duplicates/run", { method: "POST" })
-    ).json()) as { groups: number };
+    const after = (await (await env.app.request("/api/v1/maintenance/duplicates")).json()) as { groups: number };
     expect(after.groups).toBe(0);
   });
 

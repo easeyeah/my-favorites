@@ -217,6 +217,15 @@ const INVALID_SUSPECT_COND = "(b.status = 'suspect' OR (b.status = 'normal' AND 
 const INVALID_DEAD_COND = "b.status = 'dead'";
 const INVALID_BASE_WHERE = "b.archived_into IS NULL AND b.materialized_at IS NULL";
 
+/** 一组重复书签的建议（Store.duplicateSuggestions）：keep = 保留方，dupes = 待合并副本，items = 按保留优先排序的组内全部条目 */
+export interface DuplicateSuggestion {
+  key: string;
+  keep: string;
+  title: string;
+  dupes: string[];
+  items: Array<{ id: string; title: string; url: string; added_at: string; isKeep: boolean }>;
+}
+
 export class Store {
   /**
    * D67：数据源可以是固定 Db（自建/既有测试）或解析器（云端按请求上下文取用户库）。
@@ -2572,6 +2581,34 @@ export class Store {
     return [...groups.entries()]
       .filter(([, v]) => v.length > 1)
       .map(([key, items]) => ({ key, items }));
+  }
+
+  /**
+   * 重复书签建议清单——「重复页签实时视图」「合并全部执行」共用的唯一组装口径（D109）。
+   * 每组保留收藏最早的一条（信息最全）；同毫秒平局按 id 字典序稳定决胜（A3-2）。
+   * 页签标为「保留」的那条必须就是合并后留下的那条：此前报告侧与执行侧各自排序一遍（平局规则还不一样），
+   * 且报告是落库快照——没有入口重新生成，页签停在 12 天前，合并后纹丝不动。
+   */
+  duplicateSuggestions(): DuplicateSuggestion[] {
+    return this.duplicateGroups().map((g) => {
+      const sorted = [...g.items].sort(
+        (a, b) => a.added_at.localeCompare(b.added_at) || a.id.localeCompare(b.id),
+      );
+      const keep = sorted[0]!;
+      return {
+        key: g.key,
+        keep: keep.id,
+        title: keep.title,
+        dupes: sorted.slice(1).map((d) => d.id),
+        items: sorted.map((b) => ({
+          id: b.id,
+          title: b.title,
+          url: b.url_canonical,
+          added_at: b.added_at,
+          isKeep: b.id === keep.id,
+        })),
+      };
+    });
   }
 
   /** 体检：久未检查/久未访问统计 */

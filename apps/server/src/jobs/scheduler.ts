@@ -194,8 +194,8 @@ export function startScheduler(
       runAsUser(uid, () => {
         void (async () => {
           try {
+            // 查重不在此列：重复判定每次请求现算，没有可提前跑的扫描（D109）
             await maintenance.runLinkCheck(30);
-            maintenance.runDuplicateScan();
           } catch (err) {
             console.error("[maintenance] scheduled run failed:", String(err));
           }

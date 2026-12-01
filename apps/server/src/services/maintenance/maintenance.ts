@@ -1,7 +1,8 @@
 /**
- * 定期维护（F5）：死链检测涓流 + 查重 + 体检报告。
+ * 定期维护（F5）：死链检测涓流 + 体检报告。
  * 探测判定内核在 ./link-probe.ts；后台任务启动器在 ../../jobs/scheduler.ts；
  * 管理台交互入口的失效检测后台任务在 ./links-task.ts。
+ * 查重不在这里：重复判定是纯内存计算，每次请求现算（store.duplicateSuggestions），不落报告快照（D109）。
  */
 import type { Store, BookmarkRow } from "../../db/store";
 import { fetchGuardConfigFromEnv, type FetchGuardConfig } from "../../security/fetch-guard";
@@ -70,23 +71,7 @@ export class MaintenanceService {
     return this.store.archiveCandidates(days, limit);
   }
 
-  /** 查重（F5.2）：同域同名分组 → 合并建议清单（不自动删除，红线 3） */
-  runDuplicateScan(): { groups: number; reportId: string; suggestions: Array<{ keep: string; dupes: string[]; title: string }> } {
-    const groups = this.store.duplicateGroups();
-    const suggestions = groups.map((g) => {
-      const sorted = [...g.items].sort((a, b) => a.added_at.localeCompare(b.added_at));
-      const keep = sorted[0]!;
-      return {
-        keep: keep.id,
-        title: keep.title,
-        dupes: sorted.slice(1).map((d) => d.id),
-      };
-    });
-    const reportId = this.store.saveReport("duplicate_scan", { groups: suggestions.length, suggestions });
-    return { groups: suggestions.length, reportId, suggestions };
-  }
-
-  /** 体检报告（管理台概览数据源；公开 HTML 落地页已按 D21 移除） */
+  /** 体检报告（管理台概览数据源；公开 HTML 落地页已按 D21 移除）。重复数实时计算，与「重复」页签同口径 */
   healthReport(): {
     dead: number;
     suspect: number;
