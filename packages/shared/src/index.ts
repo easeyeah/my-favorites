@@ -1,6 +1,7 @@
 export * from "./url";
 export * from "./classify-rules";
 export * from "./folder-match";
+export * from "./folder-order";
 export * from "./site-signal";
 export * from "./material";
 export * from "./netscape";

@@ -22,7 +22,11 @@ import type {
   TokenRow,
   VersionRow,
 } from "./api";
-import { isSensitiveHost, PRIVATE_FOLDER_NAME } from "@mf/shared";
+import {
+  isSensitiveHost,
+  PRIVATE_FOLDER_NAME,
+  sortFoldersByName,
+} from "@mf/shared";
 import { mockOrganizeTask } from "./mock-organize-task";
 
 const MOCK_KEY = "mf-mock-demo";
@@ -435,8 +439,9 @@ export function installMockSimulator(): void {
 
 // ---------- 派生数据 ----------
 
+// D111：与服务端 listFolders 同序（目录名本地化自然序）——演示态的目录树就是真实实例会呈现的顺序
 function folderTree(): FolderTreeNode[] {
-  return db.folders.map((f) => {
+  return sortFoldersByName(db.folders).map((f) => {
     const own = db.bookmarks.filter((b) => b.folder_id === f.id && !(b as DemoBookmark).materialized).length;
     // 子树 totalCount：父目录聚拢全部后代
     const ids = new Set<string>([f.id]);

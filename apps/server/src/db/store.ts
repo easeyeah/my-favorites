@@ -1,7 +1,7 @@
 /** 仓储层 —— 全部 SQL 集中在此，路由不直接摸 SQL */
 import { rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { canonicalizeUrl, INBOX_FOLDER_TITLE, isPrivacyDomain } from "@mf/shared";
+import { canonicalizeUrl, INBOX_FOLDER_TITLE, isPrivacyDomain, sortFoldersByName } from "@mf/shared";
 import type { Db } from "./connection";
 import { newId, now } from "./connection";
 import { protectKeyForStorage, keyForUse } from "../security/secret-box";
@@ -248,10 +248,18 @@ export class Store {
   // D67 由单例可变字段改为 ALS——多用户下全局字段会跨用户污染防回环标记。
 
   // ---------- folders ----------
+  /**
+   * D111：目录顺序 = 目录名的本地化自然序（shared sortFoldersByName）——目录树、扩展目录下拉、
+   * 整理提示词的目录清单、导航站分组、导出都从这里取顺序。此前直接返回 SQL 的 sort 序：
+   * sort 是建目录时间片（Date.now() % 1e9，约 11.6 天回绕），排出来是「各路径首次被导入的先后」，
+   * 用户看到的是「B01、B10、B02…」。SQL 仍按 sort 排好作并列次序：名称分不出先后的目录
+   * （同名、仅大小写不同）保持先建的在前，matchFolderExact 与 findFolderByName 取到同一行。
+   */
   listFolders(): FolderRow[] {
-    return this.db
+    const rows = this.db
       .prepare("SELECT * FROM folders ORDER BY sort, name")
       .all() as unknown as FolderRow[];
+    return sortFoldersByName(rows);
   }
 
   getFolder(id: string): FolderRow | undefined {

@@ -14,7 +14,10 @@ export interface CategoryFolderCandidate {
   is_system_inbox?: number | null;
 }
 
-/** ① 精确名：全层级首个命中（调用方传入按 sort 排序的列表，与 findFolderByName 同确定性） */
+/**
+ * ① 精确名：全层级首个命中。调用方传 listFolders 的结果（D111 按名称排序，名称分不出先后时
+ * 仍是 sort 序）——同名多行时与 findFolderByName 取到同一行（先建的在前）
+ */
 export function matchFolderExact<T extends CategoryFolderCandidate>(
   folders: readonly T[],
   name: string,
