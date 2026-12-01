@@ -592,11 +592,17 @@ export type OrganizeTaskStatus =
   | "stopped"
   | "completed"
   | "completed_with_issues"
-  | "failed";
+  | "failed"
+  /** 整理预览：规划完成、停在待评估（书签零变更，等用户应用 / 放弃） */
+  | "review"
+  /** 预览被放弃 / 取代 / 过期：零变更的终态 */
+  | "discarded";
 
 /** 一次目录整理任务的快照（REST 是事实源；SSE 只做「有变化」门铃） */
 export interface OrganizeTask {
   id: string;
+  /** D110：folder = 目录及全部子目录；library = 全部书签（此时 folder_id 为空串、folder_name 为「全部书签」） */
+  scope: "folder" | "library";
   folder_id: string;
   folder_name: string;
   status: OrganizeTaskStatus;
@@ -621,6 +627,8 @@ export interface OrganizeTask {
   failed: number;
   protected_count: number;
   excluded_archived: number;
+  /** D110：整库范围里留在收纳盒、由收纳盒流程处理的条数（目录范围为 0） */
+  excluded_inbox: number;
   planned_new_folders: number;
   created_folders: number;
   reused_folders: number;
@@ -645,6 +653,59 @@ export interface OrganizeTask {
   finished_at: string | null;
   /** 终态说明（服务端按计数生成）；进行中为 null */
   summary: string | null;
+  /** 整理预览：preview = 预览任务（规划后停在待评估） */
+  preview?: boolean;
+  review_ok?: number;
+  review_wrong?: number;
+  skip_convert?: boolean;
+  /** 待评估态的方案构成（拟移动 / 拟转资料 / 保持 / 跳过 / 失败） */
+  proposed?: { move: number; convert: number; keep: number; skip: number; fail: number };
+}
+
+// ---------- 整理预览（待评估，《整理预览与准确率评估》v3） ----------
+
+export interface OrganizePreviewNode {
+  key: string;
+  kind: "folder" | "new" | "materials" | "category";
+  name: string;
+  path: string;
+  outside: boolean;
+  rejected: boolean;
+  belowThreshold: boolean;
+  now: number;
+  after: number;
+  plannedIn: number;
+  plannedOut: number;
+  children: OrganizePreviewNode[];
+  /** 现有目录对应的计划复用节点 key（「不放进来」的改写目标；纯目录不带） */
+  planKey?: string;
+}
+export interface OrganizePreviewTree {
+  task: OrganizeTask;
+  summary: { move: number; convert: number; keep: number; newFolders: number; reusedFolders: number };
+  verdict: { ok: number; wrong: number; pool: number };
+  skipConverts: boolean;
+  tree: OrganizePreviewNode[];
+  outside: OrganizePreviewNode[];
+  materials: OrganizePreviewNode;
+}
+export interface OrganizePreviewItem {
+  itemId: string | null;
+  bookmarkId: string;
+  title: string;
+  host: string;
+  favicon_url: string | null;
+  action: "in" | "keep" | "out" | "convert";
+  fromPath: string | null;
+  toPath: string | null;
+  reason: string | null;
+  verdict: number | null;
+  stale: string | null;
+}
+export interface OrganizeReadiness {
+  applicable: number;
+  stale: Array<{ reason: string; count: number }>;
+  rootMissing: boolean;
 }
 
 /** remaining（未形成结果）| moved | converted | keep | skip | fail */
@@ -983,10 +1044,22 @@ export const fetchers = {
   materialRestore: (cfg: AdminConfig, id: string) =>
     mutateMaterial(cfg, `/materials/${encodeURIComponent(id)}/restore`, "POST"),
   // ---------- D92 目录整理任务 ----------
-  organizeTaskCreate: (cfg: AdminConfig, folderId: string, requestId: string) =>
+  /** scope 缺省 folder（整理所选目录及子目录，须带 folderId）；library = 整理全部书签（D110，不需要目录）。
+   *  preview = 整理预览：规划完成后停在待评估（review），应用走既有提交阶段。 */
+  organizeTaskCreate: (
+    cfg: AdminConfig,
+    target: { folderId?: string; scope?: OrganizeTask["scope"] },
+    requestId: string,
+    opts: { preview?: boolean } = {},
+  ) =>
     taskRequest<{ task: OrganizeTask; created: boolean; existing: boolean }>(cfg, "/organize/tasks", {
       method: "POST",
-      body: JSON.stringify({ folderId, requestId }),
+      body: JSON.stringify({
+        folderId: target.folderId,
+        scope: target.scope ?? "folder",
+        requestId,
+        preview: opts.preview === true,
+      }),
     }),
   organizeTasks: (cfg: AdminConfig, offset = 0, signal?: AbortSignal) =>
     taskRequest<OrganizeTaskList>(cfg, `/organize/tasks?limit=10&offset=${offset}`, { signal }),
@@ -1020,4 +1093,61 @@ export const fetchers = {
       method: "POST",
       body: "{}",
     }),
+
+  // ---------- 整理预览（待评估） ----------
+
+  /** 预览树：整理后的目录树 + 资料库节点 + 摘要与抽检计数（「之后」与应用结果同一次求值） */
+  organizePreview: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
+    taskRequest<OrganizePreviewTree>(cfg, `/organize/tasks/${encodeURIComponent(id)}/preview`, { signal }),
+  /** 节点明细：view = in | keep | out；节点 key 走 query 参数（key 含 / 与模型自拟字符） */
+  organizePreviewItems: (
+    cfg: AdminConfig,
+    id: string,
+    node: string,
+    view: "in" | "keep" | "out",
+    offset = 0,
+    signal?: AbortSignal,
+  ) => {
+    const p = new URLSearchParams({ node, view, limit: "25", offset: String(offset) });
+    return taskRequest<{ items: OrganizePreviewItem[]; total: number }>(
+      cfg,
+      `/organize/tasks/${encodeURIComponent(id)}/preview/items?${p}`,
+      { signal },
+    );
+  },
+  /** 随机抽检：服务端固定种子洗牌，刷新 / 换设备顺序不变，评过的不再出现 */
+  organizePreviewSample: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
+    taskRequest<{ items: OrganizePreviewItem[]; pool: number }>(
+      cfg,
+      `/organize/tasks/${encodeURIComponent(id)}/preview/sample?limit=10`,
+      { signal },
+    ),
+  /** 就绪度：预计可应用 N 条 · 预览期间已变化 M 条（应用时将跳过） */
+  organizeReadiness: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
+    taskRequest<OrganizeReadiness>(cfg, `/organize/tasks/${encodeURIComponent(id)}/readiness`, { signal }),
+  /** 逐条评估：verdict null = 撤销标记 */
+  organizeVerdict: (cfg: AdminConfig, id: string, itemId: string, verdict: "ok" | "wrong" | null) =>
+    taskRequest<{ task: OrganizeTask }>(cfg, `/organize/tasks/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}/verdict`, {
+      method: "PUT",
+      body: JSON.stringify({ verdict }),
+    }),
+  /** 目录级操作：拟新建节点 name / rejected（级联后代）；复用节点 rejected（不放进来） */
+  organizePreviewNodePatch: (cfg: AdminConfig, id: string, node: string, patch: { name?: string; rejected?: boolean }) =>
+    taskRequest<{ task: OrganizeTask }>(
+      cfg,
+      `/organize/tasks/${encodeURIComponent(id)}/preview/node?${new URLSearchParams({ node })}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+  /** 转资料分支开关：只影响本次预览（应用时转资料一律保留为书签） */
+  organizeReviewPatch: (cfg: AdminConfig, id: string, skipConverts: boolean) =>
+    taskRequest<{ task: OrganizeTask }>(cfg, `/organize/tasks/${encodeURIComponent(id)}/review`, {
+      method: "PATCH",
+      body: JSON.stringify({ skipConverts }),
+    }),
+  /** 应用：按已落库评估走既有提交阶段（202 回任务快照，随后进对话框看进度） */
+  organizeApply: (cfg: AdminConfig, id: string) =>
+    taskRequest<{ task: OrganizeTask }>(cfg, `/organize/tasks/${encodeURIComponent(id)}/apply`, { method: "POST", body: "{}" }),
+  /** 放弃预览：零变更，方案不再保留 */
+  organizeDiscard: (cfg: AdminConfig, id: string) =>
+    taskRequest<{ task: OrganizeTask }>(cfg, `/organize/tasks/${encodeURIComponent(id)}/discard`, { method: "POST", body: "{}" }),
 };

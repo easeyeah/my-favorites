@@ -1,6 +1,7 @@
 /**
- * D92 目录整理任务：真实服务端 + 管理台（匿名 fixture 3007；未配置模型 → 规则模式）。
- * 覆盖：显式入口发起 → 真实结果与计数 → 整次撤销 → 收起 ≠ 停止 → 零变更解释 → 整理记录找回。
+ * D92 目录整理任务 / D110 整理全部书签：真实服务端 + 管理台（匿名 fixture 3007；未配置模型 → 规则模式）。
+ * 覆盖：显式入口发起 → 真实结果与计数 → 整次撤销 → 收起 ≠ 停止 → 零变更解释 → 整理记录找回；
+ * 整理全部书签走同一任务弹窗（范围 = 全库），目录整理仍只管所选目录。
  * 断言以服务端真相（REST）为准，界面状态用可查询属性/文本等待收敛，不用固定等待促成通过。
  */
 import { test, expect, chromium, type Page } from "@playwright/test";
@@ -26,7 +27,7 @@ const folders = async (): Promise<FolderRow[]> => (await (await fetch(`${BASE}/a
 const bookmarks = async (): Promise<BmRow[]> => (await (await fetch(`${BASE}/api/v1/bookmarks`)).json()) as BmRow[];
 const tasks = async () =>
   (await (await fetch(`${BASE}/api/v1/organize/tasks`)).json()) as {
-    tasks: Array<{ id: string; status: string; moved: number; undo_status: string }>;
+    tasks: Array<{ id: string; status: string; moved: number; undo_status: string; scope?: string; folder_name?: string; moved_outside?: number }>;
     total: number;
     active: { id: string } | null;
   };
@@ -157,26 +158,58 @@ test("零变更：规则未命中时先解释原因并给出模型配置入口�
   await browser.close();
 });
 
-test("全库重分类（仍是旧同步流程）：结果与撤销按真实回执提示，未产生调整时显示服务端说明", async () => {
+test("整理全部书签（D110）：目录树底部入口走整理任务，归到全库唯一的同名目录并可整次撤销；目录整理仍只管所选目录", async () => {
+  // 「视频」目录只在「整库验收」之下存在（全库唯一）；别处还有一条命中视频规则的书签
+  await ingest([
+    { url: "https://youtube.com/watch?v=d110-seed", title: "视频种子", folderPath: ["整库验收", "视频"] },
+    { url: "https://youtube.com/watch?v=d110-outside", title: "别处的视频", folderPath: ["库外目录"] },
+    { url: "https://unknown-d110.example.com/x", title: "规则未命中", folderPath: ["库外目录"] },
+  ]);
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await page.goto(`${BASE}/#bookmarks`);
-  // 入口有两个（移动端 chips 隐藏 + 桌面端目录树底部），取可见的那个
-  await page.locator('button[title^="AI 重排整库目录"]:visible').click();
+  const tree = await folders();
+  const goal = tree.find((f) => f.name === "整库验收")!;
+  const video = tree.find((f) => f.name === "视频")!;
+  const outside = tree.find((f) => f.name === "库外目录")!;
 
-  // 第一轮：同一夹具里留有命中域名规则、尚未在「开发」目录的书签 → 产生调整，结果面板出现
-  await page.getByRole("button", { name: "开始重分类" }).click();
-  await expect(page.getByText("这一批的分类结果如下")).toBeVisible({ timeout: 15_000 });
+  // ① 目录整理：范围只有所选目录——弹窗写明范围，别处的同规则书签不被动到
+  await openFolder(page, "整库验收");
+  await page.locator("[data-organize-start]").click();
+  const dialog = page.locator("[data-organize-task]");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("[data-task-scope]")).toHaveAttribute("data-task-scope", "folder");
+  await expect(dialog.locator("[data-task-scope]")).toHaveText("整理「整库验收」");
+  await expect(dialog.locator("[data-task-status]")).toHaveAttribute("data-task-status", /^completed/, { timeout: 15_000 });
+  expect((await bookmarks()).find((b) => b.title === "别处的视频")!.folder_id).toBe(outside.id);
+  // 右上角「×」的隐藏文本也是「关闭」——限定取操作栏里的那个
+  await dialog.locator('[data-slot="dialog-footer"]').getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(dialog).toBeHidden();
 
-  // 再跑一次：已无书签可挪 → 未产生调整。显示服务端按真实结果生成的说明，不报错、也不说「结构很好」
-  await page.getByRole("button", { name: "再跑一次" }).click();
-  await expect(page.getByText(/未配置模型：仅应用规则分类/)).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText("库结构已经很好，无需调整")).toHaveCount(0);
+  // ② 整理全部书签：目录树底部入口 → 同一任务弹窗，范围是全库（旧的同步全库重分类面板已下线）
+  await expect(page.getByText("开始重分类")).toHaveCount(0);
+  const before = (await tasks()).total;
+  await page.locator("[data-organize-all]:visible").click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("[data-task-scope]")).toHaveAttribute("data-task-scope", "library");
+  await expect(dialog.locator("[data-task-scope]")).toHaveText("整理全部书签");
+  await expect(dialog.getByText(/来源：全部书签/)).toBeVisible();
+  await expect(dialog.locator("[data-task-status]")).toHaveAttribute("data-task-status", /^completed/, { timeout: 15_000 });
+  // 规则模式如实说明；明细写出完整去向；整库范围没有「目录外」
+  await expect(dialog.getByText(/已按本地规则与原型归位 \d+ 条/)).toBeVisible();
+  await expect(dialog.getByText("别处的视频", { exact: false })).toBeVisible();
+  expect((await bookmarks()).find((b) => b.title === "别处的视频")!.folder_id).toBe(video.id);
+  await expect(dialog.getByText("目录外")).toHaveCount(0);
+  const list = await tasks();
+  expect(list.total).toBe(before + 1);
+  expect(list.tasks[0]).toMatchObject({ scope: "library", folder_name: "全部书签", status: "completed_with_issues" });
+  expect(list.tasks[0]!.moved_outside).toBeUndefined();
 
-  // 撤销第一批：按真实回执数提示，不再一律说「书签全部回到原目录」
-  await page.getByRole("button", { name: "撤销这批" }).click();
-  await expect(page.getByText(/已撤销 \d+ 项（整理后被你改过的条目保留）|条目已有其他改动/)).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText(/重分类失败|撤销失败/)).toHaveCount(0);
+  // 整次撤销：跨目录的归位回到原位
+  await dialog.getByRole("button", { name: "撤销本次整理" }).click();
+  await expect(dialog.getByText(/已恢复 \d+ 条/)).toBeVisible({ timeout: 15_000 });
+  expect((await bookmarks()).find((b) => b.title === "别处的视频")!.folder_id).toBe(outside.id);
+  expect((await tasks()).tasks[0]!.undo_status).toBe("completed");
 
   await browser.close();
 });

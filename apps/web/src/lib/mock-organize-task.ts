@@ -1,13 +1,18 @@
 /**
  * D92 目录整理任务 · ?mock 演示桩
  *
- * 与服务端同契约（创建受理 / 快照 / 明细分页 / 目录与资料分类变化 / 停止 / 继续 / 撤销 / 门铃），
+ * 与服务端同契约（创建受理 / 快照 / 明细分页 / 目录与资料分类变化 / 停止 / 继续 / 撤销 / 门铃，
+ * 以及整理预览的待评估态：预览树 / 节点明细 / 抽检 / 就绪度 / 评估 / 应用 / 放弃），
  * 用定时器模拟「规划 → 分批提交 → 汇总」的真实推进：每个批次真正移动书签、建目录、转资料，
- * 不是只播一段永远成功的动画。停止只在批次边界生效（已提交的保留）；撤销恢复书签、资料保留。
+ * 不是只播一段永远成功的动画。停止只在批次边界生效（已提交的保留）；撤销恢复书签、资料保留；
+ * 预览任务规划后停在 review（零变更），应用 = 按评估结论快进既有提交。
  *
  * 不反向依赖 mock.ts（避免循环引用）——数据与 ID 生成经 env 注入。
  */
 import type {
+  OrganizePreviewItem,
+  OrganizePreviewNode,
+  OrganizePreviewTree,
   OrganizeTask,
   OrganizeTaskCategory,
   OrganizeTaskFolder,
@@ -50,6 +55,8 @@ export interface MockTaskDb {
 export interface MockTaskEnv {
   /** 每次取最新引用（mock 库的数组会被整体替换，不能缓存） */
   db: () => MockTaskDb;
+  /** D120 已有目录优先（默认关 = 全新分类，不与现有目录做复用） */
+  preferExistingDirs: boolean;
   nid: (prefix: string) => string;
   now: () => string;
 }
@@ -63,10 +70,10 @@ interface Plan {
   reason: string;
   /** D94：复用库内已有的其他目录（可在来源目录之外） */
   reuseId: string | null;
-  /** D94：与来源目录主题无关、库内又没有对应目录 → 新建顶级目录 */
+  /** D94：与来源目录主题无关、库内又没有对应目录 → 新建顶级目录（D110 整库范围没有来源目录：不复用的主题都建顶级） */
   top: boolean;
 }
-type MockItem = OrganizeTaskItem & { plan: Plan | null; fromFolder: string };
+type MockItem = OrganizeTaskItem & { plan: Plan | null; fromFolder: string; verdict?: 0 | 1 | null };
 interface Node {
   key: string;
   name: string;
@@ -82,8 +89,16 @@ interface MockTask extends OrganizeTask {
   nodes: Node[];
   cats: Array<{ path: string; existedBefore: boolean }>;
   versionId: string | null;
-  /** 来源目录子树的目录 ID 快照：落点不在其中 = 「目录外」 */
+  /** 来源目录子树的目录 ID 快照：落点不在其中 = 「目录外」（D110 整库范围恒为空：没有「目录外」） */
   sourceIds: string[];
+  /** 整理预览（待评估）：预览标记 / 抽检种子 / 转资料分支开关 / 显式否决与改名（只改方案，零书签变更） */
+  preview: boolean;
+  sampleSeed: number;
+  skipConvert: boolean;
+  verdictOk: number;
+  verdictWrong: number;
+  rejectedKeys: Set<string>;
+  renames: Map<string, string>;
 }
 
 const PAGE = 10;
@@ -135,14 +150,14 @@ function nameTokens(s: string): Set<string> {
  * 按标题/网址归纳主题；教程/文章类内容页转资料。
  * 落点（D94）：库内已有对应目录 → 跨根复用；没有且与来源目录名称无关 → 新建顶级目录；否则建在来源目录之下。
  */
-function planOf(b: MockBm, ctx: { db: MockTaskDb; rootName: string }): Plan {
+function planOf(b: MockBm, ctx: { db: MockTaskDb; rootName: string; preferExistingDirs: boolean }): Plan {
   const hit = TOPICS.find(([re]) => re.test(b.title) || re.test(b.url_canonical));
   const topic = hit?.[1] ?? "阅读与参考";
   if (CONTENT_RE.test(b.title) || CONTENT_RE.test(b.url_canonical)) {
     return { decision: "convert", key: null, category: `${topic}/教程与文章`, reason: "content_page", reuseId: null, top: false };
   }
   const sub = hit?.[2] && /rust\b|typescript|react|vue|css|前端|javascript/i.test(b.title) ? hit[2] : "";
-  const reuseName = REUSE_BY_TOPIC[topic];
+  const reuseName = ctx.preferExistingDirs ? REUSE_BY_TOPIC[topic] : undefined; // D120：默认全新分类不复用
   const reuse = sub || !reuseName ? undefined : ctx.db.folders.find((f) => f.name === reuseName && !f.is_system_inbox);
   const sourceTokens = nameTokens(ctx.rootName);
   const related = [...nameTokens(topic)].some((t) => sourceTokens.has(t));
@@ -154,6 +169,7 @@ function planOf(b: MockBm, ctx: { db: MockTaskDb; rootName: string }): Plan {
 
 /** 落点是否在来源目录之外（已创建/复用看目录 ID；未创建的看规划与父节点） */
 function outsideOf(t: MockTask, n: Node): boolean {
+  if (t.scope === "library") return false;
   if (n.id) return !t.sourceIds.includes(n.id);
   if (n.parentKey) {
     const parent = t.nodes.find((x) => x.key === n.parentKey);
@@ -179,6 +195,8 @@ function counts(t: MockTask) {
 
 function summary(t: MockTask, c: ReturnType<typeof counts>, remaining: number): string | null {
   if (ACTIVE(t)) return null;
+  // 待评估 / 已放弃没有「检查完成」的结论——界面按状态徽章呈现（与服务端 summarize 同口径）
+  if (t.status === "review" || t.status === "discarded") return null;
   if (t.status === "stopped") {
     return `已停止：已检查 ${t.total - remaining} / ${t.total}，剩余 ${remaining}；已归位 ${c.moved} 条、转资料 ${c.converted} 条`;
   }
@@ -200,18 +218,35 @@ function view(t: MockTask): OrganizeTask {
   const remaining = Math.max(0, t.total - (c.moved + c.converted + c.unchanged + skipped + c.failed));
   const movedKeys = new Set(t.items.filter((it) => it.decision === "moved").map((it) => it.plan?.key));
   const usedCats = new Set(t.items.filter((it) => it.decision === "converted").map((it) => it.plan?.category));
-  const movedOutside = t.items.filter((it) => {
+  // 整库范围没有「目录之外」
+  const movedOutside =
+    t.scope === "library"
+      ? 0
+      : t.items.filter((it) => {
     if (it.decision !== "moved" || !it.plan?.key) return false;
     const node = t.nodes.find((n) => n.key === it.plan?.key);
     return node ? outsideOf(t, node) : false;
   }).length;
+  const proposed =
+    t.status === "review"
+      ? (() => {
+          const p = { move: 0, convert: 0, keep: 0, skip: 0, fail: 0 };
+          for (const it of t.items) {
+            if (it.decision !== "remaining" || !it.plan) continue;
+            if (it.plan.decision === "move") p.move += 1;
+            else if (it.plan.decision === "convert") p.convert += 1;
+            else p.keep += 1;
+          }
+          return p;
+        })()
+      : undefined;
   return {
-    id: t.id, folder_id: t.folder_id, folder_name: t.folder_name, status: t.status, phase: t.phase,
+    id: t.id, scope: t.scope, folder_id: t.folder_id, folder_name: t.folder_name, status: t.status, phase: t.phase,
     phase_note: t.phase_note, mode: t.mode, total: t.total, checked: t.total - remaining, remaining,
     planned: t.items.filter((it) => it.decision === "remaining" && it.plan).length,
     moved: c.moved, moved_outside: movedOutside, converted: c.converted, new_materials: c.converted, reused_materials: 0,
     unchanged: c.unchanged, skipped, failed: c.failed, protected_count: t.protected_count,
-    excluded_archived: t.excluded_archived,
+    excluded_archived: t.excluded_archived, excluded_inbox: t.excluded_inbox,
     planned_new_folders: t.nodes.filter((n) => !n.reuseId).length,
     created_folders: t.nodes.filter((n) => n.id && !n.reuseId).length,
     reused_folders: t.nodes.filter((n) => n.reuseId && movedKeys.has(n.key)).length,
@@ -223,6 +258,8 @@ function view(t: MockTask): OrganizeTask {
     undo_status: t.undo_status, undo_restored: t.undo_restored, undo_kept: t.undo_kept, undo_categories: t.undo_categories,
     undo_folders: t.undo_folders, created_at: t.created_at, started_at: t.started_at, phase_at: t.phase_at,
     finished_at: t.finished_at, summary: summary(t, c, remaining),
+    preview: t.preview || undefined, review_ok: t.verdictOk, review_wrong: t.verdictWrong,
+    skip_convert: t.skipConvert || undefined, ...(proposed ? { proposed } : {}),
   };
 }
 
@@ -426,6 +463,361 @@ function runUndo(t: MockTask, env: MockTaskEnv): void {
   emitChange();
 }
 
+// ---------- 整理预览（待评估）：与服务端同一套有效决策 / 成组复算 / 抽检种子口径（§6.6 同契约） ----------
+
+function hostOfUrl(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/** 提交前重查（与服务端 itemStaleChecker 同口径的演示版）：移动/转资料/删除/隐私都在停放期间生效 */
+function mockStale(t: MockTask, it: MockItem, db: MockTaskDb): string | null {
+  const b = db.bookmarks.find((x) => x.id === it.bookmark_id);
+  if (!b) return "deleted_during_task";
+  if (b.status === "archived") return "archived_during_task";
+  if (b.materialized) return "converted_elsewhere";
+  if (b.is_private === 1) return "privacy_changed";
+  if (b.folder_id !== it.fromFolder) return "moved_during_task";
+  return null;
+}
+
+/** 显式否决 → 级联否决全部后代新建节点（复用后代不级联，与服务端 §5.1 同口径） */
+function cascadeRejected(t: MockTask): Set<string> {
+  const out = new Set(t.rejectedKeys);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const n of t.nodes) {
+      if (n.parentKey && out.has(n.parentKey) && !n.reuseId && !out.has(n.key)) {
+        out.add(n.key);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
+/** 改名并入：改名后的新建节点与同级现有目录同名 → 并入（预览树计数与应用 ensureNode 同一解析） */
+function mergedIntoMap(t: MockTask, db: MockTaskDb): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const n of t.nodes) {
+    const name = t.renames.get(n.key);
+    if (!name || n.reuseId) continue;
+    const parentId = n.parentKey
+      ? (t.nodes.find((x) => x.key === n.parentKey)?.reuseId ?? null)
+      : n.placement === "top"
+        ? null
+        : t.folder_id;
+    const hit = db.folders.find((f) => f.name === name && (f.parent_id ?? null) === (parentId ?? null) && !f.is_system_inbox);
+    if (hit) out.set(n.key, hit.id);
+  }
+  return out;
+}
+
+function effective(t: MockTask, it: MockItem, db: MockTaskDb, ctx: { rejected: Set<string>; below: Set<string> }): { execute: boolean; reason: string | null } {
+  if (it.decision !== "remaining") return { execute: false, reason: null };
+  const stale = mockStale(t, it, db);
+  if (stale) return { execute: false, reason: stale };
+  const plan = it.plan;
+  if (!plan) return { execute: false, reason: null };
+  if (plan.decision === "convert") {
+    if (t.skipConvert) return { execute: false, reason: "convert_skipped_in_preview" };
+    if (it.verdict === 0) return { execute: false, reason: "rejected_in_preview" };
+    return { execute: true, reason: null };
+  }
+  const key = plan.key ?? "";
+  if (ctx.rejected.has(key)) return { execute: false, reason: "folder_rejected_in_preview" };
+  if (ctx.below.has(key)) return { execute: false, reason: "too_few_after_review" };
+  if (it.verdict === 0) return { execute: false, reason: "rejected_in_preview" };
+  return { execute: true, reason: null };
+}
+
+/** 复算只收缩、不改道（§5.2）：剔除后不足成组门槛的新目录不建、成员保留原位 */
+function reviewContext(t: MockTask, db: MockTaskDb): { rejected: Set<string>; below: Set<string>; merged: Map<string, string>; inflow: Map<string, number>; applicable: number; pool: number; counts: { move: number; convert: number; keep: number } } {
+  const rejected = cascadeRejected(t);
+  const merged = mergedIntoMap(t, db);
+  const inflow = new Map<string, number>();
+  const counts = { move: 0, convert: 0, keep: 0 };
+  let applicable = 0;
+  let pool = 0;
+  // 先算 merged（改名并入的节点视同复用，不受成组门槛限制）
+  const probe = { rejected, below: new Set<string>() };
+  for (const it of t.items) {
+    if (it.decision !== "remaining") continue;
+    const stale = mockStale(t, it, db);
+    if (stale) continue;
+    const plan = it.plan;
+    if (!plan) continue;
+    if (plan.decision === "move") {
+      const key = plan.key ?? "";
+      const e = effective(t, it, db, { ...probe, below: merged.has(key) ? new Set() : new Set(["__never__"]) });
+      if (!e.execute) continue;
+      inflow.set(key, (inflow.get(key) ?? 0) + 1);
+    }
+  }
+  // 成组门槛复算（先二级后一级；不回流、不合并空壳）
+  const alive = new Set(
+    t.nodes.filter((n) => !n.reuseId && !rejected.has(n.key) && !merged.has(n.key)).map((n) => n.key),
+  );
+  for (const n of t.nodes) {
+    if (n.parentKey && alive.has(n.key) && (inflow.get(n.key) ?? 0) < MIN_NEW_FOLDER_ITEMS) alive.delete(n.key);
+  }
+  for (const n of t.nodes) {
+    if (!n.parentKey || !alive.has(n.key)) continue;
+    const subs = t.nodes.filter((x) => x.parentKey === n.key && alive.has(x.key)).length;
+    if ((inflow.get(n.key) ?? 0) < MIN_NEW_FOLDER_ITEMS && subs === 0) alive.delete(n.key);
+  }
+  const below = new Set(
+    t.nodes.filter((n) => !n.reuseId && !merged.has(n.key) && !alive.has(n.key) && !rejected.has(n.key)).map((n) => n.key),
+  );
+  const full = { rejected, below, merged };
+  for (const it of t.items) {
+    if (it.decision !== "remaining") continue;
+    const plan = it.plan;
+    if (!plan || (plan.decision !== "move" && plan.decision !== "convert")) {
+      counts.keep += 1;
+      continue;
+    }
+    const e = effective(t, it, db, full);
+    if (e.execute) {
+      if (plan.decision === "move") counts.move += 1;
+      else counts.convert += 1;
+      applicable += 1;
+      if ((it.verdict ?? null) === null) pool += 1;
+    } else {
+      counts.keep += 1;
+    }
+  }
+  return { rejected, below, merged, inflow, applicable, pool, counts };
+}
+
+function previewRow(t: MockTask, db: MockTaskDb, it: MockItem, action: OrganizePreviewItem["action"], toPath: string | null, ctx: ReturnType<typeof reviewContext>): OrganizePreviewItem {
+  const b = db.bookmarks.find((x) => x.id === it.bookmark_id);
+  const e = effective(t, it, db, ctx);
+  return {
+    itemId: it.id,
+    bookmarkId: it.bookmark_id,
+    title: b?.title ?? it.title ?? "",
+    host: hostOfUrl(b?.url_canonical ?? ""),
+    favicon_url: null,
+    action,
+    fromPath: b ? pathOf(db, b.folder_id, "") : null,
+    toPath,
+    reason: e.reason ?? it.plan?.reason ?? it.reason,
+    verdict: it.verdict ?? null,
+    stale: mockStale(t, it, db),
+  };
+}
+
+function mockPreviewTree(t: MockTask, env: MockTaskEnv): OrganizePreviewTree & { task: OrganizeTask } {
+  const db = env.db();
+  const ctx = reviewContext(t, db);
+  const counts = new Map<string, number>();
+  for (const b of db.bookmarks) {
+    if (b.materialized || b.status === "archived") continue;
+    counts.set(b.folder_id, (counts.get(b.folder_id) ?? 0) + 1);
+  }
+  const nodeName = (key: string): string => t.renames.get(key) ?? t.nodes.find((n) => n.key === key)?.name ?? key;
+  const inflowFolder = new Map<string, number>();
+  for (const [key, c] of ctx.inflow) {
+    const resolved = t.nodes.find((n) => n.key === key)?.reuseId ?? ctx.merged.get(key);
+    if (resolved) inflowFolder.set(resolved, (inflowFolder.get(resolved) ?? 0) + c);
+  }
+  const outFolder = new Map<string, number>();
+  for (const it of t.items) {
+    if (it.decision !== "remaining") continue;
+    if (!it.plan || (it.plan.decision !== "move" && it.plan.decision !== "convert")) continue;
+    if (!effective(t, it, db, ctx).execute) continue;
+    const b = db.bookmarks.find((x) => x.id === it.bookmark_id);
+    if (b) outFolder.set(b.folder_id, (outFolder.get(b.folder_id) ?? 0) + 1);
+  }
+  const entities = new Map<string, OrganizePreviewNode>();
+  const folderNode = (id: string): OrganizePreviewNode => {
+    const hit = entities.get(`f:${id}`);
+    if (hit) return hit;
+    const row = db.folders.find((f) => f.id === id);
+    const pIn = inflowFolder.get(id) ?? 0;
+    const pOut = outFolder.get(id) ?? 0;
+    const node: OrganizePreviewNode = {
+      key: `f:${id}`, kind: "folder", name: row?.name ?? "", path: pathOf(db, id, ""),
+      outside: t.scope === "folder" && id !== t.folder_id && !t.sourceIds.includes(id),
+      rejected: false, belowThreshold: false,
+      now: counts.get(id) ?? 0, after: (counts.get(id) ?? 0) - pOut + pIn,
+      plannedIn: pIn, plannedOut: pOut, children: [],
+      ...(t.nodes.find((n) => n.reuseId === id) ? { planKey: t.nodes.find((n) => n.reuseId === id)!.key } : {}),
+    };
+    entities.set(`f:${id}`, node);
+    return node;
+  };
+  const newNode = (key: string): OrganizePreviewNode => {
+    const hit = entities.get(`n:${key}`);
+    if (hit) return hit;
+    const n = t.nodes.find((x) => x.key === key)!;
+    const pIn = ctx.inflow.get(key) ?? 0;
+    const rejected = ctx.rejected.has(key);
+    const below = ctx.below.has(key);
+    const node: OrganizePreviewNode = {
+      key: `n:${key}`, kind: "new", name: nodeName(key),
+      path: newMockPath(t, db, key), outside: outsideOf(t, n),
+      rejected, belowThreshold: below, now: 0,
+      after: rejected || below ? 0 : pIn, plannedIn: pIn, plannedOut: 0, children: [],
+    };
+    entities.set(`n:${key}`, node);
+    return node;
+  };
+  // 现有目录树：目录范围 = 来源子树；整库 = 全部普通目录（收纳盒与「私人收藏」不参与）
+  const inTree = new Set<string>();
+  if (t.scope === "folder") {
+    inTree.add(t.folder_id);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const f of db.folders) {
+        if (f.parent_id && inTree.has(f.parent_id) && !inTree.has(f.id)) {
+          inTree.add(f.id);
+          grew = true;
+        }
+      }
+    }
+  } else {
+    const excluded = new Set<string>();
+    for (const f of db.folders) if (f.is_system_inbox === 1 || f.name === "私人收藏") {
+      excluded.add(f.id);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const g of db.folders) {
+          if (g.parent_id && (excluded.has(g.parent_id) || g.parent_id === f.id) && !excluded.has(g.id)) {
+            excluded.add(g.id);
+            grew = true;
+          }
+        }
+      }
+    }
+    for (const f of db.folders) if (!excluded.has(f.id)) inTree.add(f.id);
+  }
+  const assemble = (folderId: string): OrganizePreviewNode => {
+    const node = folderNode(folderId);
+    const childFolders = db.folders.filter((f) => f.parent_id === folderId && inTree.has(f.id)).map((f) => `f:${f.id}`);
+    const childNews = t.nodes.filter((n) => {
+      if (!n.parentKey) {
+        // 一级新建：目录范围 inside 挂来源根；整库 under 挂指定现有目录（由 reuseId 挂接）
+        return t.scope === "folder" && n.placement !== "top" && !n.reuseId && !ctx.merged.has(n.key);
+      }
+      const parent = t.nodes.find((x) => x.key === n.parentKey);
+      return parent?.reuseId === folderId && !ctx.merged.has(n.key);
+    }).map((n) => `n:${n.key}`);
+    node.children = [...childFolders.map(assemble), ...childNews.map(newNode)];
+    return node;
+  };
+  const tree: OrganizePreviewNode[] =
+    t.scope === "folder"
+      ? [assemble(t.folder_id)]
+      : db.folders.filter((f) => !f.parent_id && inTree.has(f.id)).map((f) => assemble(f.id));
+  // 整库范围：一级新建全部挂顶级（演示桩的规划不产生 under）；「目录外」组（目录范围）
+  const outside: OrganizePreviewNode[] = [];
+  for (const n of t.nodes) {
+    if (n.parentKey || n.reuseId || ctx.merged.has(n.key)) continue;
+    if (t.scope === "library") {
+      tree.push(newNode(n.key));
+      continue;
+    }
+    if (n.placement === "top") outside.push(newNode(n.key));
+  }
+  // 复用节点未在树上的（目录范围落在来源之外）：进「目录外」组
+  if (t.scope === "folder") {
+    for (const n of t.nodes) {
+      if (!n.reuseId || n.parentKey || t.sourceIds.includes(n.reuseId) || entities.get(`f:${n.reuseId}`)) continue;
+      outside.push(folderNode(n.reuseId));
+    }
+  }
+  const converts = new Map<string, number>();
+  for (const it of t.items) {
+    if (it.decision !== "remaining" || it.plan?.decision !== "convert") continue;
+    if (!effective(t, it, db, ctx).execute || !it.plan.category) continue;
+    converts.set(it.plan.category, (converts.get(it.plan.category) ?? 0) + 1);
+  }
+  const convertTotal = [...converts.values()].reduce((a, b) => a + b, 0);
+  const materials: OrganizePreviewNode = {
+    key: "materials", kind: "materials", name: "资料库", path: "资料",
+    outside: false, rejected: false, belowThreshold: false,
+    now: 0, after: convertTotal, plannedIn: convertTotal, plannedOut: 0,
+    children: [...converts.entries()].map(([p, c]) => ({
+      key: `c:${p}`, kind: "category" as const, name: p.split("/").pop() ?? p, path: p.split("/").join(" / "),
+      outside: false, rejected: false, belowThreshold: false,
+      now: 0, after: c, plannedIn: c, plannedOut: 0, children: [],
+    })),
+  };
+  let newFolders = 0;
+  let reusedFolders = 0;
+  for (const n of t.nodes) {
+    if (n.reuseId) {
+      if (!ctx.rejected.has(n.key)) reusedFolders += 1;
+      continue;
+    }
+    if (ctx.merged.has(n.key)) {
+      reusedFolders += 1;
+      continue;
+    }
+    if (!ctx.rejected.has(n.key) && !ctx.below.has(n.key)) newFolders += 1;
+  }
+  return {
+    task: view(t),
+    summary: { move: ctx.counts.move, convert: ctx.counts.convert, keep: ctx.counts.keep, newFolders, reusedFolders },
+    verdict: { ok: t.verdictOk, wrong: t.verdictWrong, pool: ctx.pool },
+    skipConverts: t.skipConvert,
+    tree, outside, materials,
+  };
+}
+
+function newMockPath(t: MockTask, db: MockTaskDb, key: string): string {
+  const n = t.nodes.find((x) => x.key === key);
+  if (!n) return key;
+  const name = t.renames.get(key) ?? n.name;
+  if (n.parentKey) return `${newMockPath(t, db, n.parentKey)} / ${name}`;
+  if (n.placement === "top") return name;
+  return `${t.folder_name} / ${name}`;
+}
+
+function recountVerdicts(t: MockTask): void {
+  t.verdictOk = t.items.filter((x) => x.verdict === 1).length;
+  t.verdictWrong = t.items.filter((x) => x.verdict === 0).length;
+  touch(t);
+}
+
+/** 抽检确定性：固定种子 + 条目 id 的 FNV 散列做全序（与服务端同算法） */
+function mockSampleKey(seed: number, itemId: string): number {
+  let h = (0x811c9dc5 ^ seed) >>> 0;
+  for (let i = 0; i < itemId.length; i++) {
+    h ^= itemId.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function mockSample(t: MockTask, env: MockTaskEnv, limit: number): { items: OrganizePreviewItem[]; pool: number } {
+  const db = env.db();
+  const ctx = reviewContext(t, db);
+  const pool: Array<{ it: MockItem; k: number }> = [];
+  for (const it of t.items) {
+    if (it.decision !== "remaining" || it.verdict !== null) continue;
+    if (!it.plan || (it.plan.decision !== "move" && it.plan.decision !== "convert")) continue;
+    if (!effective(t, it, db, ctx).execute) continue;
+    if (mockStale(t, it, db)) continue;
+    pool.push({ it, k: mockSampleKey(t.sampleSeed, it.id) });
+  }
+  pool.sort((a, b) => a.k - b.k || (a.it.id < b.it.id ? -1 : 1));
+  const items = pool.slice(0, Math.max(1, limit)).map(({ it }) =>
+    it.plan!.decision === "convert"
+      ? previewRow(t, db, it, "convert", `资料 / ${(it.plan!.category ?? "").split("/").join(" / ")}`, ctx)
+      : previewRow(t, db, it, "out", newMockPath(t, db, it.plan!.key ?? ""), ctx),
+  );
+  return { items, pool: pool.length };
+}
+
 // ---------- 路由 ----------
 
 /** 返回 null = 不是本模块处理的路径；undefined = 路径匹配但方法不支持 */
@@ -455,27 +847,40 @@ export function mockOrganizeTask(
 
   // 创建即受理；同幂等键回同一任务；已有活动任务回它而不并行
   if (method === "POST" && seg.length === 2) {
-    const body = (ctx.body ?? {}) as { folderId?: string; requestId?: string };
+    const body = (ctx.body ?? {}) as { folderId?: string; scope?: string; requestId?: string; preview?: boolean };
+    const scope = body.scope ?? "folder";
+    if (scope !== "folder" && scope !== "library") return { error: "invalid_scope" };
     const db = env.db();
-    const root = db.folders.find((f) => f.id === body.folderId && !f.is_system_inbox);
-    if (!root) return { error: "folder_not_found" };
+    // D110：整库范围没有来源目录；范围 = 全部有效书签，收纳盒与「私人收藏」及其后代不参与
+    const root = scope === "folder" ? db.folders.find((f) => f.id === body.folderId && !f.is_system_inbox) : null;
+    if (!root && scope === "folder") return { error: "folder_not_found" };
+    const subtreeOf = (seed: (f: MockFolder) => boolean): Set<string> => {
+      const ids = new Set<string>(db.folders.filter(seed).map((f) => f.id));
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const f of db.folders) {
+          if (f.parent_id && ids.has(f.parent_id) && !ids.has(f.id)) {
+            ids.add(f.id);
+            grew = true;
+          }
+        }
+      }
+      return ids;
+    };
     const mine = [...tasks.values()].find((x) => x.requestId === String(body.requestId ?? ""));
     if (mine) return { task: view(mine), created: false, existing: false };
     const active = [...tasks.values()].find(ACTIVE);
     if (active) return { task: view(active), created: false, existing: true };
 
-    // 范围快照：目录及全部后代；已转资料/归档排除，私密只计数
-    const ids = new Set<string>([root.id]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const f of db.folders) {
-        if (f.parent_id && ids.has(f.parent_id) && !ids.has(f.id) && !f.is_system_inbox) {
-          ids.add(f.id);
-          grew = true;
-        }
-      }
-    }
+    // 范围快照：目录整理 = 目录及全部后代；整库整理 = 全部有效书签（收纳盒、私人收藏除外）。已转资料/归档排除，私密只计数
+    const library = scope === "library";
+    const ids = library ? new Set<string>() : subtreeOf((f) => f.id === root!.id);
+    const excludedFolderIds = library ? subtreeOf((f) => f.is_system_inbox === 1 || f.name === "私人收藏") : new Set<string>();
+    const inboxIds = library ? subtreeOf((f) => f.is_system_inbox === 1) : new Set<string>();
+    const inScope = (b: MockBm): boolean => (library ? !excludedFolderIds.has(b.folder_id) : ids.has(b.folder_id));
+    const isLive = (b: MockBm): boolean => !b.materialized && b.status !== "archived";
+    const excludedInbox = library ? db.bookmarks.filter((b) => isLive(b) && inboxIds.has(b.folder_id)).length : 0;
     const ts = env.now();
     const items: MockItem[] = [];
     let protectedCount = 0;
@@ -483,7 +888,7 @@ export function mockOrganizeTask(
     const nodeKeys = new Set<string>();
     const catSet = new Set<string>();
     for (const b of db.bookmarks) {
-      if (!ids.has(b.folder_id)) continue;
+      if (!inScope(b)) continue;
       if (b.materialized || b.status === "archived") {
         excluded++;
         continue;
@@ -492,7 +897,7 @@ export function mockOrganizeTask(
         protectedCount++;
         continue;
       }
-      const plan = planOf(b, { db, rootName: root.name });
+      const plan = planOf(b, { db, rootName: root?.name ?? "", preferExistingDirs: env.preferExistingDirs });
       if (plan.key) {
         nodeKeys.add(plan.key);
         if (plan.key.startsWith("s:")) nodeKeys.add(`t:${plan.key.slice(2).split("/")[0]}`);
@@ -502,7 +907,7 @@ export function mockOrganizeTask(
         from_path: null, to_path: null, category_path: null, batch: null, updated_at: ts, plan, fromFolder: b.folder_id,
       });
     }
-    if (items.length === 0) return { error: "empty_scope" };
+    if (items.length === 0) return { error: "empty_scope", hint: library ? "书签库里没有可整理的书签" : "目录内没有可整理的书签" };
     const nodes: Node[] = [...nodeKeys].map((key) => {
       const isSub = key.startsWith("s:");
       const name = isSub ? key.slice(2).split("/")[1]! : key.slice(2);
@@ -541,9 +946,23 @@ export function mockOrganizeTask(
     }
     const keptNodes = nodes.filter((n) => alive.has(n.key));
     const existingCats = new Set(db.materials.map((m) => m.category).filter(Boolean) as string[]);
+    // 整理预览：同范围已有待评估预览被新预览取代（§3.9，与服务端同口径）
+    const preview = body.preview === true;
+    if (preview) {
+      for (const pt of tasks.values()) {
+        if (pt.status === "review" && pt.scope === scope && pt.folder_id === (root?.id ?? "")) {
+          pt.status = "discarded";
+          pt.error = "preview_superseded";
+          pt.finished_at = env.now();
+          pt.can_continue = false;
+          touch(pt);
+        }
+      }
+    }
     const task: MockTask = {
-      id: env.nid("task"), requestId: String(body.requestId ?? ""), folder_id: root.id, folder_name: root.name,
-      status: "running", phase: "plan", phase_note: `正在归纳内容主题 · 0 / ${items.length}`, mode: "ai",
+      id: env.nid("task"), requestId: String(body.requestId ?? ""), scope, folder_id: root?.id ?? "", folder_name: root?.name ?? "全部书签",
+      excluded_inbox: excludedInbox,
+      status: "running", phase: "plan", phase_note: `${library ? "正在归纳全库内容主题" : "正在归纳内容主题"} · 0 / ${items.length}`, mode: "ai",
       total: items.length + protectedCount, checked: 0, remaining: items.length + protectedCount, planned: 0,
       moved: 0, moved_outside: 0, converted: 0, new_materials: 0, reused_materials: 0, unchanged: 0, skipped: protectedCount, failed: 0,
       protected_count: protectedCount, excluded_archived: excluded,
@@ -553,18 +972,26 @@ export function mockOrganizeTask(
       undo_categories: 0, undo_folders: 0, created_at: ts, started_at: ts, phase_at: ts, finished_at: null,
       summary: null, items, nodes: keptNodes, cats: [...catSet].map((c) => ({ path: c, existedBefore: existingCats.has(c) })),
       versionId: null, sourceIds: [...ids],
+      preview, sampleSeed: Math.floor(Math.random() * 2_147_483_647) + 1, skipConvert: false,
+      verdictOk: 0, verdictWrong: 0, rejectedKeys: new Set<string>(), renames: new Map<string, string>(),
     };
     tasks.set(task.id, task);
-    // 规划阶段：逐批「归纳」（演示态只推进计数，结论已在上面落定）→ 提交阶段
+    // 规划阶段：逐批「归纳」（演示态只推进计数，结论已在上面落定）→ 提交阶段；
+    // 预览任务规划完成停在待评估（零变更，§6.6 与服务端同分流）
     let planned = 0;
     const planStep = (x: MockTask): void => {
       if (x.status === "stopping") return finish(x, env);
       planned = Math.min(x.items.length, planned + 6);
       x.planned = planned;
-      x.phase_note = `正在归纳内容主题 · ${planned} / ${x.items.length}`;
+      x.phase_note = `${library ? "正在归纳全库内容主题" : "正在归纳内容主题"} · ${planned} / ${x.items.length}`;
       touch(x);
       if (planned < x.items.length) schedule(x, planStep, 420);
-      else {
+      else if (x.preview && x.items.some((it) => it.decision === "remaining" && it.plan && (it.plan.decision === "move" || it.plan.decision === "convert"))) {
+        x.status = "review";
+        x.phase = "done";
+        x.phase_note = null;
+        touch(x);
+      } else {
         x.phase = "commit";
         x.phase_note = "正在归位与转换";
         touch(x);
@@ -578,11 +1005,209 @@ export function mockOrganizeTask(
   if (method === "GET" && seg.length === 2) {
     const all = [...tasks.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
     const active = all.find(ACTIVE);
-    return { tasks: all.slice(offset, offset + limit).map(view), total: all.length, active: active ? { id: active.id } : null };
+    const review = all.find((x) => x.status === "review");
+    return {
+      tasks: all.slice(offset, offset + limit).map(view),
+      total: all.length,
+      active: active ? { id: active.id } : null,
+      review: review ? { id: review.id } : null,
+    };
   }
   if (!t) return undefined;
 
   if (method === "GET" && seg.length === 3) return { task: view(t) };
+
+  // ---------- 整理预览（待评估；节点 key 走 query 参数，与服务端同口径） ----------
+  if (method === "GET" && seg[3] === "preview" && seg.length === 4) {
+    if (t.status !== "review" || !t.preview) return { error: "task_not_in_review" };
+    return mockPreviewTree(t, env);
+  }
+  if (method === "GET" && seg[3] === "preview" && seg[4] === "items") {
+    if (t.status !== "review") return { error: "task_not_in_review" };
+    const node = ctx.query.get("node") ?? "";
+    const view = (ctx.query.get("view") ?? "in") as "in" | "keep" | "out";
+    const db = env.db();
+    const rc = reviewContext(t, db);
+    let rows: OrganizePreviewItem[] = [];
+    if (node === "materials" || node.startsWith("c:")) {
+      const category = node.startsWith("c:") ? node.slice(2) : null;
+      const converts = t.items.filter(
+        (it): it is MockItem & { plan: Plan & { decision: "convert" } } =>
+          it.decision === "remaining" && it.plan?.decision === "convert" && (category === null || it.plan.category === category),
+      );
+      rows = converts
+        .filter((it) => effective(t, it, db, rc).execute)
+        .map((it) => previewRow(t, db, it, "convert", `资料 / ${(it.plan.category ?? "").split("/").join(" / ")}`, rc));
+    } else if (node.startsWith("n:")) {
+      const key = node.slice(2);
+      if (!t.nodes.some((n) => n.key === key)) return { error: "preview_node_not_found" };
+      const dropped = rc.rejected.has(key) || rc.below.has(key);
+      if (view === "in" && !dropped) {
+        const moves = t.items.filter(
+          (it): it is MockItem & { plan: Plan & { decision: "move"; key: string } } =>
+            it.decision === "remaining" && it.plan?.decision === "move" && it.plan.key === key,
+        );
+        rows = moves
+          .filter((it) => effective(t, it, db, rc).execute)
+          .map((it) => previewRow(t, db, it, "in", newMockPath(t, db, key), rc));
+      } else if (view === "keep" && dropped) {
+        const moves = t.items.filter(
+          (it): it is MockItem & { plan: Plan & { decision: "move"; key: string } } =>
+            it.decision === "remaining" && it.plan?.decision === "move" && it.plan.key === key,
+        );
+        rows = moves.map((it) => previewRow(t, db, it, "keep", null, rc));
+      }
+    } else if (node.startsWith("f:")) {
+      const folderId = node.slice(2);
+      const keysHere = new Set(
+        t.nodes.filter((n) => n.reuseId === folderId || rc.merged.get(n.key) === folderId).map((n) => n.key),
+      );
+      const currentIn = (bid: string): boolean => db.bookmarks.find((x) => x.id === bid)?.folder_id === folderId;
+      if (view === "in") {
+        const moves = t.items.filter(
+          (it): it is MockItem & { plan: Plan & { decision: "move"; key: string } } =>
+            it.decision === "remaining" && it.plan?.decision === "move" && it.plan.key !== null && keysHere.has(it.plan.key),
+        );
+        rows = moves
+          .filter((it) => effective(t, it, db, rc).execute)
+          .map((it) => previewRow(t, db, it, "in", pathOf(db, folderId, ""), rc));
+      } else if (view === "out") {
+        const actions = t.items.filter((it) => {
+          if (it.decision !== "remaining" || !it.plan) return false;
+          if (!effective(t, it, db, rc).execute) return false;
+          if (!currentIn(it.bookmark_id)) return false;
+          if (it.plan.decision === "convert") return true;
+          if (it.plan.decision !== "move") return false;
+          const resolved = t.nodes.find((n) => n.key === it.plan?.key)?.reuseId ?? rc.merged.get(it.plan.key ?? "");
+          return resolved !== folderId;
+        });
+        rows = actions.map((it) =>
+          it.plan!.decision === "convert"
+            ? previewRow(t, db, it, "convert", `资料 / ${(it.plan!.category ?? "").split("/").join(" / ")}`, rc)
+            : previewRow(t, db, it, "out", newMockPath(t, db, it.plan!.key ?? ""), rc),
+        );
+      } else {
+        const outIds = new Set(
+          t.items
+            .filter((it) => it.decision === "remaining" && it.plan && effective(t, it, db, rc).execute && currentIn(it.bookmark_id))
+            .map((it) => it.bookmark_id),
+        );
+        rows = db.bookmarks
+          .filter((b) => b.folder_id === folderId && !b.materialized && b.status !== "archived" && !outIds.has(b.id))
+          .map((b) => {
+            const it = t.items.find((x) => x.bookmark_id === b.id);
+            return it
+              ? previewRow(t, db, it, "keep", null, rc)
+              : {
+                itemId: null, bookmarkId: b.id, title: b.title, host: hostOfUrl(b.url_canonical), favicon_url: null,
+                action: "keep" as const, fromPath: null, toPath: null, reason: null, verdict: null, stale: null,
+              };
+          });
+      }
+    } else {
+      return { error: "preview_node_not_found" };
+    }
+    return { items: rows.slice(offset, offset + limit), total: rows.length };
+  }
+  if (method === "GET" && seg[3] === "preview" && seg[4] === "sample") {
+    if (t.status !== "review") return { error: "task_not_in_review" };
+    return mockSample(t, env, limit);
+  }
+  if (method === "GET" && seg[3] === "readiness") {
+    if (t.status !== "review") return { error: "task_not_in_review" };
+    const db = env.db();
+    const ctx = reviewContext(t, db);
+    const byReason = new Map<string, number>();
+    for (const it of t.items) {
+      const s = mockStale(t, it, db);
+      if (s) byReason.set(s, (byReason.get(s) ?? 0) + 1);
+    }
+    return {
+      applicable: ctx.applicable,
+      stale: [...byReason.entries()].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count),
+      rootMissing: t.scope === "folder" && !db.folders.some((f) => f.id === t.folder_id),
+    };
+  }
+  if (method === "PUT" && seg[3] === "items" && seg[5] === "verdict") {
+    if (t.status !== "review") return { error: "task_not_in_review" };
+    const it = t.items.find((x) => x.id === seg[4]);
+    if (!it) return { error: "item_not_found" };
+    if (it.plan?.decision !== "move" && it.plan?.decision !== "convert") return { error: "not_action_item" };
+    const raw = (ctx.body as { verdict?: string | null } | undefined)?.verdict ?? null;
+    it.verdict = raw === "ok" ? 1 : raw === "wrong" ? 0 : null;
+    recountVerdicts(t);
+    return { task: view(t) };
+  }
+  if (method === "PATCH" && seg[3] === "preview" && seg[4] === "node") {
+    if (t.status !== "review") return { error: "task_not_in_review" };
+    const rawKey = ctx.query.get("node") ?? "";
+    // D115：与服务端 patchPreviewNode 同口径——预览树 key（n: 前缀）与计划 key 都接受
+    const key = rawKey.startsWith("n:") ? rawKey.slice(2) : rawKey;
+    const node = t.nodes.find((n) => n.key === key);
+    if (!node) return { error: "preview_node_not_found" };
+    const body = (ctx.body ?? {}) as { name?: string; rejected?: boolean };
+    if (body.name !== undefined) {
+      if (node.reuseId) return { error: "rename_only_new" };
+      const name = String(body.name).replace(/[/\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 64);
+      if (!name) return { error: "invalid_name" };
+      t.renames.set(key, name);
+      node.name = name;
+    }
+    if (body.rejected !== undefined) {
+      const seed = new Set(t.rejectedKeys);
+      if (body.rejected) seed.add(key);
+      else seed.delete(key);
+      t.rejectedKeys = seed;
+    }
+    touch(t);
+    return { task: view(t) };
+  }
+  if (method === "PATCH" && seg[3] === "review") {
+    if (t.status !== "review") return { error: "task_not_in_review" };
+    t.skipConvert = ((ctx.body as { skipConverts?: boolean } | undefined)?.skipConverts) === true;
+    touch(t);
+    return { task: view(t) };
+  }
+  if (method === "POST" && seg[3] === "apply") {
+    if (t.status !== "review" || !t.preview) return { error: "task_not_in_review" };
+    if ([...tasks.values()].some(ACTIVE)) return { error: "organize_task_active" };
+    const db = env.db();
+    if (t.scope === "folder" && !db.folders.some((f) => f.id === t.folder_id)) return { error: "root_folder_missing" };
+    // 应用前改写：被否决条目的方案清掉（提交阶段按 keep 收尾），可应用的照方案快进既有提交
+    const ctx = reviewContext(t, db);
+    let applicable = 0;
+    for (const it of t.items) {
+      if (it.decision !== "remaining" || !it.plan) continue;
+      if (it.plan.decision !== "move" && it.plan.decision !== "convert") continue;
+      if (mockStale(t, it, db)) continue;
+      const e = effective(t, it, db, ctx);
+      if (e.execute) {
+        applicable += 1;
+        continue;
+      }
+      if (e.reason) {
+        it.plan = null;
+        it.reason = e.reason;
+      }
+    }
+    if (applicable === 0) return { error: "nothing_to_apply", hint: "没有可应用的调整——所有建议都被否决或已失效" };
+    t.status = "running";
+    t.phase = "commit";
+    t.finished_at = null;
+    t.phase_note = "正在归位与转换";
+    touch(t);
+    schedule(t, (y) => commitBatch(y, env), 500);
+    return { task: view(t) };
+  }
+  if (method === "POST" && seg[3] === "discard") {
+    if (t.status !== "review") return { error: "task_not_in_review" };
+    t.status = "discarded";
+    t.error = "preview_discarded";
+    t.finished_at = env.now();
+    t.can_continue = false;
+    touch(t);
+    return { task: view(t) };
+  }
 
   if (method === "GET" && seg[3] === "items") {
     const map: Record<string, string[]> = {
@@ -602,7 +1227,7 @@ export function mockOrganizeTask(
     // 未创建的节点按规划推算完整路径：顶级主题只写主题名，其余从被整理目录写起（与服务端同口径）
     const plannedPath = (n: Node): string => {
       if (n.id) return pathOf(env.db(), n.id, t.folder_id);
-      if (!n.parentKey) return n.placement === "top" ? n.name : `${t.folder_name} / ${n.name}`;
+      if (!n.parentKey) return n.placement === "top" || t.scope === "library" ? n.name : `${t.folder_name} / ${n.name}`;
       const parent = t.nodes.find((x) => x.key === n.parentKey);
       return parent ? `${plannedPath(parent)} / ${n.name}` : n.name;
     };
@@ -639,6 +1264,7 @@ export function mockOrganizeTask(
   }
 
   if (method === "POST" && seg[3] === "continue") {
+    if (t.status === "review") return { error: "task_not_in_review" };
     if (ACTIVE(t) || t.status === "stopping") return { error: "task_active" };
     if (t.undo_status !== "none") return { error: "task_undo_started" };
     const mode = (ctx.body as { mode?: string } | undefined)?.mode === "failed" ? "failed" : "remaining";

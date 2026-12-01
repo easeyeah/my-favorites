@@ -11,6 +11,7 @@ import {
     BookMarked,
     Check,
     ChevronRight,
+    Eye,
     Folder,
     FolderOpen,
     FolderInput,
@@ -49,10 +50,11 @@ import {
     RowsSkeleton,
     toast,
 } from '@/components/shared'
-import { CheckupSection, DupSection, HistorySection, HistoryTrigger, ReorgButton, ReorgSection } from '@/components/TidyPanel'
+import { CheckupSection, DupSection, HistorySection, HistoryTrigger, OrganizeAllButton } from '@/components/TidyPanel'
 import { OrganizeTaskDialog, OrganizeTaskEntry, type OrganizeTaskTarget } from '@/components/OrganizeTaskDialog'
+import { OrganizePreview } from '@/components/OrganizePreview'
 import { useRoute, useShell } from '@/components/layout'
-import { useServerChanges } from '@/lib/events'
+import { subscribeMockTask, subscribeTasks, useServerChanges } from '@/lib/events'
 import { useLiveRefresh } from '@/lib/live-refresh'
 import { isTaskActive } from '@/lib/organize-task'
 import { isMock, mockMaterialScanStream } from '@/lib/mock'
@@ -67,6 +69,7 @@ import {
     type LinkCheckReport,
     type LinkSummary,
     type InboxPlaced,
+    type OrganizeTask,
     apiDownloadBlob,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -120,16 +123,10 @@ export function Library() {
     const [items, setItems] = useState<Bookmark[] | null>(null)
     const [selected, setSelected] = useState<string | 'all'>('all')
     const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
-    // 全库重分类 / 版本历史：激活时右栏列表区切换为对应面板（互斥）
-    const [reorgActive, setReorgActive] = useState(false)
+    // 版本历史：激活时右栏列表区切换为历史面板（D110 起整理全部书签走任务弹窗，不再占用右栏）
     const [historyActive, setHistoryActive] = useState(false)
-    const activateReorg = () => {
-        setReorgActive(v => !v)
-        setHistoryActive(false)
-    }
     const activateHistory = () => {
         setHistoryActive(v => !v)
-        setReorgActive(false)
     }
     const [expanded, setExpanded] = useState<Set<string>>(new Set())
     // 展开态写 localStorage 记忆（刷新/重进恢复，见下方默认展开 effect）
@@ -195,8 +192,8 @@ export function Library() {
     // 晚到的旧响应（如首查被延迟期间背景刷新已校准）无权覆盖（追加加载除外，去重合并）
     const listGenRef = useRef(0)
     // 刷新批次读最新状态镜像（避免闭包过期与依赖抖动）
-    const live = useRef({ tree, items, selected, multiFolders, statusFilter, searching, q, reorgActive, historyActive, detailId, editing })
-    live.current = { tree, items, selected, multiFolders, statusFilter, searching, q, reorgActive, historyActive, detailId, editing }
+    const live = useRef({ tree, items, selected, multiFolders, statusFilter, searching, q, historyActive, detailId, editing })
+    live.current = { tree, items, selected, multiFolders, statusFilter, searching, q, historyActive, detailId, editing }
     // 编辑草稿保护：进入编辑时的基线快照 + 外部变化标记（deleted=已被删除 / modified=被外部修改）
     const editBaseRef = useRef<{ title: string; url: string; description: string } | null>(null)
     const [editConflict, setEditConflict] = useState<null | 'deleted' | 'modified'>(null)
@@ -380,7 +377,7 @@ export function Library() {
     const viewKey = [
         cfg.serverUrl, cfg.token, selected, statusFilter,
         [...multiFolders].sort().join(','),
-        searching ? `q:${q}` : '', reorgActive ? 'reorg' : '', historyActive ? 'history' : '',
+        searching ? `q:${q}` : '', historyActive ? 'history' : '',
     ].join('|')
     useEffect(() => {
         epochRef.current++
@@ -435,7 +432,6 @@ export function Library() {
         setMultiFolders(new Set())
         setSearching(false)
         setQ('')
-        setReorgActive(false)
         setHistoryActive(false)
         // 收纳盒视图没有失效/重复/已归档语义，进入时清掉残留状态筛选，防右上按钮被收起后无处取消
         if (inboxNode && id === inboxNode.id) setStatusFilter('all')
@@ -449,7 +445,6 @@ export function Library() {
         }
         const gen = listGenRef.current
         setSearching(true)
-        setReorgActive(false)
         setHistoryActive(false)
         setItems(null)
         const res = await fetchers.search(cfg, v).catch(() => ({ results: [] as Bookmark[] }))
@@ -500,7 +495,6 @@ export function Library() {
     }
     const toggleFolderMulti = (id: string, range: boolean) => {
         setSearching(false)
-        setReorgActive(false)
         setHistoryActive(false)
         if (range && anchorFolder.current && flatFolderIds.includes(anchorFolder.current)) {
             const cur = multiFolders.size > 0 ? new Set(multiFolders) : selected !== 'all' ? new Set([selected]) : new Set<string>()
@@ -955,8 +949,52 @@ export function Library() {
      * requestId 由本次点击生成——创建请求失败重试时复用同一个，服务端按它幂等。
      */
     const startOrganize = (folderId: string, name: string) => {
-        setOrganizeTarget({ mode: 'start', folderId, folderName: name, requestId: crypto.randomUUID() })
+        setOrganizeTarget({ mode: 'start', scope: 'folder', folderId, folderName: name, requestId: crypto.randomUUID() })
     }
+    /** D110 整理全部书签：与目录整理同一任务流程，范围换成全库（收纳盒与「私人收藏」除外） */
+    const startLibraryOrganize = () => {
+        setOrganizeTarget({ mode: 'start', scope: 'library', requestId: crypto.randomUUID() })
+    }
+
+    // ---------- 整理预览（《整理预览与准确率评估》v3）：只出方案、不改动书签；应用走既有提交阶段 ----------
+    const startPreviewOrganize = (folderId: string, name: string) => {
+        setOrganizeTarget({ mode: 'start', scope: 'folder', folderId, folderName: name, requestId: crypto.randomUUID(), preview: true })
+    }
+    const startPreviewLibrary = () => {
+        setOrganizeTarget({ mode: 'start', scope: 'library', requestId: crypto.randomUUID(), preview: true })
+    }
+    /** 直接整理的误触确认（§3.2）：同范围已有待评估预览时，第一次点击先要求确认 */
+    const startLibraryOrganizeConfirmed = () => {
+        if (reviewLibrary && confirmDirect !== 'library') {
+            setConfirmDirect('library')
+            window.setTimeout(() => setConfirmDirect(null), 4000)
+            return
+        }
+        setConfirmDirect(null)
+        startLibraryOrganize()
+    }
+    /** 地址即状态：进行中的预览任务 id 写在地址里，刷新回到同一份预览（§3.8） */
+    const previewTaskId = useRoute().params.get('preview') ?? ''
+    /** 待评估预览（树底状态行 / 入口合并指向 / 直接整理误触确认的数据源）；不同范围可并存，树底只露最近一份 */
+    const [organizeReviews, setOrganizeReviews] = useState<OrganizeTask[]>([])
+    const [confirmDirect, setConfirmDirect] = useState<'folder' | 'library' | null>(null)
+    const loadOrganizeReviews = useCallback(() => {
+        fetchers
+            .organizeTasks(cfg, 0)
+            .then(r => setOrganizeReviews(r.tasks.filter(t => t.status === 'review')))
+            .catch(() => undefined)
+    }, [cfg])
+    useEffect(() => {
+        loadOrganizeReviews()
+        const unsub = isMock() ? subscribeMockTask(loadOrganizeReviews) : subscribeTasks(loadOrganizeReviews)
+        return unsub
+    }, [loadOrganizeReviews])
+    const reviewFolder = (folderId: string): OrganizeTask | null =>
+        organizeReviews.find(t => t.scope === 'folder' && t.folder_id === folderId) ?? null
+    const reviewLibrary = organizeReviews.find(t => t.scope === 'library') ?? null
+    const latestReview = organizeReviews[0] ?? null
+    const openPreview = (taskId: string) => go('bookmarks', { preview: taskId })
+    const exitPreview = () => go('bookmarks')
     const activeOrganize = activeTaskId !== null || organizeTarget?.mode === 'start'
     const clearActiveTask = useCallback(() => setActiveTaskId(null), [])
 
@@ -968,7 +1006,8 @@ export function Library() {
         organizeSettledAt.current = now
         reloadView()
         refreshBadges()
-    }, [reloadView, refreshBadges])
+        loadOrganizeReviews()
+    }, [reloadView, refreshBadges, loadOrganizeReviews])
 
     // 页面加载/刷新时找回仍在进行的任务（任务真相在服务端，刷新不打断）
     useEffect(() => {
@@ -1178,7 +1217,7 @@ export function Library() {
                   if (stale()) return
                   captureAnchor()
                   applyRefreshedItems(res.results, false)
-              } else if (!s.reorgActive && !s.historyActive) {
+              } else if (!s.historyActive) {
                   await refreshList(epoch, signal)
               }
               // 失效标注（行内失败原因）随批校准；失败保留旧标注
@@ -1319,6 +1358,16 @@ export function Library() {
                         : startOrganize(folder.id, folder.name),
             },
             {
+                // 整理预览（§3.2）：右键菜单在「整理此目录」之后；只出方案，应用走既有提交阶段
+                label: reviewFolder(folder.id) ? '查看预览' : '预览整理方案',
+                icon: <Eye className="size-3.5" />,
+                disabled: processing || Boolean(activeTaskId),
+                run: () =>
+                    reviewFolder(folder.id)
+                        ? openPreview(reviewFolder(folder.id)!.id)
+                        : startPreviewOrganize(folder.id, folder.name),
+            },
+            {
                 label: '提取资料',
                 icon: <BookMarked className="size-3.5" />,
                 disabled: folder.totalCount === 0,
@@ -1329,24 +1378,22 @@ export function Library() {
 
     const statusLabel =
         statusFilter === 'all' ? '' : ` · ${STATUS_CHIPS.find(([v]) => v === statusFilter)?.[1] ?? ''}`
-    const viewLabel = reorgActive
-        ? '全库重分类'
-        : historyActive
-          ? '版本历史'
-          : searching
-            ? `「${q}」的搜索结果`
-            : multiFolders.size >= 2
-              ? `${multiFolders.size} 个目录${statusLabel}`
-              : `${selected === 'all' ? '全部书签' : folderName(selected)}${statusLabel}`
+    const viewLabel = historyActive
+        ? '版本历史'
+        : searching
+          ? `「${q}」的搜索结果`
+          : multiFolders.size >= 2
+            ? `${multiFolders.size} 个目录${statusLabel}`
+            : `${selected === 'all' ? '全部书签' : folderName(selected)}${statusLabel}`
     const totalCount =
         tree.filter(f => !f.is_system_inbox && f.parent_id === null).reduce((s, f) => s + f.totalCount, 0) +
         tree.filter(f => f.is_system_inbox).reduce((s, f) => s + f.totalCount, 0)
     // 收纳盒视图：失效/重复/已归档筛选无意义，右上角换成「说明 + AI 归位」操作区
     const inboxView =
-        !!inboxNode && selected === inboxNode.id && !searching && !reorgActive && !historyActive
+        !!inboxNode && selected === inboxNode.id && !searching && !historyActive
     // D92：可整理的目录 = 当前选中的单个真实目录（「全部」/收纳盒/搜索/多选/重分类或历史面板下不给入口，避免范围含糊）
     const organizable =
-        selected !== 'all' && !searching && !reorgActive && !historyActive && multiFolders.size <= 1
+        selected !== 'all' && !searching && !historyActive && multiFolders.size <= 1
             ? (tree.find(f => f.id === selected && !f.is_system_inbox) ?? null)
             : null
 
@@ -1415,7 +1462,7 @@ export function Library() {
                             <button
                                 className={cn(
                                     'flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px] transition-colors',
-                                    (selected === folder.id || multiFolders.has(folder.id)) && !searching && !reorgActive
+                                    (selected === folder.id || multiFolders.has(folder.id)) && !searching
                                         ? 'font-medium text-foreground'
                                         : 'text-muted-foreground hover:text-foreground',
                                 )}
@@ -1496,6 +1543,54 @@ export function Library() {
         )
     }
 
+    // 整理预览模式（§3.4）：替换书签库的表头和正文（左树 + 右列表），顶部导航不变；
+    // 刷新回到同一份预览（地址参数）；退出（Esc 同义）回正常视图，预览保留为待评估
+    if (previewTaskId) {
+        return (
+            <PageScroll data-page="library-preview">
+                <OrganizePreview
+                    cfg={cfg}
+                    taskId={previewTaskId}
+                    onExit={exitPreview}
+                    onApplied={taskId => {
+                        // 应用 = 走既有提交阶段：退出预览模式，打开任务对话框看进度（§3.8）
+                        exitPreview()
+                        setOrganizeTarget({ mode: 'task', taskId })
+                    }}
+                    onChanged={() => {
+                        onOrganizeChanged()
+                        loadOrganizeReviews()
+                    }}
+                />
+                <OrganizeTaskDialog
+                    target={organizeTarget}
+                    onOpenChange={setOrganizeTarget}
+                    onTask={task => setActiveTaskId(isTaskActive(task) ? task.id : null)}
+                    onChanged={onOrganizeChanged}
+                    onOpenFolder={id => {
+                        setOrganizeTarget(null)
+                        revealFolder(id)
+                    }}
+                    onOpenCategory={path => {
+                        setOrganizeTarget(null)
+                        go('materials', { category: path })
+                    }}
+                    onShowHistory={() => {
+                        setOrganizeTarget(null)
+                        activateHistory()
+                    }}
+                    onRestart={task =>
+                        task.scope === 'library' ? startLibraryOrganize() : startOrganize(task.folder_id, task.folder_name)
+                    }
+                    onEnterPreview={taskId => {
+                        setOrganizeTarget(null)
+                        openPreview(taskId)
+                    }}
+                />
+            </PageScroll>
+        )
+    }
+
     return (
         <PageScroll>
             <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -1505,7 +1600,7 @@ export function Library() {
                     </h2>
                     <p className="text-muted-foreground mt-1 text-[13px]">
                         {viewLabel}
-                        {!reorgActive && !historyActive &&
+                        {!historyActive &&
                             ` · ${
                                 statusFilter === 'duplicate'
                                     ? '按重复分组'
@@ -1528,16 +1623,51 @@ export function Library() {
                     </p>
                 </div>
                 <div className="flex items-center gap-2">
+                    {/* 整理预览入口（§3.2）：与「整理此目录」并排的次级按钮；同一范围已有待评估预览时指向它；
+                        已有进行中的整理时收起（整理按钮已变成「查看整理进度」）——首页 / 收纳盒 / 多选不出现（organizable 为空） */}
+                    {organizable && !activeTaskId && reviewFolder(organizable.id) && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => openPreview(reviewFolder(organizable.id)!.id)}
+                            data-preview-open
+                            title="这个目录已有一份待评估的整理预览"
+                        >
+                            <Eye className="size-3.5" /> 查看预览
+                        </Button>
+                    )}
+                    {organizable && !activeTaskId && !reviewFolder(organizable.id) && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => startPreviewOrganize(organizable.id, organizable.name)}
+                            disabled={organizable.totalCount === 0 || processing}
+                            data-preview-start={organizable.id}
+                            title="预览整理（只出方案）：先看整理后的目录树，逐条认可或否决，再决定应用或放弃——这期间不移动书签"
+                        >
+                            <Eye className="size-3.5" /> 预览整理
+                        </Button>
+                    )}
                     {/* D92 主入口：单目录视图下显式给出「整理此目录」（右键菜单为同一任务的快捷入口） */}
                     {organizable && (
                         <Button
                             variant="outline"
                             size="sm"
-                            onClick={() =>
-                                activeTaskId
-                                    ? setOrganizeTarget({ mode: 'task', taskId: activeTaskId })
-                                    : startOrganize(organizable.id, organizable.name)
-                            }
+                            onClick={() => {
+                                if (activeTaskId) {
+                                    setOrganizeTarget({ mode: 'task', taskId: activeTaskId })
+                                    return
+                                }
+                                // 同一范围已有待评估预览：直接整理需一次确认——两按钮相邻，误触一次
+                                // 就会发生用户最想避免的「未经评估的改动」（§3.2）
+                                if (reviewFolder(organizable.id) && confirmDirect !== 'folder') {
+                                    setConfirmDirect('folder')
+                                    window.setTimeout(() => setConfirmDirect(null), 4000)
+                                    return
+                                }
+                                setConfirmDirect(null)
+                                startOrganize(organizable.id, organizable.name)
+                            }}
                             disabled={!activeTaskId && (organizable.totalCount === 0 || processing)}
                             data-organize-start={activeTaskId ? 'active' : 'idle'}
                             title={
@@ -1545,11 +1675,19 @@ export function Library() {
                                     ? '已有进行中的整理，点击查看进度'
                                     : organizable.totalCount === 0
                                       ? '目录内没有可整理的书签'
-                                      : '整理此目录（含子目录）：按内容归入库内任意目录（包括其他根目录），与它无关的内容会归到别处；内容页收入资料分类；必要时读取正文确认。关闭后任务继续，均可撤销'
+                                      : confirmDirect === 'folder'
+                                        ? '再点一次确认：这份方案尚未评估，直接整理会按方案改动书签（仍可撤销）'
+                                        : '整理此目录（含子目录）：按内容归入库内任意目录（包括其他根目录），与它无关的内容会归到别处；内容页收入资料分类；必要时读取正文确认。关闭后任务继续，均可撤销'
                             }
                         >
-                            {activeTaskId ? <Loader2 className="animate-spin" /> : <Sparkles className="size-3.5" />}
-                            {activeTaskId ? '查看整理进度' : '整理此目录'}
+                            {activeTaskId ? (
+                                <Loader2 className="animate-spin" />
+                            ) : confirmDirect === 'folder' ? (
+                                <Sparkles className="text-amber-500 size-3.5" />
+                            ) : (
+                                <Sparkles className="size-3.5" />
+                            )}
+                            {activeTaskId ? '查看整理进度' : confirmDirect === 'folder' ? '已有预览，仍要整理？' : '整理此目录'}
                         </Button>
                     )}
                     <Btn primary onClick={() => setAddOpen(true)}>
@@ -1630,7 +1768,6 @@ export function Library() {
                                 onClick={() => {
                                     setStatusFilter(s => (s === value ? 'all' : value))
                                     setSearching(false)
-                                    setReorgActive(false)
                                     setHistoryActive(false)
                                 }}
                                 className={cn(
@@ -1690,7 +1827,7 @@ export function Library() {
                         onClick={() => selectFolder(f.id)}
                     />
                 ))}
-                <ReorgButton mobile active={reorgActive} onClick={activateReorg} />
+                <OrganizeAllButton mobile onClick={startLibraryOrganizeConfirmed} confirmLabel={confirmDirect === 'library' ? '已有预览，仍要整理？' : undefined} />
                 <HistoryTrigger mobile active={historyActive} onClick={activateHistory} />
             </div>
 
@@ -1701,7 +1838,7 @@ export function Library() {
                         <button
                             className={cn(
                                 'mb-0.5 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors',
-                                selected === 'all' && !searching && !reorgActive
+                                selected === 'all' && !searching
                                     ? 'bg-accent font-medium'
                                     : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
                             )}
@@ -1715,7 +1852,7 @@ export function Library() {
                                 className={cn(
                                     'mb-1 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors',
                                     'text-primary hover:bg-primary/5',
-                                    selected === inboxNode.id && !searching && !reorgActive && 'bg-primary/10 font-medium',
+                                    selected === inboxNode.id && !searching && 'bg-primary/10 font-medium',
                                 )}
                                 onClick={() => selectFolder(inboxNode.id)}
                                 onContextMenu={e => {
@@ -1743,7 +1880,7 @@ export function Library() {
                         )}
                         {childrenOf(null).map(r => renderTree(r, 0))}
 
-                        {/* 根级新建目录 + 全库重分类：目录树底部的两个结构操作（手动 / AI） */}
+                        {/* 根级新建目录 + 整理全部书签：目录树底部的两个结构操作（手动 / AI） */}
                         {creating?.parentId === null ? (
                             <InlineInput
                                 depth={0}
@@ -1758,12 +1895,33 @@ export function Library() {
                                 <FolderPlus className="size-3.5" /> 新建目录
                             </button>
                         )}
-                        <ReorgButton active={reorgActive} onClick={activateReorg} />
+                        <OrganizeAllButton onClick={startLibraryOrganizeConfirmed} confirmLabel={confirmDirect === 'library' ? '已有预览，仍要整理？' : undefined} />
+                        {/* 整库预览入口（§3.2）：与「整理全部书签」并列；同一范围已有待评估预览时指向它 */}
+                        <button
+                            className="text-muted-foreground hover:bg-accent/50 hover:text-foreground flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors"
+                            onClick={() =>
+                                reviewLibrary ? openPreview(reviewLibrary.id) : startPreviewLibrary()
+                            }
+                            disabled={Boolean(activeTaskId)}
+                            data-preview-library-start
+                            title="预览整理全部书签（只出方案）：先看整理后的目录树，逐条认可或否决，再决定应用或放弃——这期间不移动书签"
+                        >
+                            <Eye className="size-3.5" /> {reviewLibrary ? '查看整库预览' : '预览整理全部书签'}
+                        </button>
                         <HistoryTrigger active={historyActive} onClick={activateHistory} />
-                        {/* D92：活动整理任务状态行 + 常驻「整理记录」入口 */}
+                        {/* D92：活动整理任务状态行 + 待评估预览状态行 + 常驻「整理记录」入口 */}
                         <OrganizeTaskEntry
                             activeTaskId={activeTaskId}
+                            reviewPreview={
+                                latestReview
+                                    ? {
+                                        id: latestReview.id,
+                                        label: latestReview.scope === 'library' ? '全部书签' : `「${latestReview.folder_name}」`,
+                                    }
+                                    : null
+                            }
                             onView={() => activeTaskId && setOrganizeTarget({ mode: 'task', taskId: activeTaskId })}
+                            onOpenPreview={openPreview}
                             onList={() => setOrganizeTarget({ mode: 'list' })}
                             onChanged={onOrganizeChanged}
                             onSettled={clearActiveTask}
@@ -1774,7 +1932,7 @@ export function Library() {
                     </div>
                 </div>
 
-                {/* 右：书签列表（行卡，拖拽归位）；「重复」标签→重复组视图；重分类/版本历史激活→右栏整区切换为对应面板 */}
+                {/* 右：书签列表（行卡，拖拽归位）；「重复」标签→重复组视图；版本历史激活→右栏整区切换为对应面板 */}
                 <div className="min-w-0">
                     {historyActive ? (
                         <HistorySection
@@ -1783,15 +1941,6 @@ export function Library() {
                                 loadTree()
                                 void loadPage(selected, 0, false, statusFilter)
                             }}
-                        />
-                    ) : reorgActive ? (
-                        <ReorgSection
-                            onClose={() => setReorgActive(false)}
-                            onApplied={() => {
-                                loadTree()
-                                void loadPage(selected, 0, false, statusFilter)
-                            }}
-                            onShowHistory={activateHistory}
                         />
                     ) : statusFilter === 'duplicate' ? (
                         <DupSection />
@@ -2613,7 +2762,14 @@ export function Library() {
                     setOrganizeTarget(null)
                     activateHistory()
                 }}
-                onRestart={folderId => startOrganize(folderId, folderName(folderId))}
+                onRestart={task =>
+                    task.scope === 'library' ? startLibraryOrganize() : startOrganize(task.folder_id, task.folder_name)
+                }
+                onEnterPreview={taskId => {
+                    // 预览任务规划完成：对话框移交预览模式（§3.3）；从整理记录打开待评估同样走这里
+                    setOrganizeTarget(null)
+                    openPreview(taskId)
+                }}
             />
 
             <AddBookmarkDialog

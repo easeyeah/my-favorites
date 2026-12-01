@@ -16,6 +16,7 @@ import {
   BookMarked,
   ChevronDown,
   ChevronRight,
+  Eye,
   FolderOpen,
   History,
   Loader2,
@@ -61,14 +62,34 @@ import {
   type TaskTone,
 } from "@/lib/organize-task";
 
-/** 对话框入口：从某个目录发起 / 查看某个任务 / 整理记录列表 */
+/**
+ * 对话框入口：从某个目录发起 / 整理全部书签（D110）/ 查看某个任务 / 整理记录列表
+ * scope 即范围：目录整理只管所选目录及其子目录；整库整理覆盖全部书签——两者走同一任务流程。
+ * preview = 整理预览（《整理预览与准确率评估》v3）：规划完成后任务停在待评估，对话框自动移交预览模式。
+ */
 export type OrganizeTaskTarget =
-  | { mode: "start"; folderId: string; folderName: string; requestId: string }
+  | { mode: "start"; scope: "folder"; folderId: string; folderName: string; requestId: string; preview?: boolean }
+  | { mode: "start"; scope: "library"; requestId: string; preview?: boolean }
   | { mode: "task"; taskId: string }
   | { mode: "list" }
   | null;
 
 const PAGE_SIZE = 10;
+
+/**
+ * 范围说明（创建态与详情态同一口径）：来源写清楚，用户一眼知道这次整理管哪些书签。
+ * 目录整理只管所选目录；整库整理覆盖全部书签（收纳盒由收纳盒流程处理、私人收藏是用户的手动归置）。
+ */
+function scopeDescription(scope: "folder" | "library", detail: boolean): string {
+  if (scope === "library") {
+    return detail
+      ? "来源：全部书签（收纳盒与「私人收藏」除外） · 去向：库内任意目录或你的资料分类"
+      : "来源：书签库里的全部书签（收纳盒与「私人收藏」除外）；去向：库内任意目录（包括其他根目录）或你的资料分类";
+  }
+  return detail
+    ? "来源：该目录及其子目录 · 去向：库内任意目录（包括其他根目录）或你的资料分类，与它无关的内容会被归到别处"
+    : "来源：该目录及其子目录的全部收藏；去向：库内任意目录（包括其他根目录）或你的资料分类——与这个目录无关的内容会被归到别处";
+}
 
 const TONE_DOT: Record<TaskTone, string> = {
   busy: "bg-primary",
@@ -84,6 +105,12 @@ function taskStatusLabel(t: OrganizeTask): string {
   if (t.undo_status === "pending" || t.undo_status === "running") return "撤销中";
   if (t.undo_status === "completed") return "已撤销";
   if (t.undo_status === "partial") return "部分撤销";
+  if (t.status === "review") return "待评估";
+  if (t.status === "discarded") {
+    if (t.error === "preview_superseded") return "被新预览取代";
+    if (t.error === "preview_expired") return "已过期";
+    return "已放弃";
+  }
   if (t.status === "queued") return "排队中";
   if (t.status === "running") return "整理中";
   if (t.status === "stopping") return "停止中";
@@ -102,6 +129,7 @@ export function OrganizeTaskDialog({
   onOpenCategory,
   onShowHistory,
   onRestart,
+  onEnterPreview,
 }: {
   target: OrganizeTaskTarget;
   onOpenChange: (next: OrganizeTaskTarget) => void;
@@ -112,8 +140,10 @@ export function OrganizeTaskDialog({
   onOpenFolder: (folderId: string) => void;
   onOpenCategory: (categoryPath: string) => void;
   onShowHistory: () => void;
-  /** 基于最新状态新开一次整理（旧任务已撤销/快照过期时，不能沿原方案继续） */
-  onRestart: (folderId: string) => void;
+  /** 基于最新状态新开一次整理（旧任务已撤销/快照过期时，不能沿原方案继续）；范围跟随原任务 */
+  onRestart: (task: OrganizeTask) => void;
+  /** 预览任务生成完成（review）：对话框移交预览模式（§3.3——方案生成后停下来等评估） */
+  onEnterPreview: (taskId: string) => void;
 }) {
   const { cfg } = useShell();
   const [detail, setDetail] = useState<{ taskId: string; viaList: boolean } | null>(null);
@@ -121,12 +151,15 @@ export function OrganizeTaskDialog({
   const [notice, setNotice] = useState<string | null>(null);
 
   const create = useCallback(
-    async (folderId: string, requestId: string) => {
+    async (target: Extract<OrganizeTaskTarget, { mode: "start" }>, requestId: string) => {
       setStartError(null);
       try {
-        const r = await fetchers.organizeTaskCreate(cfg, folderId, requestId);
+        const folderId = target.scope === "folder" ? target.folderId : undefined;
+        const r = await fetchers.organizeTaskCreate(cfg, { folderId, scope: target.scope }, requestId, {
+          preview: target.preview === true,
+        });
         // 已有进行中的整理：服务端回它而不并行——如实说明，不假装新任务已开始
-        setNotice(r.existing ? "已有进行中的整理，先为你打开它；等它结束或停止后再整理这个目录" : null);
+        setNotice(r.existing ? "已有进行中的整理，先为你打开它；等它结束或停止后再开始这次整理" : null);
         setDetail({ taskId: r.task.id, viaList: false });
       } catch (e) {
         setStartError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
@@ -142,7 +175,7 @@ export function OrganizeTaskDialog({
     setNotice(null);
     if (target.mode === "start") {
       setDetail(null);
-      void create(target.folderId, target.requestId);
+      void create(target, target.requestId);
     } else if (target.mode === "task") {
       setDetail({ taskId: target.taskId, viaList: false });
     } else {
@@ -157,6 +190,10 @@ export function OrganizeTaskDialog({
           <TaskList
             cfg={cfg}
             onPick={(taskId) => setDetail({ taskId, viaList: true })}
+            onOpenPreview={(taskId) => {
+              onOpenChange(null);
+              onEnterPreview(taskId);
+            }}
             onClose={() => onOpenChange(null)}
           />
         ) : detail ? (
@@ -171,16 +208,29 @@ export function OrganizeTaskDialog({
             onOpenCategory={onOpenCategory}
             onShowHistory={onShowHistory}
             onRestart={onRestart}
+            onEnterPreview={onEnterPreview}
+            autoEnterPreview={target?.mode === "start"}
             onBack={detail.viaList ? () => { setDetail(null); setNotice(null); } : undefined}
           />
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Sparkles className="text-primary size-4" /> 整理「{target?.mode === "start" ? target.folderName : ""}」
+              <DialogTitle className="flex items-center gap-2 pr-8">
+                <Sparkles className="text-primary size-4" />{" "}
+                {target?.mode === "start"
+                  ? target.preview
+                    ? target.scope === "library"
+                      ? "预览整理全部书签"
+                      : `预览整理「${target.folderName}」`
+                    : target.scope === "library"
+                      ? "整理全部书签"
+                      : `整理「${target.folderName}」`
+                  : "整理任务"}
               </DialogTitle>
               <DialogDescription>
-                来源：该目录及其子目录的全部收藏；去向：库内任意目录（包括其他根目录）或你的资料分类——与这个目录无关的内容会被归到别处。关闭后任务继续。
+                {target?.mode === "start" && target.preview
+                  ? `${scopeDescription(target.scope, false)}。方案生成后才会停下来等你评估，这期间不会移动书签。`
+                  : `${scopeDescription(target?.mode === "start" ? target.scope : "folder", false)}。关闭后任务继续。`}
               </DialogDescription>
             </DialogHeader>
             <div className="bg-muted/50 rounded-xl px-4 py-6 text-center" role="status" aria-live="polite">
@@ -188,7 +238,7 @@ export function OrganizeTaskDialog({
                 <>
                   <p className="text-[13px] text-red-500">任务未能创建：{startError}</p>
                   <div className="mt-3 flex justify-center gap-2">
-                    {target?.mode === "start" && <Btn onClick={() => void create(target.folderId, target.requestId)}>重试</Btn>}
+                    {target?.mode === "start" && <Btn onClick={() => void create(target, target.requestId)}>重试</Btn>}
                     <Btn onClick={() => onOpenChange(null)}>关闭</Btn>
                   </div>
                 </>
@@ -218,6 +268,8 @@ function TaskDetail({
   onOpenCategory,
   onShowHistory,
   onRestart,
+  onEnterPreview,
+  autoEnterPreview,
   onBack,
 }: {
   cfg: AdminConfig;
@@ -230,13 +282,17 @@ function TaskDetail({
   onOpenFolder: (folderId: string) => void;
   onOpenCategory: (categoryPath: string) => void;
   onShowHistory: () => void;
-  onRestart: (folderId: string) => void;
+  onRestart: (task: OrganizeTask) => void;
+  /** 待评估：移交预览模式（书签库页面态；§3.8/§3.9） */
+  onEnterPreview: (taskId: string) => void;
+  /** start 模式打开（本次点击发起）：首次快照即待评估也自动移交；整理记录 / 查看进度打开的不移交 */
+  autoEnterPreview: boolean;
   onBack?: () => void;
 }) {
   const { task, error, refresh } = useOrganizeTask(cfg, taskId);
   const { go } = useRoute();
   const active = isTaskActive(task);
-  const [busy, setBusy] = useState<"stop" | "continue" | "retry" | "undo" | null>(null);
+  const [busy, setBusy] = useState<"stop" | "continue" | "retry" | "undo" | "discard" | null>(null);
   const [tab, setTab] = useState("moved");
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<OrganizeTaskItem[] | null>(null);
@@ -260,7 +316,12 @@ function TaskDetail({
     const sig = `${task.status}|${task.undo_status}`;
     const prev = prevRef.current;
     prevRef.current = sig;
-    if (!prev) return; // 首次快照：页面已有数据，不需要刷新
+    if (!prev) {
+      // 首次快照即是待评估：本次点击发起的（start 模式）自动移交——规则模式规划很快，首拍就可能已停稳；
+      // 从整理记录 / 查看进度打开的不移交，交给用户点「打开预览」（§3.9）
+      if (autoEnterPreview && task.preview && task.status === "review") onEnterPreview(task.id);
+      return;
+    }
     const [prevStatus, prevUndo] = prev.split("|") as [string, string];
     const wasActive =
       ["queued", "running", "stopping"].includes(prevStatus) || ["pending", "running"].includes(prevUndo);
@@ -270,7 +331,11 @@ function TaskDetail({
       window.dispatchEvent(new Event("mf:versions-changed"));
       onChanged();
     }
-  }, [status, undoStatus, task, onChanged, onTask]);
+    // 预览任务规划完成进入待评估：对话框移交预览模式（§3.3——方案生成后停下来等评估）
+    if (task.preview && prevStatus !== "review" && task.status === "review") {
+      onEnterPreview(task.id);
+    }
+  }, [status, undoStatus, task, onChanged, onTask, onEnterPreview, autoEnterPreview]);
 
   // 秒表：进行中每秒走；终态停在结束时刻
   useEffect(() => {
@@ -309,7 +374,7 @@ function TaskDetail({
     return () => controller.abort();
   }, [cfg, taskId, active, Boolean(task)]);
 
-  const act = async (kind: "stop" | "continue" | "retry" | "undo") => {
+  const act = async (kind: "stop" | "continue" | "retry" | "undo" | "discard") => {
     if (busy) return;
     setBusy(kind);
     try {
@@ -322,6 +387,9 @@ function TaskDetail({
       } else if (kind === "retry") {
         const r = await fetchers.organizeTaskContinue(cfg, taskId, "failed");
         toast.info(`重试 ${r.reopened} 条失败项`);
+      } else if (kind === "discard") {
+        await fetchers.organizeDiscard(cfg, taskId);
+        toast.ok("已放弃预览：零变更，方案不再保留");
       } else {
         await fetchers.organizeTaskUndo(cfg, taskId);
         toast.info(active ? "已请求撤销：先停止并排空在途提交，再按批次逆序恢复" : "正在撤销这次整理…");
@@ -338,7 +406,7 @@ function TaskDetail({
     return (
       <>
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+          <DialogTitle className="flex items-center gap-2 pr-8">
             <Sparkles className="text-primary size-4" /> 整理任务
           </DialogTitle>
         </DialogHeader>
@@ -370,7 +438,7 @@ function TaskDetail({
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
+        <DialogTitle className="flex items-center gap-2 pr-8">
           {onBack && (
             <button
               onClick={onBack}
@@ -381,13 +449,48 @@ function TaskDetail({
             </button>
           )}
           <Sparkles className="text-primary size-4" />
-          <span className="min-w-0 flex-1 truncate">整理「{task.folder_name}」</span>
+          <span className="min-w-0 flex-1 truncate" data-task-scope={task.scope}>
+            {task.preview
+              ? task.scope === "library"
+                ? "预览整理全部书签"
+                : `预览整理「${task.folder_name}」`
+              : task.scope === "library"
+                ? "整理全部书签"
+                : `整理「${task.folder_name}」`}
+          </span>
           <Badge variant="outline" className="shrink-0 font-normal">{taskStatusLabel(task)}</Badge>
         </DialogTitle>
         <DialogDescription>
-          来源：该目录及其子目录 · 去向：库内任意目录（包括其他根目录）或你的资料分类，与它无关的内容会被归到别处。关闭后任务继续，可从「整理记录」找回。
+          {task.preview
+            ? `${scopeDescription(task.scope, true)}。方案生成后才会停下来等你评估，这期间不会移动书签。`
+            : `${scopeDescription(task.scope, true)}。关闭后任务继续，可从「整理记录」找回。`}
         </DialogDescription>
       </DialogHeader>
+
+      {/* 待评估：移交预览模式（预览的结果不是对话框页签，是书签库页面态——§3.9 整理记录里点待评估直接进预览） */}
+      {task.status === "review" && (
+        <div className="bg-muted/50 rounded-xl px-4 py-4 text-center" data-task-review-card>
+          <p className="text-[13px] font-medium">方案已生成，待你评估</p>
+          <p className="text-muted-foreground mt-1 text-xs">
+            拟移动 {task.proposed?.move ?? 0} · 拟转资料 {task.proposed?.convert ?? 0} · 保持 {task.proposed?.keep ?? 0}
+            {task.skip_convert && " · 已开启「保留为书签」"}
+          </p>
+          <p className="text-muted-foreground/80 mt-1 text-xs">这期间没有移动任何书签、没有创建任何目录。</p>
+          <div className="mt-3 flex justify-center gap-2">
+            <Button size="sm" onClick={() => onEnterPreview(task.id)} data-task-open-preview>打开预览</Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void act("discard")}
+              title="放弃后方案不再保留；重新预览会重新调用模型"
+              data-task-discard-preview
+            >
+              放弃预览
+            </Button>
+          </div>
+        </div>
+      )}
 
       {notice && active && (
         <p className="bg-muted/60 rounded-lg px-3 py-2 text-xs" role="note">{notice}</p>
@@ -418,6 +521,11 @@ function TaskDetail({
           </p>
           {task.protected_count > 0 && (
             <p className="text-muted-foreground/70 mt-1 text-[11px]">另有 {task.protected_count} 条私密或隐私条目未参与（不送模型、不移动）</p>
+          )}
+          {task.scope === "library" && (task.excluded_inbox ?? 0) > 0 && (
+            <p className="text-muted-foreground/70 mt-1 text-[11px]" data-task-excluded-inbox>
+              另有 {task.excluded_inbox} 条还在收纳盒里，由收纳盒自动归位处理，未参与这次整理
+            </p>
           )}
           {(task.moved_outside ?? 0) > 0 && (
             <p className="mt-1 text-[11px]" data-task-moved-outside>
@@ -463,7 +571,7 @@ function TaskDetail({
         )}
 
           {/* 结果区；进行中为「最近完成」预留高度——首批结果出现时操作栏不位移（停止按钮不能在用户伸手时跳走） */}
-          {active ? (
+          {task.status === "review" ? null : active ? (
             <section aria-label="最近完成" className="min-h-[148px]">
               <h4 className="text-muted-foreground mb-1.5 text-xs font-medium">最近完成</h4>
               <RecentResults cfg={cfg} taskId={taskId} revision={revision} />
@@ -499,8 +607,8 @@ function TaskDetail({
           </>
         )}
 
-        {/* 结构变化：目录 / 资料分类 */}
-        {!active && (task.planned_new_folders + task.reused_folders > 0 || task.planned_categories > 0) && (
+        {/* 结构变化：目录 / 资料分类（待评估的方案结构在预览树里看，不在对话框） */}
+        {!active && task.status !== "review" && (task.planned_new_folders + task.reused_folders > 0 || task.planned_categories > 0) && (
           <div className="space-y-1">
             {task.planned_new_folders + task.reused_folders > 0 && (
               <div className="rounded-xl">
@@ -579,7 +687,7 @@ function TaskDetail({
             </Btn>
           )}
           {canRestart && (
-            <Btn size="xs" onClick={() => onRestart(task.folder_id)} title="基于最新状态新开一次整理">
+            <Btn size="xs" onClick={() => onRestart(task)} title="基于最新状态新开一次整理">
               <Sparkles /> 重新整理
             </Btn>
           )}
@@ -683,7 +791,7 @@ function FolderRows({ folders, onOpen }: { folders: OrganizeTaskFolder[] | null;
         <li key={f.key} className="data-row flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px]">
           <FolderOpen className="text-muted-foreground size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{f.path}</span>
-          {/* D94：落点可能在来源目录之外——路径是从顶级写起的完整路径，并明确标出 */}
+          {/* D94：落点可能在来源目录之外——路径是从顶级写起的完整路径，并明确标出（D110 整库范围没有「目录外」） */}
           {f.outside && (
             <Badge className="shrink-0 bg-primary/10 px-1.5 py-0 text-[11px] font-normal text-primary hover:bg-primary/10">目录外</Badge>
           )}
@@ -773,18 +881,23 @@ function ZeroChangeExplainer({
 // ==================== 目录树底部入口 ====================
 
 /**
- * 常驻入口：活动任务状态行（收起/刷新后仍能看到它在跑）+「整理记录」。
+ * 常驻入口：活动任务状态行（收起/刷新后仍能看到它在跑）+ 待评估预览状态行 +「整理记录」。
  * 任务从进行中落定时通知页面刷新（与对话框各自独立：对话框关着也要刷新）。
  */
 export function OrganizeTaskEntry({
   activeTaskId,
+  reviewPreview,
   onView,
+  onOpenPreview,
   onList,
   onChanged,
   onSettled,
 }: {
   activeTaskId: string | null;
+  /** 最近一份待评估预览（不同范围可并存时这里只露最近一份，其余从整理记录进入） */
+  reviewPreview: { id: string; label: string } | null;
   onView: () => void;
+  onOpenPreview: (taskId: string) => void;
   onList: () => void;
   onChanged: () => void;
   onSettled: () => void;
@@ -818,15 +931,27 @@ export function OrganizeTaskEntry({
         >
           <Loader2 className="size-3 shrink-0 animate-spin" />
           <span className="min-w-0 flex-1 truncate">
-            正在整理「{task.folder_name}」· {task.checked}/{task.total}
+            {task.scope === "library" ? "正在整理全部书签" : `正在整理「${task.folder_name}」`} · {task.checked}/{task.total}
           </span>
+          <span className="shrink-0 underline-offset-2 hover:underline">查看</span>
+        </button>
+      )}
+      {/* 待评估预览：常驻树底状态行（无转圈）——收起 ≠ 放弃，随时回预览（§3.9） */}
+      {reviewPreview && (
+        <button
+          onClick={() => onOpenPreview(reviewPreview.id)}
+          data-organize-review
+          className="text-primary mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-primary/5"
+        >
+          <Eye className="size-3 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{reviewPreview.label}的整理预览待评估</span>
           <span className="shrink-0 underline-offset-2 hover:underline">查看</span>
         </button>
       )}
       <button
         onClick={onList}
         data-organize-records
-        title="最近 20 次目录整理的记录（只查看结果，不会重新执行）"
+        title="最近 20 次整理的记录（目录整理与整理全部书签；只查看结果，不会重新执行）"
         className="text-muted-foreground/60 hover:text-foreground mt-1 flex w-full items-center gap-1.5 px-2 py-1 text-left text-[11px] transition-colors hover:underline"
       >
         <History className="size-3" /> 整理记录
@@ -838,8 +963,14 @@ export function OrganizeTaskEntry({
 // ==================== 整理记录 ====================
 
 function TaskList({
-  cfg, onPick, onClose,
-}: { cfg: AdminConfig; onPick: (taskId: string) => void; onClose: () => void }) {
+  cfg, onPick, onOpenPreview, onClose,
+}: {
+  cfg: AdminConfig;
+  onPick: (taskId: string) => void;
+  /** 待评估记录直接进预览模式（不是任务对话框；§3.9） */
+  onOpenPreview: (taskId: string) => void;
+  onClose: () => void;
+}) {
   const [tasks, setTasks] = useState<OrganizeTask[] | null>(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -852,7 +983,8 @@ function TaskList({
       .organizeTasks(cfg, (page - 1) * PAGE_SIZE)
       .then((r) => {
         if (mine !== seq.current) return;
-        setTasks(r.tasks);
+        // 待评估置顶（同页内排序；分页口径不变）
+        setTasks([...r.tasks].sort((a, b) => Number(b.status === "review") - Number(a.status === "review")));
         setTotal(r.total);
         setError(null);
         const last = Math.max(1, Math.ceil(r.total / PAGE_SIZE));
@@ -872,11 +1004,11 @@ function TaskList({
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
+        <DialogTitle className="flex items-center gap-2 pr-8">
           <History className="text-primary size-4" /> 整理记录
         </DialogTitle>
         <DialogDescription>
-          最近 20 次目录整理的记录。点击某条只查看结果，不会重新执行。
+          最近 20 次整理的记录（目录整理与整理全部书签）。点击某条只查看结果，不会重新执行。
         </DialogDescription>
       </DialogHeader>
       {error && <p className="text-xs text-red-500" role="alert">记录暂时未更新：{error}</p>}
@@ -885,25 +1017,36 @@ function TaskList({
       ) : tasks.length === 0 ? (
         <div className="py-6 text-center">
           <p className="text-muted-foreground text-[13px]">还没有整理记录</p>
-          <p className="text-muted-foreground/70 mt-1 text-xs">打开一个目录，点「整理此目录」就会开始第一次整理。</p>
+          <p className="text-muted-foreground/70 mt-1 text-xs">在目录上点「整理此目录」，或用目录树底部的「整理全部书签」，就会开始第一次整理。</p>
         </div>
       ) : (
         <ul className="space-y-0.5">
           {tasks.map((t) => {
             const h = taskHeadline(t);
+            const isReview = t.status === "review";
             return (
               <li key={t.id}>
                 <button
                   className="data-row flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-[13px]"
-                  onClick={() => onPick(t.id)}
+                  onClick={() => (isReview ? onOpenPreview(t.id) : onPick(t.id))}
+                  data-record-review={isReview || undefined}
                 >
                   <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", TONE_DOT[h.tone])} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2">
                       <span className="truncate font-medium">{t.folder_name}</span>
-                      <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[11px] font-normal">{taskStatusLabel(t)}</Badge>
+                      <Badge
+                        variant="outline"
+                        className={cn("shrink-0 px-1.5 py-0 text-[11px] font-normal", isReview && "border-primary/40 text-primary")}
+                      >
+                        {taskStatusLabel(t)}
+                      </Badge>
                     </span>
-                    <span className="text-muted-foreground block truncate text-xs">{h.text}</span>
+                    <span className="text-muted-foreground block truncate text-xs">
+                      {isReview
+                        ? `拟调整 ${(t.proposed?.move ?? 0) + (t.proposed?.convert ?? 0)} / ${t.total} · 抽检 ${(t.review_ok ?? 0) + (t.review_wrong ?? 0)}`
+                        : h.text}
+                    </span>
                   </span>
                   <span className="text-muted-foreground shrink-0 text-xs tabular">
                     {t.moved + t.converted > 0 ? `调整 ${t.moved + t.converted} / ${t.total}` : `${t.total} 条`}

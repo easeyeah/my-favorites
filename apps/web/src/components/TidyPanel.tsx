@@ -1,20 +1,20 @@
 /**
  * 整理能力分布：
  * - CheckupSection：失效检测（书签页「失效」标签页）——进度流 + 失效/疑似明细
- * - DupSection：重复书签（书签页「重复」标签页）——组明细 + 合并全部（D28：直接生效，7 天内版本可恢复）
- * - HistoryTrigger / HistorySection：版本历史——入口挂目录树底部重分类下方（链接态开关，移动端在目录 chips 行），
+ * - DupSection：重复书签（书签页「重复」标签页）——实时组明细 + 合并全部（D28：直接生效，7 天内版本可恢复；
+ *   D109：清单每次现算，与合并同源）
+ * - HistoryTrigger / HistorySection：版本历史——入口挂目录树底部「整理全部书签」下方（链接态开关，移动端在目录 chips 行），
  *   点击后右栏切换为历史时间线面板（整理的唯一安全面）
- * - ReorgButton / ReorgSection：全库重分类——入口挂目录树底部（移动端在目录 chips 行），
- *   点击后右栏列表区切换为重分类面板（内容区直显，不用弹窗）
- *   D27：一次调用直接生效（act + undo），无确认流；归档/删除建议永不自动执行（红线③）。
- * - SensitiveButton / SensitiveSection：敏感内容旁路（D43）——入口挂目录树底部重分类下方，
+ * - OrganizeAllButton：整理全部书签（D110）——入口挂目录树底部（移动端在目录 chips 行），
+ *   点击即创建整库整理任务并打开任务弹窗（OrganizeTaskDialog），与目录整理同一流程；
+ *   取代旧的同步全库重分类面板（ReorgSection 已下线）。归档/删除建议永不自动执行（红线③）。
+ * - SensitiveButton / SensitiveSection：敏感内容旁路（D43）——入口挂目录树底部版本历史下方，
  *   点了就跑：命中项标私密 + 移入「私人收藏」，不再外发；版本历史可整批撤销。
  */
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
   Copy,
-  FolderInput,
   History,
   Loader2,
   Play,
@@ -546,211 +546,34 @@ export function HistoryTrigger({
   )
 }
 
-/** 全库重分类入口（目录树底部/移动端目录 chips）：点击后右栏列表区切换为 ReorgSection，再点或换目录退出 */
-export function ReorgButton({
+/** 整理全部书签入口（D110，目录树底部 / 移动端目录 chips）：点击即创建整库整理任务并打开任务弹窗，
+ *  与目录整理同一流程（进度、可停止、可撤销）；取代旧的同步全库重分类面板。
+ *  confirmLabel：同范围已有待评估预览时的误触确认——第一次点击先要求确认（§3.2），由页面传入 */
+export function OrganizeAllButton({
   mobile = false,
-  active = false,
   onClick,
+  confirmLabel,
 }: {
   mobile?: boolean
-  active?: boolean
   onClick: () => void
+  confirmLabel?: string
 }) {
-  const title = 'AI 重排整库目录——只移动不删除，可在版本历史整批撤销'
+  const title = '整理整个书签库：按内容重新规划目录并归位书签，内容页转入资料——只移动不删除，有进度、可停止、可整次撤销'
   return mobile ? (
-    <TidyChip icon={Sparkles} label="全库重分类" title={title} onClick={onClick} />
+    <TidyChip icon={Sparkles} label={confirmLabel ?? '整理全部书签'} title={confirmLabel ? '再点一次确认：这份方案尚未评估，直接整理会按方案改动书签（仍可撤销）' : title} onClick={onClick} />
   ) : (
     <button
       onClick={onClick}
-      title={title}
-      className={cn(
-        'text-muted-foreground hover:bg-accent/50 hover:text-foreground mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors',
-        active && 'bg-accent/60 font-medium text-foreground',
-      )}
+      title={confirmLabel ? '再点一次确认：这份方案尚未评估，直接整理会按方案改动书签（仍可撤销）' : title}
+      data-organize-all={confirmLabel ? 'confirm' : 'idle'}
+      className="text-muted-foreground hover:bg-accent/50 hover:text-foreground mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors"
     >
-      <Sparkles className="size-3.5" /> 全库重分类
+      <Sparkles className={confirmLabel ? 'text-amber-500 size-3.5' : 'size-3.5'} /> {confirmLabel ?? '整理全部书签'}
     </button>
   )
 }
 
-/** 全库重分类面板（右栏内容区，替代弹窗）：跑完刷新目录树与列表；移动类直接生效可撤销（D27） */
-interface ReorgResult {
-  applied: number
-  versionId: string
-  moves: ProposalAction[]
-}
-
-export function ReorgSection({
-  onClose,
-  onApplied,
-  onShowHistory,
-}: {
-  onClose: () => void
-  onApplied: () => void
-  onShowHistory: () => void
-}) {
-  const { cfg, refreshBadges } = useShell()
-  const [busy, setBusy] = useState(false)
-  const [undoing, setUndoing] = useState(false)
-  const [result, setResult] = useState<ReorgResult | null>(null)
-
-  const runReorg = async () => {
-    if (busy) return
-    setBusy(true)
-    try {
-      const r = await apiCall<OrganizeRunResponse>(cfg, '/organize/sessions', {
-        method: 'POST',
-        body: JSON.stringify({ message: '整理整个库' }),
-      })
-      if (r.status === 'applied' && r.versionId) {
-        setResult({ applied: r.applied ?? 0, versionId: r.versionId, moves: r.actions ?? [] })
-        tidyNotify.ok(`已重分类 ${r.applied} 项——明细在下方`)
-        onApplied()
-      } else {
-        // D92：未产生调整 ≠「结构很好」——以服务端按真实结果生成的说明为准（规则未命中 / 模型故障 / 范围外）。
-        // 用 toast 而非 tidyNotify：这类说明属于「需要知道」，不受静默成功提示偏好影响
-        toast.info(r.answer || '本次没有产生调整')
-      }
-      refreshBadges()
-      window.dispatchEvent(new Event('mf:versions-changed'))
-    } catch (e) {
-      toast.err(`重分类失败：${e instanceof ApiError ? e.message : String(e)}`)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  /** 撤销刚跑的这一批（逆放 diff 生成新版本，历史永不删除） */
-  const undoBatch = async () => {
-    if (!result || undoing) return
-    setUndoing(true)
-    try {
-      const r = await apiCall<{ reversed: number }>(cfg, `/organize/rollback/${result.versionId}`, { method: 'POST' })
-      // D92：reversed 是真实回执——整理后被手动改过的条目会保留，不能一律说「全部回到原目录」
-      if (r.reversed > 0) tidyNotify.ok(`已撤销 ${r.reversed} 项（整理后被你改过的条目保留）`)
-      else toast.info('条目已有其他改动，本次没有覆盖')
-      setResult(null)
-      onApplied()
-      refreshBadges()
-      window.dispatchEvent(new Event('mf:versions-changed'))
-    } catch (e) {
-      toast.err(`撤销失败：${e instanceof ApiError ? e.message : String(e)}`)
-    } finally {
-      setUndoing(false)
-    }
-  }
-
-  // 分类结果按目标目录归拢（最直观的读法：每个目录收了哪些书签）；本批新建的目录在组头标「新建」
-  const groups = useMemo(() => {
-    const map = new Map<string, ProposalAction[]>()
-    const created = new Set<string>()
-    for (const a of result?.moves ?? []) {
-      if (a.type === 'move' && a.toFolder) {
-        const list = map.get(a.toFolder) ?? []
-        list.push(a)
-        map.set(a.toFolder, list)
-      } else if (a.type === 'createFolder' && a.folderName) {
-        created.add(a.folderName)
-      }
-    }
-    return { groups: [...map.entries()], created }
-  }, [result])
-
-  return (
-    <div>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-base font-semibold tracking-tight">全库重分类</h3>
-          <p className="text-muted-foreground mt-1 max-w-xl text-sm">
-            {result
-                  ? '这一批的分类结果如下——目录树和书签列表已同步刷新，不满意可整批撤销。'
-                  : 'AI 分析整个书签库，重新规划目录结构并批量挪动书签；移动直接生效，每一次挪动都记入版本历史，随时可整批撤销。'}
-          </p>
-        </div>
-        <button
-          onClick={onClose}
-          title="返回书签列表"
-          className="text-muted-foreground hover:bg-accent hover:text-foreground shrink-0 rounded-lg p-1.5 transition-colors"
-        >
-          <X className="size-4" />
-        </button>
-      </div>
-
-      {result ? (
-        <>
-          <div className="mt-5 space-y-5">
-            {groups.groups.map(([to, list]) => (
-              <div key={to}>
-                <p className="text-muted-foreground mx-1 flex items-center gap-2 px-3 text-xs font-medium">
-                  <FolderInput className="text-muted-foreground/70 size-4 shrink-0" />
-                  移入「{to}」
-                  {groups.created.has(to) && (
-                    <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                      新建
-                    </Badge>
-                  )}
-                  <span className="text-muted-foreground/60 text-[11px] font-normal">{list.length} 条</span>
-                </p>
-                <ul className="mt-2">
-                  {list.map((m, i) => (
-                    <Fragment key={`${m.bookmarkTitle}-${i}`}>
-                      <li className="hover:bg-accent/40 mx-1 flex items-center gap-4 rounded-lg py-2.5 pr-3 pl-9 text-sm transition-colors">
-                        <span className="min-w-0 flex-1 truncate font-medium">{m.bookmarkTitle}</span>
-                        <span className="text-muted-foreground max-w-52 shrink-0 truncate text-[13px]">
-                          原在 {m.fromFolder ?? '—'}
-                        </span>
-                      </li>
-                      {i < list.length - 1 && <li aria-hidden className="border-border/40 mr-4 ml-10 border-t" />}
-                    </Fragment>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-          <div className="mt-5 flex flex-wrap items-center gap-3">
-            <Btn onClick={() => void undoBatch()} disabled={undoing || busy}>
-              {undoing ? <Loader2 className="animate-spin" /> : <RotateCcw />} 撤销这批
-            </Btn>
-            <Btn primary onClick={() => void runReorg()} disabled={busy || undoing}>
-              {busy ? <Loader2 className="animate-spin" /> : <Sparkles />} 再跑一次
-            </Btn>
-            <p className="text-muted-foreground text-xs">
-              共 <b className="text-foreground">{result.applied}</b> 项 · 全部记录在
-              <button className="text-foreground hover:underline" onClick={onShowHistory}>
-                版本历史
-              </button>
-            </p>
-          </div>
-        </>
-      ) : (
-        <>
-          <ul className="mt-5 space-y-1.5">
-            <li className="text-muted-foreground flex gap-2 text-[13px]">
-              <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-amber-500" />
-              只移动、不删除——任何书签都不会丢
-            </li>
-            <li className="text-muted-foreground flex gap-2 text-[13px]">
-              <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-amber-500" />
-              建议先完成失效检测与合并重复，让 AI 看到干净的库
-            </li>
-            <li className="text-muted-foreground flex gap-2 text-[13px]">
-              <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-amber-500" />
-              私密书签保持私密，不会被挪进公开目录
-            </li>
-          </ul>
-          <div className="mt-5">
-            <Btn primary onClick={() => void runReorg()} disabled={busy}>
-              {busy ? <Loader2 className="animate-spin" /> : <Sparkles />}
-              {busy ? '正在分析整理…' : '开始重分类'}
-            </Btn>
-          </div>
-        </>
-      )}
-    </div>
-  )
-}
-
-/** D43 敏感内容旁路入口（目录树底部、全库重分类下方）：点击后右栏切换为旁路面板 */
+/** D43 敏感内容旁路入口（目录树底部、版本历史下方）：点击后右栏切换为旁路面板 */
 export function SensitiveButton({
   mobile = false,
   active = false,

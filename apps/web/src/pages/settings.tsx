@@ -164,13 +164,28 @@ function OrganizeRulesCard() {
   const [rules, setRules] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [preferExisting, setPreferExisting] = useState(false);
 
   useEffect(() => {
-    apiCall<{ organizeRules?: string[] }>(cfg, "/settings/prefs")
-      .then((r) => setRules(r.organizeRules ?? []))
+    apiCall<{ organizeRules?: string[]; preferExistingDirs?: boolean }>(cfg, "/settings/prefs")
+      .then((r) => {
+        setRules(r.organizeRules ?? []);
+        setPreferExisting(r.preferExistingDirs === true);
+      })
       .catch(() => undefined)
       .finally(() => setLoaded(true));
   }, [cfg]);
+
+  const savePrefer = async (v: boolean) => {
+    const prev = preferExisting;
+    setPreferExisting(v);
+    try {
+      await apiCall(cfg, "/settings/prefs", { method: "PATCH", body: JSON.stringify({ preferExistingDirs: v }) });
+    } catch (e) {
+      setPreferExisting(prev);
+      toast.err(`保存失败：${e instanceof ApiError ? e.message : String(e)}`);
+    }
+  };
 
   const save = async (next: string[]) => {
     const prev = rules;
@@ -188,6 +203,13 @@ function OrganizeRulesCard() {
       <p className="text-muted-foreground mb-2 text-xs">
         这些规则会注入整理 AI（如「同一文档的多个版本共存时不合并」）——在此手动添加，长期生效。
       </p>
+      <div className="mb-3 flex items-center justify-between gap-4 rounded-lg bg-muted/40 px-3 py-2.5">
+        <div className="min-w-0">
+          <p className="text-[13px] font-medium">已有目录优先</p>
+          <p className="text-muted-foreground mt-0.5 text-xs">开启 = 整理时把书签归入你现有的目录结构；关闭（默认）= 按内容重新规划一套更精简的分类，不受旧目录牵制。</p>
+        </div>
+        <Switch checked={preferExisting} onChange={(v) => void savePrefer(v)} label="已有目录优先" />
+      </div>
       <ul className="divide-border/60 divide-y">
         {rules.map((r) => (
           <li key={r} className="flex items-center gap-3 py-2.5">

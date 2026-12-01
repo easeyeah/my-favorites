@@ -109,6 +109,8 @@ interface MockDb {
   organizeRules: string[];
   /** D101 转资料后书签处理策略（演示态） */
   materialBookmarkPolicy: "remove" | "keep";
+  /** D120 已有目录优先（演示态；默认关 = 全新分类） */
+  preferExistingDirs: boolean;
   privacy: string[];
   /** D123 用户词表 + 体检忽略（演示态） */
   sensitiveWords: string[];
@@ -347,6 +349,7 @@ function seed(): MockDb {
     notifyStyle: "toast",
     organizeRules: ["同一文档的多个版本共存时不合并"],
     materialBookmarkPolicy: "remove",
+    preferExistingDirs: false,
     privacy: ["*.12306.cn", "*.alipay.com", "*.icbc.com.cn", "*.gov.cn", "*.dianping.com", "*.bank-of-china.com"],
     sensitiveWords: [],
     sensitiveIgnores: [],
@@ -505,16 +508,6 @@ function suggestFolder(b: Bookmark): string {
   return "f-read";
 }
 
-/** 「全库重分类」候选：优先收纳盒增量，否则取最早收藏的 3 条（提案与应用共用同一口径） */
-function reorgCandidates(): Bookmark[] {
-  const inb = db.bookmarks.filter((b) => b.folder_id === "f-inbox");
-  if (inb.length > 0) return inb.slice(0, 3);
-  return db.bookmarks
-    .filter((b) => b.folder_id !== "f-inbox")
-    .sort((a, b) => a.added_at.localeCompare(b.added_at))
-    .slice(0, 3);
-}
-
 const fname = (id: string): string => db.folders.find((f) => f.id === id)?.name ?? id;
 
 function applyMoves(
@@ -610,6 +603,7 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   // D92 目录整理任务（含版本历史里撤销任务批次）：数据与 ID 生成经 env 注入，避免循环引用
   const organizeTask = mockOrganizeTask(method, path, ctx, {
     db: () => ({ folders: db.folders, bookmarks: db.bookmarks, materials: db.materials, versions: db.versions }),
+    preferExistingDirs: db.preferExistingDirs,
     nid,
     now,
   });
@@ -831,14 +825,15 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   if (method === "GET" && path === "/settings/providers") return db.providers;
   // D28 通知偏好（管理台侧）：读 + 改（演示态存内存）
   if (method === "GET" && path === "/settings/prefs") {
-    return { topCategories: ["开发", "工具", "阅读清单"], adoption: {}, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy };
+    return { topCategories: ["开发", "工具", "阅读清单"], adoption: {}, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy, preferExistingDirs: db.preferExistingDirs };
   }
   if (method === "PATCH" && path === "/settings/prefs") {
-    const body = (ctx.body ?? {}) as { notifyStyle?: string; organizeRules?: string[]; materialBookmarkPolicy?: string };
+    const body = (ctx.body ?? {}) as { notifyStyle?: string; organizeRules?: string[]; materialBookmarkPolicy?: string; preferExistingDirs?: boolean };
     if (body.notifyStyle === "toast" || body.notifyStyle === "silent") db.notifyStyle = body.notifyStyle;
     if (Array.isArray(body.organizeRules)) db.organizeRules = body.organizeRules;
     if (body.materialBookmarkPolicy === "remove" || body.materialBookmarkPolicy === "keep") db.materialBookmarkPolicy = body.materialBookmarkPolicy;
-    return { ok: true, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy };
+    if (typeof body.preferExistingDirs === "boolean") db.preferExistingDirs = body.preferExistingDirs;
+    return { ok: true, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy, preferExistingDirs: db.preferExistingDirs };
   }
   // 在线模型列表（演示：模拟供应商 /models 响应）
   if (method === "GET" && seg[0] === "settings" && seg[1] === "providers" && seg[2] && seg[3] === "models") {
@@ -1251,47 +1246,8 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
         actions: null,
       };
     }
-    // 整理/重分类：createFolder 真建目录（同名幂等），move 直接落位
-    const candidates = reorgCandidates();
-    const fromInbox = candidates.some((b) => b.folder_id === "f-inbox");
-    // AI 主题书签归入新目录「AI 与工具」——演示 createFolder + move 的组合（目录已建则复用）
-    const AI_RE = /ai|llm|知识库|agent|智能/i;
-    const NEW_FOLDER = "AI 与工具";
-    const actions: Array<Record<string, unknown>> = candidates.map((b) => {
-      const ai = AI_RE.test(b.title) || AI_RE.test(b.url_canonical);
-      return {
-        type: "move",
-        bookmarkId: b.id,
-        bookmarkTitle: b.title,
-        fromFolder: db.folders.find((f) => f.id === b.folder_id)?.name ?? "未整理",
-        toFolder: ai
-          ? NEW_FOLDER
-          : (db.folders.find((f) => f.id === suggestFolder(b))?.name ?? "阅读清单"),
-        ...(ai ? { plannedFolderId: "f-ai-new" } : {}),
-      };
-    });
-    const createdIds: string[] = [];
-    if (actions.some((p) => p.toFolder === NEW_FOLDER) && !db.folders.some((f) => f.name === NEW_FOLDER)) {
-      db.folders.push({ id: "f-ai-new", name: NEW_FOLDER, parent_id: null, is_system_inbox: 0 });
-      createdIds.push("f-ai-new");
-      actions.unshift({ type: "createFolder", folderName: NEW_FOLDER, plannedFolderId: "f-ai-new" });
-    }
-    const targets = actions
-      .filter((a) => a.type === "move" && typeof a.bookmarkId === "string")
-      .map((a) => ({
-        id: a.bookmarkId as string,
-        to: db.folders.find((f) => f.name === a.toFolder)?.id ?? (a.plannedFolderId as string) ?? "f-read",
-      }))
-      .filter((t) => db.bookmarks.some((b) => b.id === t.id));
-    const v = applyMoves(targets, "整理直接生效", createdIds);
-    return {
-      sessionId: id,
-      status: "applied",
-      answer: `我把最需要处理的 ${candidates.length} 条直接整理到位了${fromInbox ? "（都来自收纳盒）" : ""}：只做移动，不做任何删除；每一次挪动都记入版本历史，不满意可整批撤销。`,
-      actions,
-      versionId: v.id,
-      applied: v.actionCount,
-    };
+    // 整理全部书签已改走整理任务（D110，mock-organize-task.ts）；本接口在演示态只剩「合并重复」与说明性回答
+    return { sessionId: id, status: "answered", answer: "演示态支持：合并重复、归档建议与撤销说明。整理请用目录右键「整理此目录」或目录树底部的「整理全部书签」。", actions: null };
   }
   // D43 敏感内容旁路功能点：词表命中且未标私密 → 标私密 + 移入「私人收藏」（幂等，撤销走通用 rollback）
   if (method === "POST" && path === "/tidy/sensitive") {

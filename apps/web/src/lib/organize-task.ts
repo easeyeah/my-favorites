@@ -55,6 +55,11 @@ const REASON_LABEL: Record<string, string> = {
   convert_no_longer_eligible: "已不再适合转资料",
   folder_modified_by_user: "目录已被修改，保留",
   folder_in_use: "目录已有内容，保留",
+  // 整理预览（待评估）
+  rejected_in_preview: "评估时标了「不对」，应用时保留原位",
+  folder_rejected_in_preview: "所在目录已标记不建 / 不放，保留原位",
+  convert_skipped_in_preview: "开启了「保留为书签」，本次不转资料",
+  too_few_after_review: "评估后同类不足 3 条，未单独建目录，保留原位",
 };
 
 /** 原因码 → 人话（界面不裸露枚举值） */
@@ -95,6 +100,14 @@ export function taskHeadline(t: OrganizeTask | null): { tone: TaskTone; text: st
   if (t.undo_status === "running" || t.undo_status === "pending") {
     return { tone: "busy", text: "正在撤销这次整理…" };
   }
+  if (t.status === "review") {
+    return { tone: "busy", text: "方案已生成，待你评估——这期间没有移动任何书签" };
+  }
+  if (t.status === "discarded") {
+    if (t.error === "preview_superseded") return { tone: "ok", text: "这份预览被新预览取代，已放弃（零变更）" };
+    if (t.error === "preview_expired") return { tone: "ok", text: "这份预览超过保留期已过期（零变更）" };
+    return { tone: "ok", text: "预览已放弃：零变更，方案不再保留" };
+  }
   if (t.status === "queued") return { tone: "busy", text: "已受理，即将开始" };
   if (t.status === "stopping") return { tone: "busy", text: "正在停止，等待当前批次收尾" };
   if (t.status === "running") return { tone: "busy", text: t.phase_note || "正在整理" };
@@ -115,6 +128,23 @@ export function undoSummary(t: OrganizeTask | null): string | null {
   const folders = t.undo_folders > 0 ? `，回收 ${t.undo_folders} 个空目录` : "";
   const rest = t.undo_status === "partial" && t.undo_kept === 0 ? "；仍有未撤销的批次" : "";
   return `${restored}${kept}${cats}${folders}${rest}。资料与正文均保留，不会被删除`;
+}
+
+/** 认可率评满 20 条才显示百分比：低于 20 条时区间半宽超过 ±15 个百分点，百分比没有参考价值（§4.2） */
+const SPOT_CHECK_MIN_FOR_RATE = 20;
+
+/**
+ * 抽检认可率（Wilson 95% 区间）：叫「抽检认可率」不叫「准确率」——它是用户对自己抽到的那些建议的判断。
+ * 不足 20 条返回 null（界面只显示计数）。
+ */
+export function approvalRate(ok: number, wrong: number): { pct: number; half: number } | null {
+  const n = ok + wrong;
+  if (n < SPOT_CHECK_MIN_FOR_RATE) return null;
+  const p = ok / n;
+  const z = 1.96;
+  const center = (p + (z * z) / (2 * n)) / (1 + (z * z) / n);
+  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / (1 + (z * z) / n);
+  return { pct: Math.round(center * 100), half: Math.max(1, Math.round(half * 100)) };
 }
 
 /** 秒表：从开始（或创建）到结束（或现在） */
