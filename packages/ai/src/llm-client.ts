@@ -191,8 +191,8 @@ export class LlmClient {
   }
 
   /** JSON 模式补全 → 安全解析（LLM 输出不可信） */
-  async chatJson<T>(messages: ChatMessage[]): Promise<T> {
-    const content = await this.chat(messages, { json: true });
+  async chatJson<T>(messages: ChatMessage[], opts?: { timeoutMs?: number }): Promise<T> {
+    const content = await this.chat(messages, { json: true, timeoutMs: opts?.timeoutMs });
     try {
       return JSON.parse(content) as T;
     } catch {

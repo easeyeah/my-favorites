@@ -1,6 +1,6 @@
 /**
  * 整理：全库整理（/organize/sessions）、目录重整理（/organize/folder）、版本历史与撤销、
- * 目录整理任务（D92：创建 / 快照 / 明细 / 停止 / 继续 / 撤销）、敏感内容旁路（D43）。
+ * 整理任务（D92 目录范围 / D110 整库范围：创建 / 快照 / 明细 / 停止 / 继续 / 撤销）、敏感内容旁路（D43）。
  * 红线③：只移动不删除；一切自动移动可整次撤销。旧同步入口与任务共用账号级执行槽。
  */
 import type { Context, Hono } from "hono";
@@ -17,7 +17,7 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
   const organizeBusy = (c: Context): Response | null => {
     const active = store.activeOrganizeTask();
     return active
-      ? c.json({ error: "organize_task_active", taskId: active.id, hint: "已有进行中的目录整理，等它结束或先停止后再试" }, 409)
+      ? c.json({ error: "organize_task_active", taskId: active.id, hint: "已有进行中的整理，等它结束或先停止后再试" }, 409)
       : null;
   };
 
@@ -128,11 +128,25 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
     return c.json({ error: String(err) }, 500);
   };
 
-  // 创建即持久接受（202）；同幂等键回同一任务，已有活动任务回它而不并行
+  // 创建即持久接受（202）；同幂等键回同一任务，已有活动任务回它而不并行。
+  // 范围（D110）：scope=folder（缺省）整理所选目录及全部后代，必须带 folderId；scope=library 整理全部书签，不需要目录。
+  // 整理预览（《整理预览与准确率评估》v3）：preview=true 规划完成后停在待评估——只出方案、不改动书签；
+  // 同范围已有待评估预览被新预览取代（服务端处理，旧预览转 discarded）。
   api.post("/organize/tasks", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { folderId?: string; requestId?: string };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      folderId?: string;
+      scope?: string;
+      requestId?: string;
+      preview?: boolean;
+    };
     try {
-      const r = organizeTasks.create(String(body.folderId ?? ""), String(body.requestId ?? ""));
+      const scope = body.scope ?? "folder";
+      if (scope !== "folder" && scope !== "library") {
+        return c.json({ error: "invalid_scope", hint: "scope 只能是 folder（整理所选目录）或 library（整理全部书签）" }, 400);
+      }
+      const r = organizeTasks.create({ folderId: body.folderId, scope }, String(body.requestId ?? ""), {
+        preview: body.preview === true,
+      });
       return c.json({ task: organizeTasks.view(r.task), created: r.created, existing: r.existing }, r.created ? 202 : 200);
     } catch (err) {
       return taskFailure(c, err);
@@ -142,10 +156,13 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
   api.get("/organize/tasks", (c) => {
     const { limit, offset } = taskPaging(c);
     const active = store.activeOrganizeTask();
+    const review = organizeTasks.latestReview();
     return c.json({
       tasks: store.listOrganizeTasks(limit, offset).map((t) => organizeTasks.view(t)),
       total: store.countOrganizeTasks(),
       active: active ? { id: active.id } : null,
+      // 最近一份待评估预览（树底状态行 / 入口按钮用；review 不占执行槽，不同范围可并存，其余从整理记录进入）
+      review: review ? { id: review.id } : null,
     });
   });
 
@@ -226,6 +243,99 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
     try {
       const r = organizeTasks.requestUndo(c.req.param("id"));
       return c.json({ task: organizeTasks.view(r.task), pending: r.pending });
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  // ---------- 整理预览（待评估，《整理预览与准确率评估》v3 §6.3） ----------
+  // 节点 key 含 "/"（s:主题/子题、c:分类路径）与模型自拟字符，一律走 query 参数 ?node=<key>，不走路径段。
+
+  api.get("/organize/tasks/:id/preview", (c) => {
+    try {
+      return c.json(organizeTasks.previewTree(c.req.param("id")));
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  api.get("/organize/tasks/:id/preview/items", (c) => {
+    try {
+      const node = c.req.query("node") ?? "";
+      if (!node) return c.json({ error: "node_required", hint: "缺少节点 key（?node=<key>）" }, 400);
+      const viewRaw = c.req.query("view") ?? "in";
+      const view = viewRaw === "keep" || viewRaw === "out" ? viewRaw : "in";
+      const { limit, offset } = taskPaging(c);
+      return c.json(organizeTasks.previewItems(c.req.param("id"), node, view, limit, offset));
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  api.get("/organize/tasks/:id/preview/sample", (c) => {
+    try {
+      const limit = Math.min(50, Math.max(1, Math.trunc(Number(c.req.query("limit")) || 10)));
+      return c.json(organizeTasks.previewSampleItems(c.req.param("id"), limit));
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  api.get("/organize/tasks/:id/readiness", (c) => {
+    try {
+      return c.json(organizeTasks.readiness(c.req.param("id")));
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  api.put("/organize/tasks/:id/items/:itemId/verdict", async (c) => {
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as { verdict?: string | null };
+      const raw = body.verdict ?? null;
+      const verdict = raw === "ok" ? "ok" : raw === "wrong" ? "wrong" : null;
+      return c.json(organizeTasks.setVerdict(c.req.param("id"), c.req.param("itemId"), verdict));
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  api.patch("/organize/tasks/:id/preview/node", async (c) => {
+    try {
+      const node = c.req.query("node") ?? "";
+      if (!node) return c.json({ error: "node_required", hint: "缺少节点 key（?node=<key>）" }, 400);
+      const body = (await c.req.json().catch(() => ({}))) as { name?: string; rejected?: boolean };
+      const patch: { name?: string; rejected?: boolean } = {};
+      if (body.name !== undefined) patch.name = String(body.name);
+      if (body.rejected !== undefined) patch.rejected = body.rejected === true;
+      return c.json(organizeTasks.patchPreviewNode(c.req.param("id"), node, patch));
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  api.patch("/organize/tasks/:id/review", async (c) => {
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as { skipConverts?: boolean };
+      return c.json(organizeTasks.setSkipConverts(c.req.param("id"), body.skipConverts === true));
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  // 应用：无参数——按已落库评估改写方案后重新入槽，走既有提交阶段（不新增写路径）；202 回任务快照
+  api.post("/organize/tasks/:id/apply", (c) => {
+    try {
+      return c.json(organizeTasks.applyReview(c.req.param("id")), 202);
+    } catch (err) {
+      return taskFailure(c, err);
+    }
+  });
+
+  // 放弃预览：零变更的终态，方案不再保留
+  api.post("/organize/tasks/:id/discard", (c) => {
+    try {
+      return c.json(organizeTasks.discardReview(c.req.param("id")));
     } catch (err) {
       return taskFailure(c, err);
     }

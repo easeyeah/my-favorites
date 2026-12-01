@@ -109,13 +109,26 @@ export type OrganizeTaskStatus =
   | "stopped"
   | "completed"
   | "completed_with_issues"
-  | "failed";
+  | "failed"
+  /** 整理预览：规划完成、停在待评估（不占执行槽、不被重启接管、前端不轮询） */
+  | "review"
+  /** 预览被放弃 / 取代 / 过期：零变更的终态 */
+  | "discarded";
+
+/**
+ * D110 整理范围：folder = 所选目录及全部后代（D92）；library = 全库有效书签。
+ * 整库任务没有来源目录——folder_id 为空串，范围与落点以 scope 为准，不得把空串当目录 ID 用。
+ */
+export type OrganizeTaskScope = "folder" | "library";
 
 export interface OrganizeTaskRow {
   id: string;
   request_id: string;
+  scope: OrganizeTaskScope;
   folder_id: string;
   folder_name: string;
+  /** D110：整库范围里留在收纳盒、由收纳盒流程处理的条数（目录范围恒为 0） */
+  excluded_inbox: number;
   status: OrganizeTaskStatus;
   /** scope | evidence | plan | commit | summarize */
   phase: string;
@@ -158,6 +171,15 @@ export interface OrganizeTaskRow {
   started_at: string | null;
   phase_at: string | null;
   finished_at: string | null;
+  /** 整理预览：1 = 规划完成后停在待评估（review），应用走既有提交阶段（D112 一次交付） */
+  preview: number;
+  /** 抽检洗牌种子（服务端固定种子洗牌：刷新、换设备顺序不变） */
+  sample_seed: number | null;
+  /** 预览分支开关：1 = 应用时转资料一律保留为书签（convert_skipped_in_preview） */
+  skip_convert: number;
+  /** 抽检认可 / 不对计数（落任务行——明细裁剪后整理记录仍能显示） */
+  review_ok: number;
+  review_wrong: number;
 }
 
 /** 任务内一条来源收藏：await 前基线 + 逐条判断。decision = remaining | moved | converted | keep | skip | fail */
@@ -192,6 +214,9 @@ export interface OrganizeTaskItemRow {
   version_id: string | null;
   retryable: number;
   updated_at: string;
+  /** 评估标记（仅待评估态可写）：NULL 未评 / 1 认可 / 0 不对 */
+  verdict: number | null;
+  verdict_at: string | null;
 }
 
 export interface MaterialFilter {
@@ -817,6 +842,35 @@ export class Store {
   getMaterialBookmarkPolicy(): "remove" | "keep" {
     const v = this.getPref("material_bookmark_policy");
     return v === "keep" ? "keep" : "remove";
+  }
+
+  /** D121 主题结论缓存：按指纹批量取（指纹 = TOPIC_CACHE_VERSION+标题+URL+模型 的 sha256） */
+  getTopicVerdictCache(
+    fingerprints: string[],
+    model: string,
+  ): Map<string, { use: string; topic: string; subtopic: string; confidence: number }> {
+    const out = new Map<string, { use: string; topic: string; subtopic: string; confidence: number }>();
+    const stmt = this.db.prepare(
+      "SELECT fingerprint, use, topic, subtopic, confidence FROM topic_verdict_cache WHERE model = ? AND fingerprint = ?",
+    );
+    for (const fp of fingerprints) {
+      const row = stmt.get(model, fp) as { fingerprint: string; use: string; topic: string; subtopic: string; confidence: number } | undefined;
+      if (row) out.set(fp, { use: row.use, topic: row.topic, subtopic: row.subtopic, confidence: row.confidence });
+    }
+    return out;
+  }
+
+  /** D121 主题结论缓存：批量落（INSERT OR IGNORE——同指纹首写为准，防并发翻覆） */
+  saveTopicVerdictCache(
+    rows: Array<{ fingerprint: string; use: string; topic: string; subtopic: string; confidence: number; model: string }>,
+  ): void {
+    if (rows.length === 0) return;
+    const stmt = this.db.prepare(
+      "INSERT OR IGNORE INTO topic_verdict_cache (fingerprint, use, topic, subtopic, confidence, model, created_at) VALUES (?,?,?,?,?,?,?)",
+    );
+    for (const r of rows) {
+      stmt.run(r.fingerprint, r.use, r.topic, r.subtopic, r.confidence, r.model, now());
+    }
   }
 
   // ---------- sensitive_word（D123 用户词表：内置常量之外用户自己增删的词素） ----------
@@ -3488,6 +3542,30 @@ export class Store {
       .all(rootFolderId) as unknown as BookmarkRow[];
   }
 
+  /** D110 整库整理的范围快照：全部有效书签（已转资料 / 软归档除外），排除指定目录子树（收纳盒、私人收藏） */
+  libraryBookmarks(excludeFolderIds: string[]): BookmarkRow[] {
+    const exclude = [...new Set(excludeFolderIds)];
+    const notIn = exclude.length > 0 ? ` AND folder_id NOT IN (${exclude.map(() => "?").join(",")})` : "";
+    return this.db
+      .prepare(
+        `SELECT * FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL${notIn} ORDER BY added_at DESC, id`,
+      )
+      .all(...exclude) as unknown as BookmarkRow[];
+  }
+
+  /** 指定目录内的有效书签数（整库范围说明用：收纳盒里还有多少条待归位） */
+  countActiveBookmarksIn(folderIds: string[]): number {
+    if (folderIds.length === 0) return 0;
+    return (
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL
+           AND folder_id IN (${folderIds.map(() => "?").join(",")})`,
+        )
+        .get(...folderIds) as { c: number }
+    ).c;
+  }
+
   /** 目录自根起的深度（根级 = 1；不存在返回 0） */
   folderDepth(folderId: string): number {
     let depth = 0;
@@ -3502,6 +3580,7 @@ export class Store {
   }
 
   private static readonly TASK_COLUMNS = new Set([
+    "scope", "excluded_inbox", "preview", "sample_seed", "skip_convert", "review_ok", "review_wrong",
     "status", "phase", "phase_note", "mode", "total", "moved", "converted", "new_materials", "reused_materials", "unchanged",
     "skipped", "failed", "protected_count", "excluded_archived", "planned_new_folders", "created_folders",
     "reused_folders", "planned_categories", "new_categories", "reused_categories", "plan_json", "error", "lease",
@@ -3615,8 +3694,9 @@ export class Store {
       const ins = this.db.prepare(
         `INSERT INTO organize_task_item (id, task_id, bookmark_id, seq, title, base_folder_id, base_revision, privacy_revision,
           kind, material_type, evidence_ref, decision, reason, plan_decision, plan_target_key, plan_category, plan_material_type,
-          plan_reason, from_path, to_path, category_before, material_before, attempts, batch, version_id, retryable, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          plan_reason, from_path, to_path, category_before, material_before, attempts, batch, version_id, retryable, updated_at,
+          verdict, verdict_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       );
       for (const it of items) {
         ins.run(
@@ -3624,6 +3704,7 @@ export class Store {
           it.kind, it.material_type, it.evidence_ref, it.decision, it.reason, it.plan_decision, it.plan_target_key,
           it.plan_category, it.plan_material_type, it.plan_reason, it.from_path, it.to_path, it.category_before,
           it.material_before, it.attempts, it.batch, it.version_id, it.retryable, it.updated_at,
+          it.verdict, it.verdict_at,
         );
       }
       this.db.exec("RELEASE mf_organize_task_create");
@@ -3698,6 +3779,79 @@ export class Store {
       .all(taskId, ...decisions) as unknown as OrganizeTaskItemRow[];
   }
 
+  getOrganizeTaskItem(id: string): OrganizeTaskItemRow | undefined {
+    return this.db.prepare("SELECT * FROM organize_task_item WHERE id = ?").get(id) as
+      | OrganizeTaskItemRow
+      | undefined;
+  }
+
+  // ---------- 整理预览（待评估） ----------
+
+  /** 最近一份待评估预览（树底状态行 / 入口按钮 / 整理记录置顶用；review 不占执行槽，同账号可能有多份不同范围） */
+  latestReviewOrganizeTask(): OrganizeTaskRow | undefined {
+    return this.db
+      .prepare("SELECT * FROM organize_task WHERE status = 'review' ORDER BY created_at DESC, id DESC LIMIT 1")
+      .get() as OrganizeTaskRow | undefined;
+  }
+
+  /** 同一范围已有待评估预览（新预览取代旧预览用；范围 = scope + folder_id，整库 folder_id 为空串） */
+  reviewOrganizeTaskForScope(scope: OrganizeTaskScope, folderId: string): OrganizeTaskRow | undefined {
+    return this.db
+      .prepare("SELECT * FROM organize_task WHERE status = 'review' AND scope = ? AND folder_id = ? ORDER BY created_at DESC LIMIT 1")
+      .get(scope, folderId) as OrganizeTaskRow | undefined;
+  }
+
+  /** 待评估态的方案构成：按 plan_decision 聚合（任务视图 proposed 字段与整理记录「拟调整 N / M」的单一来源） */
+  organizeTaskProposedCounts(taskId: string): { move: number; convert: number; keep: number; skip: number; fail: number } {
+    const out = { move: 0, convert: 0, keep: 0, skip: 0, fail: 0 };
+    for (const r of this.db
+      .prepare(
+        `SELECT plan_decision AS d, COUNT(*) AS c FROM organize_task_item
+         WHERE task_id = ? AND decision = 'remaining' AND plan_decision IS NOT NULL GROUP BY plan_decision`,
+      )
+      .all(taskId) as Array<{ d: string; c: number }>) {
+      if (r.d === "move") out.move += r.c;
+      else if (r.d === "convert") out.convert += r.c;
+      else if (r.d === "keep") out.keep += r.c;
+      else if (r.d === "skip") out.skip += r.c;
+      else if (r.d === "fail") out.fail += r.c;
+    }
+    return out;
+  }
+
+  /** 写评估标记（仅待评估态由服务层校验）；verdict null = 撤销标记 */
+  setOrganizeTaskItemVerdict(id: string, verdict: 0 | 1 | null): void {
+    this.db
+      .prepare("UPDATE organize_task_item SET verdict = ?, verdict_at = ? WHERE id = ?")
+      .run(verdict, verdict === null ? null : now(), id);
+  }
+
+  /** 抽检计数（写标记后重算回填任务行——计数口径唯一来源是明细行，与 moved/unchanged 同纪律） */
+  organizeTaskVerdictCounts(taskId: string): { ok: number; wrong: number } {
+    const rows = this.db
+      .prepare("SELECT verdict, COUNT(*) AS c FROM organize_task_item WHERE task_id = ? AND verdict IS NOT NULL GROUP BY verdict")
+      .all(taskId) as Array<{ verdict: number; c: number }>;
+    const out = { ok: 0, wrong: 0 };
+    for (const r of rows) {
+      if (r.verdict === 1) out.ok += r.c;
+      else if (r.verdict === 0) out.wrong += r.c;
+    }
+    return out;
+  }
+
+  /** 各目录的有效书签数（预览树「现在」一列的单一来源：软归档 / 已转资料排除，与任务范围快照同口径） */
+  bookmarkCountsByFolder(): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const r of this.db
+      .prepare(
+        "SELECT folder_id AS f, COUNT(*) AS c FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL GROUP BY folder_id",
+      )
+      .all() as Array<{ f: string; c: number }>) {
+      out.set(r.f, r.c);
+    }
+    return out;
+  }
+
   /** 一次任务的全部批次版本（提交顺序；撤销按其逆序） */
   taskVersions(taskId: string): Array<{ id: string; batch: number | null; reverted: number }> {
     return this.db
@@ -3719,6 +3873,8 @@ export class Store {
     insufficient: number;
     /** D95：unchanged 中「同类太少，未单独建目录」的条目数 */
     tooFew: number;
+    /** D110：unchanged 中因目录数量达上限而保留原位的条目数（顶级上限 / 整库新建上限） */
+    capped: number;
   } {
     const rows = this.db
       .prepare(
@@ -3726,7 +3882,7 @@ export class Store {
          WHERE task_id = ? GROUP BY decision, mb`,
       )
       .all(taskId) as Array<{ decision: string; mb: string; c: number }>;
-    const out = { moved: 0, converted: 0, newMaterials: 0, reusedMaterials: 0, unchanged: 0, skipped: 0, failed: 0, remaining: 0, insufficient: 0, tooFew: 0 };
+    const out = { moved: 0, converted: 0, newMaterials: 0, reusedMaterials: 0, unchanged: 0, skipped: 0, failed: 0, remaining: 0, insufficient: 0, tooFew: 0, capped: 0 };
     for (const r of rows) {
       if (r.decision === "moved") out.moved += r.c;
       else if (r.decision === "converted") {
@@ -3750,16 +3906,33 @@ export class Store {
         .prepare("SELECT COUNT(*) AS c FROM organize_task_item WHERE task_id = ? AND decision = 'keep' AND reason = 'too_few_to_group'")
         .get(taskId) as { c: number }
     ).c;
+    // D110：目录数量达上限（顶级目录上限 / 整库新建目录上限）而保留原位的条目
+    out.capped = (
+      this.db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM organize_task_item WHERE task_id = ? AND decision = 'keep' AND reason IN ('new_roots_capped', 'new_folders_capped')",
+        )
+        .get(taskId) as { c: number }
+    ).c;
     return out;
   }
 
   /**
    * D92 明细保留：终态任务 30 天 / 每库最近 20 次之外先原子禁用「继续」，再裁剪逐条明细与计划。
    * 版本事实不裁剪——历史版本的撤销入口不因明细过期失效。
+   * 整理预览（v24）：review 超过同口径 30 天自动转 discarded（preview_expired）；discarded 计入
+   * 「最近 20 次」的裁剪口径，can_continue 落 0 后 plan_json 由下方语句清空（放弃后方案不再保留）。
    */
   pruneOrganizeTasks(): number {
-    const terminal = "('stopped','completed','completed_with_issues','failed')";
+    const terminal = "('stopped','completed','completed_with_issues','failed','discarded')";
     const cutoff = new Date(Date.now() - 30 * 86400_000).toISOString();
+    this.db
+      .prepare(
+        `UPDATE organize_task SET status = 'discarded', error = 'preview_expired', finished_at = ?, can_continue = 0,
+           lease = NULL, lease_at = NULL
+         WHERE status = 'review' AND created_at < ?`,
+      )
+      .run(now(), cutoff);
     this.db
       .prepare(`UPDATE organize_task SET can_continue = 0 WHERE can_continue = 1 AND status IN ${terminal} AND created_at < ?`)
       .run(cutoff);

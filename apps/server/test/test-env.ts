@@ -89,6 +89,8 @@ export function makeEnv(
     userDbs,
     guardConfig: { mode: "selfhosted_allowlist", allowedCidrs: ["127.0.0.1/32", "::1/128"] },
   });
+  // D120：存量测试锁定「已有目录优先」行为（生产缺省 = 关，按内容重新规划）
+  store.setPref("organize_prefer_existing_dirs", true);
   return {
     app,
     store,

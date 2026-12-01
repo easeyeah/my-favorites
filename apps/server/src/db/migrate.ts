@@ -861,6 +861,81 @@ export const MIGRATION_V22_LINK_CHECK_TASK: Migration = {
   },
 };
 
+/**
+ * v23（D110 整库整理任务）：
+ *  - organize_task.scope：整理范围 folder | library——同一任务引擎承接「整理全部书签」。
+ *    整库任务没有来源目录：folder_id 为空串、folder_name = 全部书签（存量任务缺省 folder，行为不变）。
+ *  - organize_task.excluded_inbox：整库范围里留在收纳盒、由收纳盒流程处理的条数（目录范围恒为 0）。
+ */
+export const MIGRATION_V23_ORGANIZE_TASK_SCOPE: Migration = {
+  version: 23,
+  name: "organize_task_scope",
+  up: (db) => {
+    const cols = db.prepare("PRAGMA table_info(organize_task)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "scope")) {
+      db.prepare("ALTER TABLE organize_task ADD COLUMN scope TEXT NOT NULL DEFAULT 'folder'").run();
+    }
+    if (!cols.some((c) => c.name === "excluded_inbox")) {
+      db.prepare("ALTER TABLE organize_task ADD COLUMN excluded_inbox INTEGER NOT NULL DEFAULT 0").run();
+    }
+  },
+};
+
+/**
+ * v24（整理预览 · 待评估）：
+ *  - organize_task.preview / sample_seed / skip_convert / review_ok / review_wrong：预览任务的规划停放态
+ *    与抽检计数（review_ok/review_wrong 落任务行——明细被保留裁剪后「抽检认可 N / M」仍可显示）。
+ *  - organize_task.status 取值新增 review / discarded（本迁移只加列，取值由应用层写入）。
+ *  - organize_task_item.verdict / verdict_at：逐条评估标记（NULL 未评 / 1 认可 / 0 不对）。
+ *    方案本体仍是 plan_json：拟新建目录的 rejected / 改名都写在 plan_json 节点上，不加列。
+ */
+export const MIGRATION_V24_ORGANIZE_TASK_PREVIEW: Migration = {
+  version: 24,
+  name: "organize_task_preview",
+  up: (db) => {
+    const cols = db.prepare("PRAGMA table_info(organize_task)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "preview")) {
+      db.prepare("ALTER TABLE organize_task ADD COLUMN preview INTEGER NOT NULL DEFAULT 0").run();
+    }
+    if (!cols.some((c) => c.name === "sample_seed")) {
+      db.prepare("ALTER TABLE organize_task ADD COLUMN sample_seed INTEGER").run();
+    }
+    if (!cols.some((c) => c.name === "skip_convert")) {
+      db.prepare("ALTER TABLE organize_task ADD COLUMN skip_convert INTEGER NOT NULL DEFAULT 0").run();
+    }
+    if (!cols.some((c) => c.name === "review_ok")) {
+      db.prepare("ALTER TABLE organize_task ADD COLUMN review_ok INTEGER NOT NULL DEFAULT 0").run();
+    }
+    if (!cols.some((c) => c.name === "review_wrong")) {
+      db.prepare("ALTER TABLE organize_task ADD COLUMN review_wrong INTEGER NOT NULL DEFAULT 0").run();
+    }
+    const itemCols = db.prepare("PRAGMA table_info(organize_task_item)").all() as Array<{ name: string }>;
+    if (!itemCols.some((c) => c.name === "verdict")) {
+      db.prepare("ALTER TABLE organize_task_item ADD COLUMN verdict INTEGER").run();
+    }
+    if (!itemCols.some((c) => c.name === "verdict_at")) {
+      db.prepare("ALTER TABLE organize_task_item ADD COLUMN verdict_at TEXT").run();
+    }
+  },
+};
+
+export const MIGRATION_V25_TOPIC_CACHE: Migration = {
+  version: 25,
+  name: "topic_verdict_cache",
+  up: (db) => {
+    // D121 主题结论缓存：同指纹（缓存版本+标题+URL+模型）直接复用归纳结论——
+    // 重跑 / 继续 / 引擎修复后的重新生成不再对已判条目重复计费
+    db.exec(`CREATE TABLE IF NOT EXISTS topic_verdict_cache (
+      fingerprint TEXT PRIMARY KEY,
+      use TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      subtopic TEXT NOT NULL DEFAULT '',
+      confidence REAL NOT NULL DEFAULT 0,
+      model TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    )`);
+  },
+};
 
 export const MIGRATION_V26_SENSITIVE_GOVERNANCE: Migration = {
   version: 26,
@@ -911,6 +986,9 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_V20_EMBED_PROTOTYPE,
   MIGRATION_V21_MATERIAL_JUDGE_REASON,
   MIGRATION_V22_LINK_CHECK_TASK,
+  MIGRATION_V23_ORGANIZE_TASK_SCOPE,
+  MIGRATION_V24_ORGANIZE_TASK_PREVIEW,
+  MIGRATION_V25_TOPIC_CACHE,
   MIGRATION_V26_SENSITIVE_GOVERNANCE,
 ];
 

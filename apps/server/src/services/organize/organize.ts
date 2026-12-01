@@ -3,7 +3,7 @@
  *
  * M1 支持两类指令 + 自由对话：
  *  - 重新分类（"整理"/"重新分类"，可带范围文件夹名）→ 逐条分类产出 move/createFolder
- *  - 合并重复（"合并重复"/"去重"）→ canonical URL 撞车的合并动作
+ *  - 合并重复（"合并重复"/"去重"）→ 同域同名的合并动作（与「重复」页签实时视图同源）
  *  - 其他消息 → 指引性回答（不产出动作）
  * D27：砍掉「diff 预览 → 确认 → 应用」确认流——指令即执行（乐观校验通过直接落库），
  * 完成后由客户端按通知偏好（D28）呈现摘要；安全网 = organize_version 全量版本 + 一键回滚。
@@ -27,23 +27,22 @@ import {
   canonicalizeUrl,
   classifyByRules,
   isPrivacyDomain,
-  isSensitiveHost,
+  isSensitiveContent,
   matchCategoryFolderGlobally,
   matchFolderByCodePrefix,
   PRIVATE_FOLDER_NAME,
 } from "@mf/shared";
-import { isLlmContentModeration, type LlmClient } from "@mf/ai/llm-client";
+import type { LlmClient } from "@mf/ai/llm-client";
 import type { Store, BookmarkRow } from "../../db/store";
 import { now, newId } from "../../db/connection";
+import { bookmarkGate } from "../sensitive/sensitive";
+import { SensitiveSemanticIndex } from "../sensitive/sensitive-semantic";
+import { rejectFingerprintOf, runWithIsolation } from "./llm-isolation";
 
 /** D104：LLM 分类批次大小（常数即决策：单条 title+url+摘要 ≈ 200–300 字符，40 条 ≈ 10KB prompt，
  *  稳在供应商上下文与单调用时延内；全库整理按此串行分批——此前因「一把梭单调用」的顾虑
  *  把范围静默截前 500 条，用户拍板两者都不要：分批保住全库，批次保住单调用）。 */
 const LLM_CLASSIFY_BATCH = 40;
-/** D43 二分隔离的额外 LLM 调用预算上限（仅审核拒收后的二分定位调用计入：
- *  40 条批次内定位一颗毒丸 ≈ log2(40) ≈ 6 次失败重试，预算 12 支持两颗；
- *  全局共享，防「每批都有毒丸」的审核风暴雪崩；耗尽后剩余批次如实计入失败不静默）。 */
-const MAX_ISOLATE_CALLS = 12;
 
 interface PendingItem {
   id: string;
@@ -399,24 +398,13 @@ export class OrganizeService {
         )
       : null;
 
+    // D124 语义第二道闸：每轮构建一次（原型按用户缓存 60s）；只读已有向量，零新增模型调用
+    const gate = bookmarkGate(this.store, { semantic: new SensitiveSemanticIndex(this.store) });
     for (const bm of scope) {
-      // D92 隐私前置：私密书签的标题/URL/摘要不得进入模型输入（此前只在提交时拒绝，外发已不可撤回）
-      if (bm.is_private === 1) continue;
-      // D43 事前旁路：敏感宿主不进 LLM 批次（供应商审核整包拒收），保持原位不动
-      if (isSensitiveHost(bm.url_canonical)) {
-        continue;
-      }
-      if (this.store.db.prepare("SELECT 1 FROM privacy_domain").all().length > 0) {
-        // 隐私域名不外推分类
-        const { isPrivacyDomain } = await import("@mf/shared");
-        if (isPrivacyDomain(bm.url_canonical, { patterns: this.store.privacyPatterns() })) {
-          continue;
-        }
-      }
+      // D92/D43/D123 出网前唯一闸（私密 → 敏感词表 → 隐私域）：命中即不进 LLM 批次（供应商审核整包拒收）
+      if (gate(bm)) continue;
       const parsed = canonicalizeUrl(bm.url_canonical);
-      const rule = parsed
-        ? classifyByRules(parsed.registrableDomain, bm.title)
-        : null;
+      const rule = parsed ? classifyByRules(parsed.registrableDomain, bm.title) : null;
       if (rule && rule.source === "domain_map") {
         // 目录级整理只接受子树内已有目录；规则指向外部目录时保持原位（不跨出子树）
         if (allowedNames && !allowedNames.has(rule.category)) continue;
@@ -456,8 +444,16 @@ export class OrganizeService {
             .map((f) => f.name);
       const userRules = this.store.getOrganizeRules();
       const budget = { calls: 0 };
-      for (let i = 0; i < pending.length; i += LLM_CLASSIFY_BATCH) {
-        const slice = pending.slice(i, i + LLM_CLASSIFY_BATCH);
+      // D123 拒收负缓存：上次已定位为肇因的内容不再发送（跳过不付费），按隔离语义处置
+      const rejectedBefore = this.store.getRejectCache(pending.map((p) => rejectFingerprintOf(p.title, p.url)));
+      const fresh = pending.filter((p) => !rejectedBefore.has(rejectFingerprintOf(p.title, p.url)));
+      for (const item of pending) {
+        if (!rejectedBefore.has(rejectFingerprintOf(item.title, item.url))) continue;
+        quarantined.push(item);
+        proposal.push(this.markPrivateView(item, proposal));
+      }
+      for (let i = 0; i < fresh.length; i += LLM_CLASSIFY_BATCH) {
+        const slice = fresh.slice(i, i + LLM_CLASSIFY_BATCH);
         try {
           const { classified, quarantined: isolated, unprocessed } = await this.classifyPending(
             llm,
@@ -469,6 +465,12 @@ export class OrganizeService {
             opts.folderContext?.context,
             opts.scopeLabel,
           );
+          // D123：隔离定位到的肇因项落负缓存——下一次整理不再重发、不再付费
+          if (isolated.length > 0) {
+            this.store.saveRejectCache(
+              isolated.map((p) => ({ fingerprint: rejectFingerprintOf(p.title, p.url), reason: "content_rejected_by_model" })),
+            );
+          }
           for (const { item, category } of classified) {
             const categoryName = category.trim();
             // 目录名卫生：拒绝路径形态/超长/空名（模型偶尔返回「一级/二级」或整句），不据此建目录
@@ -524,13 +526,12 @@ export class OrganizeService {
 
   /**
    * D43 LLM 批量分类 + 审核失败二分隔离。
-   * - 正常批次：一次调用返回全部结果（index 为本批内相对序号）。
-   * - 审核类错误（isLlmContentModeration）：批量 >1 → 对半拆成两次串行重试（预算封顶
-   *   MAX_ISOLATE_CALLS，防雪崩）；批量 =1 → 该条即肇因项，隔离返回。
-   *   D104：预算只计「拒收后的二分定位调用」——正常批次调用不计入，否则 D104 分批后
-   *   第一批就会把预算烧光，后续批次的毒丸再也无法隔离。
-   * - 预算耗尽：本块放弃（不隔离、不误伤），放弃条目进 unprocessed 如实上报（不再静默消失）。
-   * - 非审核错误（故障/限流）原样上抛，由调用方按批保持原位并计入失败。
+   * 二分隔离与拒收负缓存都在 `llm-isolation.ts`（单一实现，整理任务共用）：
+   *  - 正常批次：一次调用返回全部结果（index 为本批内相对序号）。
+   *  - 审核类错误：批量 >1 → 对半拆成两次串行重试（预算封顶 MAX_ISOLATE_CALLS）；
+   *    批量 =1 → 该条即肇因项，隔离返回（上层标私密 + 移入私人收藏）。
+   *  - 预算耗尽：本块放弃（不隔离、不误伤），放弃条目进 unprocessed 如实上报（不静默消失）。
+   *  - 非审核错误（故障/限流）原样上抛，由调用方按批保持原位并计入失败。
    */
   private async classifyPending(
     llm: LlmClient,
@@ -548,7 +549,7 @@ export class OrganizeService {
     unprocessed: PendingItem[];
   }> {
     if (items.length === 0) return { classified: [], quarantined: [], unprocessed: [] };
-    try {
+    const call = async (slice: PendingItem[]) => {
       const out = await llm.chatJson<{
         results: Array<{ index: number; category: string; confidence: number }>;
       }>([
@@ -566,7 +567,7 @@ export class OrganizeService {
         {
           role: "user",
           content: JSON.stringify(
-            items.map((p, i) => ({
+            slice.map((p, i) => ({
               index: i,
               title: p.title,
               url: p.url,
@@ -575,35 +576,18 @@ export class OrganizeService {
           ),
         },
       ]);
-      const classified: Array<{ item: PendingItem; category: string }> = [];
+      const rows: Array<{ item: PendingItem; category: string }> = [];
       for (const r of out.results ?? []) {
-        const item = items[r.index];
+        const item = slice[r.index];
         if (!item || (r.confidence ?? 0) < 0.5 || !r.category || r.category === "未分类") {
           continue;
         }
-        classified.push({ item, category: r.category });
+        rows.push({ item, category: r.category });
       }
-      return { classified, quarantined: [], unprocessed: [] };
-    } catch (err) {
-      if (!isLlmContentModeration(err)) throw err;
-      if (items.length === 1) {
-        // 词表漏网的肇因项定位成功：隔离（上层负责标私密 + 移入私人收藏）
-        return { classified: [], quarantined: items, unprocessed: [] };
-      }
-      if (budget.calls >= MAX_ISOLATE_CALLS) {
-        // 隔离预算耗尽：宁可不处理，也不误伤整块；条目如实上报为未处理
-        return { classified: [], quarantined: [], unprocessed: items };
-      }
-      budget.calls++;
-      const mid = Math.ceil(items.length / 2);
-      const left = await this.classifyPending(llm, items.slice(0, mid), folderNames, prefs, userRules, budget, folderContext, scopeLabel);
-      const right = await this.classifyPending(llm, items.slice(mid), folderNames, prefs, userRules, budget, folderContext, scopeLabel);
-      return {
-        classified: [...left.classified, ...right.classified],
-        quarantined: [...left.quarantined, ...right.quarantined],
-        unprocessed: [...left.unprocessed, ...right.unprocessed],
-      };
-    }
+      return rows;
+    };
+    const outcome = await runWithIsolation(items, call, budget);
+    return { classified: outcome.ok, quarantined: outcome.rejected, unprocessed: outcome.abandoned };
   }
 
   /** D43 提议行：标私密 + 移入「私人收藏」（目录 find-or-create，撤销时空目录会被回收） */
@@ -669,26 +653,16 @@ export class OrganizeService {
     proposal: OrganizeActionView[];
     summary: string;
   } {
-    // D103：与「重复」页签同源——store.duplicateGroups 是重复判定的唯一实现
-    // （registrableDomain+title 分组、跳过私密；D104 起全库无截断），此处不再自抄第二份。
+    // D103/D109：与「重复」页签实时视图同源——store.duplicateSuggestions 是重复判定 + 保留方规则的唯一实现
+    // （registrableDomain+title 分组、跳过私密、全库无截断、保留收藏最早的一条），页签列什么这里就合什么。
     // 此前本处自建分组且只扫最新 500 条，报告却扫 10000：大库重复组落在窗口外
     // → 报告 7 组、执行 0 组，「合并全部」点了没反应。
-    const groups = this.store.duplicateGroups();
-    const proposal: OrganizeActionView[] = [];
-    for (const g of groups) {
-      // 保留添加最早的（信息最全）；同毫秒平局按 id 字典序稳定决胜（A3-2）
-      const sorted = [...g.items].sort(
-        (a, b) => a.added_at.localeCompare(b.added_at) || a.id.localeCompare(b.id),
-      );
-      const keep = sorted[0];
-      if (!keep) continue;
-      proposal.push({
-        type: "merge",
-        bookmarkId: keep.id,
-        bookmarkTitle: keep.title,
-        mergeFrom: sorted.slice(1).map((d) => d.id),
-      });
-    }
+    const proposal: OrganizeActionView[] = this.store.duplicateSuggestions().map((g) => ({
+      type: "merge",
+      bookmarkId: g.keep,
+      bookmarkTitle: g.title,
+      mergeFrom: g.dupes,
+    }));
     return {
       proposal,
       summary:
@@ -1133,10 +1107,11 @@ export class OrganizeService {
   }
 
   /**
-   * D43 敏感内容旁路 · 功能点内核（tidy）：全库扫描敏感宿主命中且未标私密的条目
+   * D43 敏感内容旁路 · 功能点内核（tidy）：全库扫描命中且未标私密的条目
    * → is_private=1 + 移入「私人收藏」（find-or-create）+ 浏览器镜像入队 + 写 organize_version，
    * 全部单事务——任意一步失败整体回滚，不留半提交。
    * 幂等：再跑一次只处理增量；永不删除（红线③）；撤销走通用 /organize/rollback（markPrivate 逆放）。
+   * D123：词表判定含用户词素（host + 标题），体检的一键标私密共用同一实现。
    */
   sweepSensitive(): {
     scanned: number;
@@ -1144,15 +1119,32 @@ export class OrganizeService {
     versionId: string | null;
     folderName: string;
   } {
+    const rows = this.store.listBookmarks({ limit: "all" });
+    const words = this.store.userSensitivePatterns();
+    const hits = rows.filter(
+      (b) => b.is_private !== 1 && isSensitiveContent(b.url_canonical, b.title, { words }),
+    );
+    return { scanned: rows.length, ...this.applySensitiveBypass(hits), folderName: PRIVATE_FOLDER_NAME };
+  }
+
+  /** D123 体检一键标私密：只处理指定条目（同一单事务 + 版本，撤销走通用 rollback） */
+  markPrivateSubset(bookmarkIds: string[]): {
+    marked: number;
+    versionId: string | null;
+    folderName: string;
+  } {
+    const ids = new Set(bookmarkIds);
+    const rows = this.store.listBookmarks({ limit: "all" }).filter((b) => ids.has(b.id) && b.is_private !== 1);
+    const { marked, versionId } = this.applySensitiveBypass(rows);
+    return { marked, versionId, folderName: PRIVATE_FOLDER_NAME };
+  }
+
+  /** 旁路内核（sweep 与体检子集共用）：单事务标私密 + 移入「私人收藏」+ 镜像 + 版本 */
+  private applySensitiveBypass(hits: BookmarkRow[]): { marked: number; versionId: string | null } {
     const db = this.store.db;
+    if (hits.length === 0) return { marked: 0, versionId: null };
     db.exec("BEGIN");
     try {
-      const rows = this.store.listBookmarks({ limit: 10000 });
-      const hits = rows.filter((b) => b.is_private !== 1 && isSensitiveHost(b.url_canonical));
-      if (hits.length === 0) {
-        db.exec("COMMIT");
-        return { scanned: rows.length, marked: 0, versionId: null, folderName: PRIVATE_FOLDER_NAME };
-      }
       const actions: unknown[] = [];
       let folder = this.store.findFolderByName(PRIVATE_FOLDER_NAME);
       if (!folder) {
@@ -1178,7 +1170,7 @@ export class OrganizeService {
       }
       const versionId = this.store.saveVersion(null, actions);
       db.exec("COMMIT");
-      return { scanned: rows.length, marked: hits.length, versionId, folderName: PRIVATE_FOLDER_NAME };
+      return { marked: hits.length, versionId };
     } catch (err) {
       db.exec("ROLLBACK");
       throw err;

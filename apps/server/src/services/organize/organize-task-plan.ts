@@ -7,7 +7,9 @@
  *     候选是**库内任意目录**而不限于来源子树（D94：用户「所有目录都可以是目标」）；与来源目录主题无关、
  *     库内又没有合适目录的主题新建**顶级**目录，不再硬塞进来源目录；
  *  ④ 内容资料另走一路：用途判定 → 正文取证（已授权缓存 / 受控补抓）→ 内容型判定 → 资料分类；
- *  ⑤ 每条来源收藏恰有一个明确判断：move / convert / keep / fail / skip——不把「模型没给结果」当作「无需调整」。
+ *  ⑤ 每条来源收藏恰有一个明确判断：move / convert / keep / fail / skip——不把「模型没给结果」当作「无需调整」；
+ *  ⑥ 范围（D110）：目录整理的来源是所选目录及全部后代；整库整理（scope=library）的来源是全库有效书签——
+ *     没有来源目录，新建的一级目录由模型指定建在某个现有目录之下（under），确属全新领域才建顶级；超上限降级而不整次失败。
  *
  * 这里只做判断、不落库：提交（事务、守卫、计数）在 organize-task.ts 的运行器内完成。
  * 模型调用闸、停止检查、进度说明由运行器通过 PlanHost 注入。
@@ -21,30 +23,56 @@ import {
   matchFolderByCodePrefix,
   stripFolderCodePrefix,
 } from "@mf/shared";
-import { isLlmContentModeration } from "@mf/ai/llm-client";
 import { JUDGE_CRITERIA } from "../materials/material-judge";
+import { rejectFingerprintOf, runWithIsolation } from "./llm-isolation";
 import { sha256Text } from "../../security/hash";
 import { classifyByPrototypes, isExcludedPrototype, type PrototypeEntry, type ProtoVerdict } from "../embedding/proto-classify";
-import type { BookmarkRow, OrganizeTaskItemRow, OrganizeTaskRow, Store } from "../../db/store";
+import type { BookmarkRow, OrganizeTaskItemRow, OrganizeTaskRow, OrganizeTaskScope, Store } from "../../db/store";
 
-/** 单次主题发现的条目上限（并按模型上下文预算约束） */
-export const PLAN_BATCH = 30;
+/**
+ * D121：单次主题发现的条目上限（60 = 调用次数减半——同样 token 量级下省每次调用的固定开销；
+ * 模型上下文预算内，输出 JSON 长度随条数线性增长仍在 PLAN_LLM_TIMEOUT_MS 内）。
+ */
+export const PLAN_BATCH = 60;
+/** D121 主题结论缓存版本：归纳提示词/主题语义变化时 +1，旧缓存自然失效 */
+export const TOPIC_CACHE_VERSION = 1;
 /** 内容型判定批量（只送标题/网址/正文前 1200 字） */
 const JUDGE_BATCH = 10;
 /** move 初始门槛：既有与新目录同标准（待隔离样本验证的产品默认，不代表准确率） */
 export const MOVE_CONFIDENCE = 0.8;
+/**
+ * D120 全新分类模式的移动门槛：0.6——fresh 的目的就是脱离旧结构（用户拍板「目录太多」），
+ * 低置信条目若「保留原位」会让旧目录永远清不空、新旧两套并存；反正停在「待评估」，
+ * 逐条 👍👎 是最后一道关，激进落点 + 人工复核 = D113 循环的本意。已有目录优先模式仍用 0.8。
+ */
+export const MOVE_CONFIDENCE_FRESH = 0.6;
 /** convert 更保守：资料用途与分类均须明确 */
 export const CONVERT_CONFIDENCE = 0.85;
 /** 防失控上限（不是生成目标）：新目录节点 / 新资料分类路径 */
 export const MAX_NEW_FOLDERS = 64;
 export const MAX_CATEGORIES = 64;
+/**
+ * D110 整库范围的上限：来源是全库（条目数是一个目录的几十倍），沿用目录级上限会把一次整库整理直接判死。
+ * 超出时不整次失败——保留承接最多的目录，其余条目保留原位并说明（见 ⑤）。
+ */
+export const MAX_NEW_FOLDERS_LIBRARY = 128;
+export const MAX_CATEGORIES_LIBRARY = 256;
 const TOPIC_NAME_MAX = 12;
+/** D121 主题结论指纹：缓存版本 | 模型 | 标题 | 规范 URL——标题/网址相同的条目主题结论必然一致 */
+const topicFingerprintOf = (title: string, url: string, model: string): string =>
+  sha256Text([`v${TOPIC_CACHE_VERSION}`, model, title.trim(), url].join("\n"));
 const CATEGORY_LEVEL_MAX = 20;
 const MAX_TOPIC_SAMPLE = 4;
 /** 映射时附带的现有目录上限（顶级目录与来源子树优先，其后按书签数降序；其余目录走确定性同名匹配兜底） */
 const MAX_MAPPING_FOLDERS = 200;
 /** D94：单次任务新建顶级目录的数量闸（防一次整理在根级铺出一排目录；超出部分保留原位并说明） */
 export const MAX_NEW_TOP_FOLDERS = 8;
+/**
+ * D120 顶级数量闸按语境分级：全新分类（已有目录优先=关）的顶层就是分类结构本身——
+ * 20 个承接充分的顶层对 2000 条量级可导航；已有目录优先模式沿用 8（在既有结构内做整理，不宜根级铺排）。
+ * 超出仍按承接数降序截断（条目保留原位并说明）。
+ */
+export const MAX_NEW_TOP_FOLDERS_FRESH = 20;
 /**
  * D95：新目录的最少承接条数——无论建在来源目录下还是顶级。一个目录一条书签等于没整理，
  * 还把用户的目录树切碎；不足成组的小主题优先并入更宽的主题或复用现有目录，否则保留原位。
@@ -68,16 +96,25 @@ export interface FolderNode {
   /** 实际目录 ID：复用目录即 reuseId；新建目录在首次提交时回填 */
   id: string | null;
   /**
-   * D94：一级新建节点的落点——inside = 被整理目录之下（主题属于它的子方向）；
-   * top = 顶级目录，继承被整理目录所在的浏览器根（主题与来源目录无关）。复用节点与二级节点不需要。
+   * 一级新建节点的落点——
+   * inside = 被整理目录之下（主题属于它的子方向，D92）；
+   * top = 顶级目录，继承被整理目录所在的浏览器根（主题与来源目录无关，D94）；
+   * under = 建在某个现有目录之下（整库范围没有「来源目录」，D110；parentId 指向那个现有目录）。
+   * 复用节点与二级节点不需要。
    */
-  placement?: "inside" | "top";
+  placement?: "inside" | "top" | "under";
+  parentId?: string;
   /** D95：与来源目录无关、但同类太少不值得建目录的主题——改为归入模型指定的最接近的现有大类（节点转为复用） */
   fallback?: boolean;
+  /** 整理预览：用户显式否决（不建 / 不放）；否决新建父目录级联否决全部后代新建节点（§5.1） */
+  rejected?: boolean;
 }
 
 export interface TaskPlan {
   version: 1;
+  /** D110：整理范围；存量计划没有此字段 = folder */
+  scope?: OrganizeTaskScope;
+  /** 来源目录；整库范围为空串 */
   rootFolderId: string;
   folderNodes: FolderNode[];
   categories: Array<{ path: string; existedBefore: boolean }>;
@@ -109,10 +146,22 @@ export interface PlanOutcome {
 
 export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
+/**
+ * 规划 LLM 预算（D118，两级按语境分级——D102④「需要语境差异时分级而不是复制粘贴」）：
+ * - PLAN_LLM_TIMEOUT_MS（90s）：主题归纳 / 合并同义 / 内容判定批——实测整库单批平均 ~31s；
+ *   chat 默认 30s 是对话级缺省，在规划语境下是结构性超时。
+ * - PLAN_MAP_TIMEOUT_MS（300s）：目录映射是「全部主题 + 全部候选目录样本」的**单发**大 prompt、
+ *   输出为全部主题的逐条裁决（长度随主题数线性增长）——它是整次规划的单点阻塞调用，
+ *   失败代价 = 30+ 分钟规划整体重来（D110：不能让几十分钟的任务零变更失败），
+ *   5 分钟上限是这份代价下最便宜的保险。实测 deepseek-flash 90s 不足。
+ */
+export const PLAN_LLM_TIMEOUT_MS = 90_000;
+export const PLAN_MAP_TIMEOUT_MS = 300_000;
+
 export interface PlanHost {
   store: Store;
-  /** 模型调用（运行器注入全局并发闸与一次受限重试；审核拒收不重试） */
-  callJson<T>(messages: ChatMessage[]): Promise<T>;
+  /** 模型调用（运行器注入全局并发闸与一次受限重试；审核拒收不重试）；timeoutMs 缺省 PLAN_LLM_TIMEOUT_MS */
+  callJson<T>(messages: ChatMessage[], timeoutMs?: number): Promise<T>;
   /** 让出事件循环并核对停止标志 / 租约 / 撤销请求 */
   checkpoint(): Promise<void>;
   note(text: string): void;
@@ -120,6 +169,8 @@ export interface PlanHost {
   privacyAllowed(bm: BookmarkRow, action: "call_model" | "server_fetch"): boolean;
   /** 受控补抓（串行闸 + 总预算 + 隐私前置；不物化、不生成摘要） */
   crawl(bookmarkId: string): Promise<{ ok: boolean; reason?: string; detail?: string; text?: string }>;
+  /** D121 当前整理模型名（主题结论缓存指纹成分；无模型时为空串） */
+  modelName(): string;
   /** D97 二阶段：原型分类钩子（rule_only 直出用；未配置嵌入时为 null） */
   protoClassify?: (bookmarkId: string) => (ProtoVerdict & { hints: string[]; warning?: string }) | null;
 }
@@ -131,6 +182,80 @@ export class PlanError extends Error {
   ) {
     super(message);
   }
+}
+
+/**
+ * D95 成组门槛判定内核（整理预览 v24：规划与复算共用同一份规则，处置按模式分级——不是两份拷贝）。
+ *
+ * 输入节点图与各节点「真的会搬进去」的承接数，输出不足门槛而撤销的节点集合；folderNodes / nodeByKey / inflow
+ * 会被就地修改（撤销 = 从结构中移除；plan 模式依赖这一点，review 模式请传浅拷贝）。两种模式：
+ *  - plan（规划期）：与既有行为逐一等价——不足门槛的二级先撤销并把承接数回流一级；一级不足时只保住一个
+ *    子目录就连子目录一起合并；仍不足的一级先交给 onTopBelowThreshold 退归现有大类（D95/D110 retireToFallback），
+ *    退不成才撤销（too_few_to_group）。被撤销节点的成员由规划末段的落点循环改挂存活节点，不进 tooFew。
+ *  - review（预览复算）：只收缩、不改道——撤销节点的成员一律保留原位（too_few_after_review），
+ *    不回流、不退归、不合并空壳；一级仍有 ≥1 个存活子目录就作为归组目录保留（树呈现什么就建什么）。
+ * 上限闸（顶级数量闸 / 新建总数 / 资料分类上限）不在这里——它们只在规划期、本判定之后跑；
+ * 复算只减不增，天然不会超限。
+ */
+export interface GroupingOutcome {
+  /** 不足门槛而撤销、成员保留原位的节点 key（plan 模式只含一级；二级在 plan 模式被改挂父节点） */
+  tooFew: Set<string>;
+  /** 终态承接数：plan 模式含二级回流与子目录合并；review 模式不回流 */
+  inflow: Map<string, number>;
+}
+
+export function judgeGrouping(
+  folderNodes: FolderNode[],
+  nodeByKey: Map<string, FolderNode>,
+  inflow: Map<string, number>,
+  mode: "plan" | "review",
+  onTopBelowThreshold?: (node: FolderNode) => boolean,
+): GroupingOutcome {
+  const dropNode = (key: string): void => {
+    const node = nodeByKey.get(key);
+    if (!node) return;
+    nodeByKey.delete(key);
+    folderNodes.splice(folderNodes.indexOf(node), 1);
+  };
+  const tooFew = new Set<string>();
+  if (mode === "review") {
+    for (const [key, node] of [...nodeByKey]) {
+      if (node.parentKey === null || node.reuseId) continue;
+      if ((inflow.get(key) ?? 0) >= MIN_NEW_FOLDER_ITEMS) continue;
+      dropNode(key);
+      tooFew.add(key);
+    }
+    for (const [key, node] of [...nodeByKey]) {
+      if (node.parentKey !== null || node.reuseId) continue;
+      const own = inflow.get(key) ?? 0;
+      const subs = folderNodes.filter((n) => n.parentKey === key && !n.reuseId);
+      if (own >= MIN_NEW_FOLDER_ITEMS || subs.length >= 1) continue;
+      dropNode(key);
+      tooFew.add(key);
+    }
+    return { tooFew, inflow };
+  }
+  for (const [key, node] of [...nodeByKey]) {
+    if (node.parentKey === null || node.reuseId) continue;
+    if ((inflow.get(key) ?? 0) >= MIN_NEW_FOLDER_ITEMS) continue;
+    inflow.set(node.parentKey!, (inflow.get(node.parentKey!) ?? 0) + (inflow.get(key) ?? 0));
+    dropNode(key);
+  }
+  for (const [key, node] of [...nodeByKey]) {
+    if (node.parentKey !== null || node.reuseId) continue;
+    const own = inflow.get(key) ?? 0;
+    const subs = folderNodes.filter((n) => n.parentKey === key && !n.reuseId);
+    if (own >= MIN_NEW_FOLDER_ITEMS || subs.length >= 2) continue;
+    if (subs.length === 1) {
+      inflow.set(key, own + (inflow.get(subs[0]!.key) ?? 0));
+      dropNode(subs[0]!.key);
+      continue;
+    }
+    if (onTopBelowThreshold?.(node)) continue;
+    dropNode(key);
+    tooFew.add(key);
+  }
+  return { tooFew, inflow };
 }
 
 interface RawVerdict {
@@ -236,12 +361,13 @@ function skip(it: OrganizeTaskItemRow, reason: string): ItemPlan {
   };
 }
 
-function topicSystem(rootName: string, known: string[], userRules: string[]): string {
+/** scopeName：被整理的范围——目录范围是「目录「开发」」，整库范围是「整个书签库」（D110） */
+function topicSystem(scopeName: string, known: string[], userRules: string[]): string {
   const knownNote =
     known.length > 0 ? `此前批次已归纳出的主题：${JSON.stringify(known)}。语义相同必须使用完全相同的名称；确属新主题才新增。` : "";
   const rules = userRules.length > 0 ? `用户整理偏好（必须遵守）：${JSON.stringify(userRules)}。` : "";
   return (
-    `你是书签整理助手。用户正在整理目录「${rootName}」里的收藏。请根据每条收藏的标题、网址和已有摘要，按内容用途与主题归纳分类。\n` +
+    `你是书签整理助手。用户正在整理${scopeName}里的收藏。请根据每条收藏的标题、网址和已有摘要，按内容用途与主题归纳分类。\n` +
     "判断规则：\n" +
     "1. use：该页面主要价值是「反复访问的网站或工具入口」填 \"site\"；是有实质正文、值得保存下来阅读的文章、教程、文档、报告填 \"content\"；无法判断填 \"unsure\"。\n" +
     `2. topic：按内容主题给一个简短、通用的分类名（不超过 ${TOPIC_NAME_MAX} 个字），例如「前端开发」「部署运维」「远程控制」「设计资源」。不要照抄某条收藏的长标题，不要用「其他」「杂项」「未分类」「工具」这类没有信息量的名称。\n` +
@@ -265,6 +391,13 @@ function consolidateSystem(): string {
   );
 }
 
+/** 落点规划两种范围共用的判断要点（文本是模型契约的一部分，改动需同步组织提示词用例） */
+const MAP_NOTE_PATH = "- 按 path 和代表书签理解每个现有目录实际收录的内容，不要只看目录名字面。\n";
+const MAP_NOTE_BROAD = "- 仅名称相近但内容混杂的宽泛目录（如「工具」「其他」「常用」）不算合适，不要把明确主题并进去。\n";
+const MAP_NOTE_REUSE_HEAD = `- 现有目录内容与主题一致且粒度相当才复用。新建目录至少要承接 ${MIN_NEW_FOLDER_ITEMS} 条才值得建（nodes 里的 count 是该主题的条数）：count 不足 ${MIN_NEW_FOLDER_ITEMS} 的主题，请尽量把 reuseId 指向库内含义更宽的现成目录；确实没有就填 null——系统不会为只有一两条书签的主题新建目录，`;
+const MAP_NOTE_SUB =
+  "对每个二级主题（key 以 s: 开头）只需给出 reuseId：库内有合适的现成目录就填其 id，没有填 null（将建在父主题之下）。\n";
+
 /**
  * D94 落点规划提示词：目标是库内任意目录，不限于来源目录内部。
  * 一级主题要同时回答「复用哪个现有目录」和「不复用时建在哪里」——后者区分「来源目录的子方向」与「与来源无关」。
@@ -280,14 +413,39 @@ function mapSystem(sourceName: string, sourceSamples: string[]): string {
     `   - "top"：该主题与「${sourceName}」的主题无关，只是碰巧放在这里 → 新建顶级目录，不要塞进「${sourceName}」。\n` +
     "3. fallbackId：仅当 place 为 \"top\" 时给出——这个主题的书签如果太少、不值得单独建目录，应该归入库内哪个**顶级大类**（folders 里 path 只有一段的那些，书签会直接放在它下面）。按含义选最接近的一个；库里没有合适的大类才填 null。明显放错地方的书签必须离开它现在的目录，不能因为数量少就留在不相关的目录里。\n" +
     "判断要点：\n" +
-    "- 按 path 和代表书签理解每个现有目录实际收录的内容，不要只看目录名字面。\n" +
+    MAP_NOTE_PATH +
     `- 与「${sourceName}」主题无关的内容，优先复用库内其他目录；其他目录都不合适时才新建顶级目录（place="top"）。绝不能因为「它现在在${sourceName}里」就归到${sourceName}下面。\n` +
     "- folders 里标了 aiCreated:true 的目录是之前的自动整理建出来的，本身可能放错。主题与「" + sourceName + "」无关时，不要因为名字对得上就复用「" + sourceName + "」下面的 aiCreated 目录（那是上一次放错的结果）；优先选库里其他根目录下的现成目录，都不合适才新建顶级目录。\n" +
-    "- 仅名称相近但内容混杂的宽泛目录（如「工具」「其他」「常用」）不算合适，不要把明确主题并进去。\n" +
-    `- 现有目录内容与主题一致且粒度相当才复用。新建目录至少要承接 ${MIN_NEW_FOLDER_ITEMS} 条才值得建（nodes 里的 count 是该主题的条数）：count 不足 ${MIN_NEW_FOLDER_ITEMS} 的主题，请尽量把 reuseId 指向库内含义更宽的现成目录；确实没有就填 null——系统不会为只有一两条书签的主题新建目录，place="top" 的主题此时会改归 fallbackId 指向的大类，place="inside" 的保留原位。\n` +
-    `- 主题正好对应「${sourceName}」目录本身的，reuseId 填它的 id。\n` +
-    "对每个二级主题（key 以 s: 开头）只需给出 reuseId：库内有合适的现成目录就填其 id，没有填 null（将建在父主题之下）。\n" +
+    MAP_NOTE_BROAD +
+    MAP_NOTE_REUSE_HEAD + `place="top" 的主题此时会改归 fallbackId 指向的大类，place="inside" 的保留原位。\n` +
+    `主题正好对应「${sourceName}」目录本身的，reuseId 填它的 id。\n` +
+    MAP_NOTE_SUB +
     '只返回 JSON：{"nodes":[{"key":"…","reuseId":"目录id或null","place":"inside或top","fallbackId":"顶级目录id或null"}]}，必须覆盖全部 key。'
+  );
+}
+
+/**
+ * D110 整库落点规划提示词：没有「来源目录」——一级主题要么复用现成目录，要么新建，
+ * 新建时回答建在哪个现有目录之下（用户已有的顶级目录是大类划分）还是确属全新领域要建顶级目录。
+ */
+function libraryMapSystem(): string {
+  return (
+    "你是书签目录规划助手。用户正在整理整个书签库。" +
+    "已按内容归纳出下面的主题，书签可以归入库内任何目录。\n" +
+    "对每个一级主题（key 以 t: 开头）判断两件事：\n" +
+    "1. reuseId：folders 里是否有「语义和粒度都合适」的现成目录可以承接；有则填该目录的 id，没有填 null。\n" +
+    "2. place 与 parentId：仅当 reuseId 为 null（需要新建目录）时有效——\n" +
+    `   - "under"：该主题是某个现有目录的子方向 → parentId 填那个现有目录的 id（通常是 path 只有一段的顶级大类），新目录建在它下面；\n` +
+    `   - "top"：库里没有任何现有目录能容纳它，是一个全新的领域 → 新建顶级目录，parentId 填 null。一次整理新建的顶级目录最多 ${MAX_NEW_TOP_FOLDERS} 个，能作为现有目录的子方向就不要选它；\n` +
+    "3. fallbackId：仅当需要新建目录时给出——这个主题的书签如果太少、不值得单独建目录，应该归入库内哪个**现成目录**（书签会直接放在它下面）。按含义选最接近的一个；库里没有合适的才填 null。\n" +
+    "判断要点：\n" +
+    MAP_NOTE_PATH +
+    "- 用户已有的顶级目录是大类划分：新目录优先建在含义最接近的现有目录之下（place=\"under\"），不要轻易在根级并列出新的顶级目录。\n" +
+    "- folders 里标了 aiCreated:true 的目录是之前的自动整理建出来的，本身可能放错，不要只因为名字对得上就复用。\n" +
+    MAP_NOTE_BROAD +
+    MAP_NOTE_REUSE_HEAD + `place="under" 或 "top" 的主题此时会改归 fallbackId 指向的目录；fallbackId 为 null 的保留原位。\n` +
+    MAP_NOTE_SUB +
+    '只返回 JSON：{"nodes":[{"key":"…","reuseId":"目录id或null","place":"under或top","parentId":"现有目录id或null","fallbackId":"目录id或null"}]}，必须覆盖全部 key。'
   );
 }
 
@@ -319,10 +477,12 @@ function judgeSystem(): string {
  * 无模型：只把域名规则命中、且「库内恰有一个同名目录」的条目归到该目录（按稳定 ID）。
  * D94：目标是库内任意目录——同名目录优先取来源目录内的那个，来源内没有时取全库唯一的那个，仍歧义则保留。
  * 不凭固定域名映射造一棵号称智能的新树，也不做任何资料转换；其余保留并说明规则未命中。
+ * D110：整库范围没有「来源目录内」这一层——直接看全库是否唯一。
  */
 export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: OrganizeTaskItemRow[]): PlanOutcome {
   const { store } = host;
-  const subtree = new Set(store.folderSubtreeIds(task.folder_id));
+  const library = task.scope === "library";
+  const subtree = new Set(library ? [] : store.folderSubtreeIds(task.folder_id));
   const insideRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = [];
   const everywhereRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = [];
   for (const f of store.listFolders()) {
@@ -398,17 +558,29 @@ export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: Organ
     });
   }
   return {
-    plan: { version: 1, rootFolderId: task.folder_id, folderNodes: [...nodes.values()], categories: [], topics: [] },
+    plan: {
+      version: 1, scope: task.scope, rootFolderId: library ? "" : task.folder_id,
+      folderNodes: [...nodes.values()], categories: [], topics: [],
+    },
     items: out,
   };
 }
 
 // ==================== AI 规划 ====================
 
-export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: OrganizeTaskItemRow[]): Promise<PlanOutcome> {
+export async function planWithAi(
+  host: PlanHost,
+  task: OrganizeTaskRow,
+  items: OrganizeTaskItemRow[],
+  /** D120 已有目录优先（prefs organize_prefer_existing_dirs，默认关）：开 = 与现有目录映射/复用（旧行为）；关 = 全新分类 */
+  preferExistingDirs = true,
+): Promise<PlanOutcome> {
   const { store } = host;
-  const root = store.getFolder(task.folder_id);
-  if (!root) throw new PlanError("root_folder_missing", "被整理的目录已被删除，任务已停止，未应用剩余调整。");
+  // D110：整库范围没有来源目录——范围是全库，落点由模型指定建在哪个现有目录之下或顶级
+  const library = task.scope === "library";
+  const root = library ? null : store.getFolder(task.folder_id);
+  if (!library && !root) throw new PlanError("root_folder_missing", "被整理的目录已被删除，任务已停止，未应用剩余调整。");
+  const scopeName = library ? "整个书签库" : `目录「${root!.name}」`;
   const userRules = store.getOrganizeRules();
   const plans = new Map<string, ItemPlan>();
   const usable: OrganizeTaskItemRow[] = [];
@@ -433,47 +605,122 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
     return verdict.top.map((t) => t.path);
   };
 
+  const modelTag = host.modelName();
+  const pendingSaves: Array<{ fingerprint: string; use: string; topic: string; subtopic: string; confidence: number; model: string }> = [];
+  // D123 二分隔离预算：整个规划阶段共享（正常批次不计，只有拒收后的拆批定位调用计入）
+  const isolationBudget = { calls: 0 };
   for (const batch of chunk(usable, PLAN_BATCH)) {
     await host.checkpoint();
     host.note(`正在归纳内容主题 · ${analyzed} / ${usable.length}`);
     const rows = batch.map((it) => ({ it, bm: store.getBookmark(it.bookmark_id)! }));
-    let out: { results?: TopicResult[] } | null;
-    try {
-      out = await host.callJson<{ results?: TopicResult[] }>([
-        { role: "system", content: topicSystem(root.name, known.slice(0, 40), userRules) },
-        {
-          role: "user",
-          content: JSON.stringify(
-            rows.map(({ bm }, i) => {
-              const cache = store.getCache(bm.id);
-              return {
-                index: i,
-                title: bm.title.slice(0, 200),
-                url: safeUrl(bm.url_canonical),
-                description: (bm.description ?? "").slice(0, 200),
-                summary: typeof cache?.l1_summary === "string" ? cache.l1_summary.slice(0, 200) : "",
-                ...(protoHintsFor(bm.id).length > 0 ? { protoCandidates: protoHintsFor(bm.id) } : {}),
-              };
-            }),
-          ),
+    // D121 主题结论缓存：同指纹（缓存版本+标题+URL+模型）直接复用——重跑/继续/重新生成不再对已判条目重复计费
+    const fps = rows.map(({ bm }) => topicFingerprintOf(bm.title, bm.url_canonical, modelTag));
+    const cached = store.getTopicVerdictCache(fps, modelTag);
+    const missRows: Array<{ it: OrganizeTaskItemRow; bm: BookmarkRow; fp: string }> = [];
+    rows.forEach(({ it, bm }, i) => {
+      if (!cached.has(fps[i]!)) missRows.push({ it, bm, fp: fps[i]! });
+    });
+    // D123 拒收负缓存：上次已定位为肇因的内容不再发送（跳过不付费），按「模型拒收」语义保留原位
+    const rejectFps = missRows.map(({ bm }) => rejectFingerprintOf(bm.title, bm.url_canonical));
+    const rejectedBefore = store.getRejectCache(rejectFps);
+    const sendRows = missRows.filter((_, i) => !rejectedBefore.has(rejectFps[i]!));
+    missRows.forEach(({ it }, i) => {
+      if (!rejectedBefore.has(rejectFps[i]!)) return;
+      plans.set(it.bookmark_id, keep(it, "content_rejected_by_model"));
+      analyzed += 1;
+    });
+    const rawByBookmark = new Map<string, TopicResult | null>();
+    if (sendRows.length > 0) {
+      // D43/D123 二分隔离：整批拒收 → 对半定位肇因；肇因落负缓存，下一次不再付费
+      const outcome = await runWithIsolation(
+        sendRows,
+        async (slice) => {
+          const out = await host.callJson<{ results?: TopicResult[] }>([
+            { role: "system", content: topicSystem(scopeName, known.slice(0, 40), userRules) },
+            {
+              role: "user",
+              content: JSON.stringify(
+                slice.map(({ bm }, i) => {
+                  const cache = store.getCache(bm.id);
+                  return {
+                    index: i,
+                    title: bm.title.slice(0, 200),
+                    url: safeUrl(bm.url_canonical),
+                    description: (bm.description ?? "").slice(0, 200),
+                    summary: typeof cache?.l1_summary === "string" ? cache.l1_summary.slice(0, 200) : "",
+                    ...(protoHintsFor(bm.id).length > 0 ? { protoCandidates: protoHintsFor(bm.id) } : {}),
+                  };
+                }),
+              ),
+            },
+          ]);
+          return slice.map(({ bm }, i) => ({ bm, raw: (out.results ?? []).find((r) => r?.index === i) ?? null }));
         },
-      ]);
-    } catch (err) {
-      // 整批失败如实记为失败（可重试），不把「没拿到结果」当作「无需调整」
-      const reason = isLlmContentModeration(err) ? "content_rejected_by_model" : "model_error";
-      for (const { it } of rows) plans.set(it.bookmark_id, fail(it, reason, 1));
-      analyzed += rows.length;
-      continue;
+        isolationBudget,
+      ).catch(() => null); // 非审核错误（故障 / 限流 / 返回无效）由下面按批如实记失败
+      if (!outcome) {
+        for (const { it } of sendRows) plans.set(it.bookmark_id, fail(it, "model_error", 1));
+        analyzed += sendRows.length;
+      } else {
+        for (const { bm, raw } of outcome.ok) rawByBookmark.set(bm.id, raw);
+        if (outcome.rejected.length > 0) {
+          store.saveRejectCache(
+            outcome.rejected.map(({ bm }) => ({
+              fingerprint: rejectFingerprintOf(bm.title, bm.url_canonical),
+              model: modelTag,
+              reason: "content_rejected_by_model",
+            })),
+          );
+          for (const { it } of outcome.rejected) {
+            plans.set(it.bookmark_id, keep(it, "content_rejected_by_model"));
+            analyzed += 1;
+          }
+        }
+        // 隔离预算耗尽：如实记为失败（可重试），不把「没拿到结果」当作「无需调整」
+        for (const { it } of outcome.abandoned) {
+          plans.set(it.bookmark_id, fail(it, "model_error", 1));
+          analyzed += 1;
+        }
+      }
     }
-    const byIndex = new Map<number, TopicResult>();
-    for (const r of out?.results ?? []) if (typeof r?.index === "number") byIndex.set(r.index, r);
-    for (const [i, { it }] of rows.entries()) {
-      const raw = byIndex.get(i);
+    // D121：未命中条目的模型结论落缓存（下次免费）
+    for (const [i, { bm, fp }] of missRows.entries()) {
+      if (rejectedBefore.has(rejectFps[i]!)) continue;
+      const raw = rawByBookmark.get(bm.id);
+      const topic = cleanTopic(raw?.topic);
+      const use = raw?.use === "site" || raw?.use === "content" ? raw.use : "";
+      if (raw && use && topic) {
+        pendingSaves.push({
+          fingerprint: fp,
+          use,
+          topic,
+          subtopic: cleanTopic(raw.subtopic),
+          confidence: Number(raw.confidence) || 0,
+          model: modelTag,
+        });
+      }
+    }
+    if (pendingSaves.length > 0) store.saveTopicVerdictCache(pendingSaves.splice(0));
+    for (const [i, { it, bm }] of rows.entries()) {
+      const hit = cached.get(fps[i]!);
+      const raw = (hit
+        ? {
+            index: i,
+            use: hit.use,
+            topic: hit.topic,
+            subtopic: hit.subtopic,
+            confidence: hit.confidence,
+            reason: "cache",
+          }
+        : rawByBookmark.get(bm.id)) as TopicResult | null | undefined;
       const topic = cleanTopic(raw?.topic);
       const use = raw?.use === "site" || raw?.use === "content" ? raw.use : "unsure";
       if (!raw || use === "unsure" || !topic) {
-        plans.set(it.bookmark_id, keep(it, raw ? "insufficient_evidence" : "model_output_incomplete"));
-        analyzed += 1;
+        // 已被负缓存 / 隔离 / 放弃路径写入结论的条目不覆盖（保留其「模型拒收」语义）
+        if (!plans.has(it.bookmark_id)) {
+          plans.set(it.bookmark_id, keep(it, raw ? "insufficient_evidence" : "model_output_incomplete"));
+          analyzed += 1;
+        }
         continue;
       }
       const subtopic = cleanTopic(raw.subtopic);
@@ -572,10 +819,10 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
     v.subKey = v.subtopic ? `s:${v.topic}/${v.subtopic}` : null;
   }
 
-  // ---------- ③ 与旧目录做语义映射：按稳定 ID 复用库内任意目录，或新建（D94：与来源无关的新建顶级目录） ----------
+  // ---------- ③ 与旧目录做语义映射：按稳定 ID 复用库内任意目录，或新建（D94：与来源无关的新建顶级目录；D110：整库范围建在现有目录之下或顶级） ----------
   await host.checkpoint();
   host.note("正在对照库内现有目录，决定复用还是新建");
-  const subtree = new Set(store.folderSubtreeIds(task.folder_id));
+  const subtree = new Set(library ? [] : store.folderSubtreeIds(task.folder_id));
   const samples = store.folderSampleTitles(3);
   // 候选 = 库内全部普通目录；系统收纳盒、「私人收藏」（敏感内容专用目录）及其后代不可作为落点
   const excluded = new Set<string>();
@@ -591,7 +838,8 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
     const count = store.listBookmarks({ folderId: f.id, limit: 1000 }).length;
     // D95：来源目录里之前自动整理建的、不足成组门槛的小目录，正是过细整理的产物，里面的书签本次会被重新归位——
     // 不作为复用候选。否则模型（或同名兜底）一旦选中它，里面的书签就被判成「已在合适位置」，放错的结果原样保留
-    if (aiCreated && subtree.has(f.id) && count < MIN_NEW_FOLDER_ITEMS) continue;
+    // （整库范围没有「来源目录里」这层限制：全库的这类小目录同样不是复用候选）
+    if (aiCreated && (library || subtree.has(f.id)) && count < MIN_NEW_FOLDER_ITEMS) continue;
     pool.set(f.id, {
       name: f.name,
       count,
@@ -604,7 +852,7 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
       aiCreated,
     });
   }
-  const sourceSamples = samples.get(root.id) ?? [];
+  const sourceSamples = library ? [] : samples.get(root!.id) ?? [];
   const toMap: Array<{ key: string; name: string; count: number; samples: string[] }> = [];
   for (const [name, agg] of tree) {
     toMap.push({ key: `t:${name}`, name, count: agg.count, samples: agg.samples });
@@ -613,11 +861,44 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
     }
   }
   const reuse = new Map<string, string | null>();
-  /** D94：一级主题不复用现有目录时建在哪里 */
-  const placement = new Map<string, "inside" | "top">();
+  /** 一级主题不复用现有目录时建在哪里 */
+  const placement = new Map<string, "inside" | "top" | "under">();
+  /** D110：place = under 时，新目录建在这个现有目录之下 */
+  const underParent = new Map<string, string>();
   /** D95：一级新建节点的退路——同类太少不值得建目录时，改为归入的这个现有大类（不建目录，书签直接放进去） */
   const fallback = new Map<string, string | null>();
-  if (toMap.length > 0) {
+  if (toMap.length > 0 && !preferExistingDirs) {
+    // D120 全新分类（已有目录优先=关，默认）：不与现有目录做映射/复用——按内容归纳的主题树本身就是新结构。
+    // 整库范围一级主题建顶级；目录范围建在来源目录之下（整理「此目录」的 containment 语义不变）。
+    for (const node of toMap) {
+      reuse.set(node.key, null);
+      if (node.key.startsWith("t:")) {
+        placement.set(node.key, library ? "top" : "inside");
+        fallback.set(node.key, null);
+      }
+    }
+    // D121 同名折叠（全新分类）：主题名与目标位置上的现有目录同名 = 同一个目录
+    // （提交期 ensureNode 本来就会同父同名复用），规划期直接转为复用节点——预览树与真实结果一致。
+    // 只折「目标位置」上的同名：整库 = 顶级；目录范围 = 来源目录的直接子目录。子主题仅当父已复用时折叠。
+    for (const node of toMap) {
+      if (!node.key.startsWith("t:")) continue;
+      const name = node.key.slice(2);
+      const hit = library
+        ? store.listFolders().find((f) => !f.parent_id && f.is_system_inbox !== 1 && f.name === name)
+        : store.listFolders().find((f) => f.parent_id === root!.id && f.name === name);
+      if (hit) reuse.set(node.key, hit.id);
+    }
+    for (const [skey, rid] of [...reuse.entries()]) {
+      if (!skey.startsWith("t:") || !rid) continue;
+      for (const node of toMap) {
+        if (!node.key.startsWith("s:")) continue;
+        const subName = node.key.slice(2).split("/").pop() ?? "";
+        const child = store.listFolders().find((f) => f.parent_id === rid && f.name === subName);
+        if (child) reuse.set(node.key, child.id);
+      }
+    }
+  } else if (toMap.length > 0) {
+    // 顶级目录与来源子树优先进入提示词（跨根复用的前提是模型看得到其他根），其后按书签数降序
     // 顶级目录与来源子树优先进入提示词（跨根复用的前提是模型看得到其他根），其后按书签数降序
     const rank = (f: { top: boolean; inSource: boolean; count: number }): number[] => [f.inSource ? 1 : 0, f.top ? 1 : 0, f.count];
     const foldersForPrompt = [...pool]
@@ -628,16 +909,27 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
       })
       .slice(0, MAX_MAPPING_FOLDERS)
       .map(([id, f]) => ({ id, path: f.path, samples: f.samples, ...(f.aiCreated ? { aiCreated: true } : {}) }));
-    let mapped: Map<string, { reuseId?: string | null; place?: string; fallbackId?: string | null }>;
+    let mapped: Map<string, { reuseId?: string | null; place?: string; parentId?: string | null; fallbackId?: string | null }>;
     try {
-      const out = await host.callJson<{ nodes?: Array<{ key?: string; reuseId?: string | null; place?: string; fallbackId?: string | null }> }>([
-        { role: "system", content: mapSystem(root.name, sourceSamples) },
-        { role: "user", content: JSON.stringify({ source: root.name, nodes: toMap, folders: foldersForPrompt }) },
-      ]);
+      type MappedNode = { key?: string; reuseId?: string | null; place?: string; parentId?: string | null; fallbackId?: string | null };
+      const out = await host.callJson<{ nodes?: MappedNode[] }>(
+        library
+          ? [
+              { role: "system", content: libraryMapSystem() },
+              { role: "user", content: JSON.stringify({ nodes: toMap, folders: foldersForPrompt }) },
+            ]
+          : [
+              { role: "system", content: mapSystem(root!.name, sourceSamples) },
+              { role: "user", content: JSON.stringify({ source: root!.name, nodes: toMap, folders: foldersForPrompt }) },
+            ],
+        PLAN_MAP_TIMEOUT_MS,
+      );
       mapped = new Map((out?.nodes ?? []).map((n) => [String(n?.key ?? ""), n ?? {}]));
-    } catch {
-      // 规划是本次整理的前提：模型无响应时明确失败，不静默退化成「全建新目录」再宣称整理成功
-      throw new PlanError("plan_mapping_failed", "目录方案规划失败（模型无响应或返回无效），尚未应用任何调整。可稍后重试。");
+    } catch (err) {
+      // 规划是本次整理的前提：模型无响应时明确失败，不静默退化成「全建新目录」再宣称整理成功。
+      // D118（D102⑤）：把底层原因带进任务 error——「无响应」「超时」「限流」的下一步动作不同
+      const detail = err instanceof Error ? err.message.slice(0, 160) : "未知错误";
+      throw new PlanError("plan_mapping_failed", `目录方案规划失败（${detail}），尚未应用任何调整。可稍后重试。`);
     }
     const norm = (s: string): string => s.toLowerCase().replace(/\s+/g, "");
     const byNorm = new Map<string, string[]>();
@@ -651,12 +943,36 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
     // 模型漏答 place 时的兜底：主题名与来源目录（及其现有子目录）名称毫无共同词元 → 视为无关，建顶级目录。
     // 只看用户自己的目录名——自动整理建过的目录名都是历史主题，算进来会让每个出现过的主题都显得「相关」
     const sourceTokens = new Set<string>();
-    for (const f of store.listFolders()) {
-      if (!subtree.has(f.id) || f.is_system_inbox === 1 || f.source === "ai_created") continue;
-      for (const t of nameTokens(f.name)) sourceTokens.add(t);
+    if (!library) {
+      for (const f of store.listFolders()) {
+        if (!subtree.has(f.id) || f.is_system_inbox === 1 || f.source === "ai_created") continue;
+        for (const t of nameTokens(f.name)) sourceTokens.add(t);
+      }
     }
     const fallbackPlace = (topic: string): "inside" | "top" =>
       [...nameTokens(topic)].some((t) => sourceTokens.has(t)) ? "inside" : "top";
+    // D110 整库范围漏答（或仍答 inside）时的兜底：主题名与哪个用户自己的顶级目录共享词元最多且唯一 → 建在它之下；
+    // 并列或毫无共同词元 → 顶级。同样只看用户自己的目录名，歧义不猜
+    const topTokens = library
+      ? store
+          .listFolders()
+          .filter((f) => !f.parent_id && f.is_system_inbox !== 1 && f.source !== "ai_created" && !excluded.has(f.id))
+          .map((f) => ({ id: f.id, tokens: nameTokens(f.name) }))
+      : [];
+    const heuristicParent = (topic: string): string | null => {
+      const tokens = nameTokens(topic);
+      let best: { id: string; score: number } | null = null;
+      let tie = false;
+      for (const f of topTokens) {
+        const score = [...tokens].filter((t) => f.tokens.has(t)).length;
+        if (score === 0) continue;
+        if (!best || score > best.score) {
+          best = { id: f.id, score };
+          tie = false;
+        } else if (score === best.score) tie = true;
+      }
+      return best && !tie ? best.id : null;
+    };
     for (const node of toMap) {
       const raw = mapped.get(node.key);
       // 模型是否对这个 key 明确回答了「复用谁」——答了 null 也是回答，不能被同名兜底覆盖
@@ -676,10 +992,20 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
               ? prefixHits[0]!
               : null,
       );
-      if (!node.key.startsWith("s:")) {
+      if (node.key.startsWith("s:")) continue;
+      const fbId = typeof raw?.fallbackId === "string" ? raw.fallbackId : "";
+      if (library) {
+        // 明确答 top → 顶级；答 under 且父目录可用 → 建在它之下；其余（漏答 / 父目录无效 / 仍答 inside）→ 名称兜底
+        const pid = typeof raw?.parentId === "string" && pool.has(raw.parentId) ? raw.parentId : null;
+        const parent = raw?.place === "under" && pid ? pid : raw?.place === "top" ? null : heuristicParent(node.name);
+        if (parent) {
+          placement.set(node.key, "under");
+          underParent.set(node.key, parent);
+        } else placement.set(node.key, "top");
+        fallback.set(node.key, fbId && pool.has(fbId) ? fbId : null);
+      } else {
         placement.set(node.key, raw?.place === "top" || raw?.place === "inside" ? raw.place : fallbackPlace(node.name));
         // D95：与来源无关的主题若同类太少不值得建目录，改归模型指定的最接近大类——不能指回来源目录自己或它的子树（那等于没挪）
-        const fbId = typeof raw?.fallbackId === "string" ? raw.fallbackId : "";
         fallback.set(node.key, fbId && pool.has(fbId) && !subtree.has(fbId) ? fbId : null);
       }
     }
@@ -691,13 +1017,20 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
   for (const [name, agg] of tree) {
     const key = `t:${name}`;
     const reuseId = reuse.get(key) ?? null;
+    const place = placement.get(key);
+    const parent = place === "under" ? underParent.get(key) : undefined;
     const node: FolderNode = reuseId
       ? { key, name: folderName(reuseId), parentKey: null, reuseId, id: reuseId }
-      : { key, name, parentKey: null, reuseId: null, id: null, placement: placement.get(key) === "top" ? "top" : "inside" };
+      : {
+          key, name, parentKey: null, reuseId: null, id: null,
+          placement: library ? (place === "under" ? "under" : "top") : place === "top" ? "top" : "inside",
+          ...(parent ? { parentId: parent } : {}),
+        };
     folderNodes.push(node);
     nodeByKey.set(key, node);
     // 新的二级目录只挂在「新建的一级主题」或「被整理目录自身」之下——不在别处的现有目录里派生子目录
-    const canCreateSub = !reuseId || reuseId === root.id;
+    // （整库范围没有被整理目录：只有新建的一级主题之下可以派生）
+    const canCreateSub = !reuseId || (!library && reuseId === root!.id);
     for (const [sname, s] of agg.subs) {
       const sKey = `s:${name}/${sname}`;
       const sReuse = reuse.get(sKey) ?? null;
@@ -781,35 +1114,75 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
   for (const batch of chunk(toJudge, JUDGE_BATCH)) {
     await host.checkpoint();
     host.note(`正在判定内容资料与资料分类 · ${judged} / ${toJudge.length}`);
-    let out: { results?: JudgeResult[] } | null;
-    try {
-      out = await host.callJson<{ results?: JudgeResult[] }>([
-        { role: "system", content: judgeSystem() },
-        {
-          role: "user",
-          content: JSON.stringify({
-            existingCategories: existingCategories.slice(0, 150),
-            items: batch.map((c, i) => ({
-              index: i,
-              title: c.bm.title.slice(0, 200),
-              url: safeUrl(c.bm.url_canonical),
-              excerpt: c.excerpt,
-              knownMaterial: c.evidence === "url_rule" || c.evidence === "verdict_cache",
-            })),
-          }),
-        },
-      ]);
-    } catch (err) {
-      const reason = isLlmContentModeration(err) ? "content_rejected_by_model" : "model_error";
-      for (const c of batch) plans.set(c.it.bookmark_id, fail(c.it, reason, 1));
-      judged += batch.length;
-      continue;
-    }
-    const byIndex = new Map<number, JudgeResult>();
-    for (const r of out?.results ?? []) if (typeof r?.index === "number") byIndex.set(r.index, r);
-    for (const [i, c] of batch.entries()) {
+    // D123 拒收负缓存 + D43 二分隔离（与主题阶段同一实现）：命中缓存不发、肇因落库
+    const rejectFps = batch.map((c) => rejectFingerprintOf(c.bm.title, c.bm.url_canonical));
+    const rejectedBefore = store.getRejectCache(rejectFps);
+    const send = batch.filter((_, i) => !rejectedBefore.has(rejectFps[i]!));
+    const decidedByRejection = new Set<string>();
+    batch.forEach((c, i) => {
+      if (!rejectedBefore.has(rejectFps[i]!)) return;
+      plans.set(c.it.bookmark_id, keep(c.it, "content_rejected_by_model"));
+      decidedByRejection.add(c.it.bookmark_id);
       judged += 1;
-      const raw = byIndex.get(i);
+    });
+    const rawByBookmark = new Map<string, JudgeResult | null>();
+    if (send.length > 0) {
+      const outcome = await runWithIsolation(
+        send,
+        async (slice) => {
+          const out = await host.callJson<{ results?: JudgeResult[] }>([
+            { role: "system", content: judgeSystem() },
+            {
+              role: "user",
+              content: JSON.stringify({
+                existingCategories: existingCategories.slice(0, 150),
+                items: slice.map((c, i) => ({
+                  index: i,
+                  title: c.bm.title.slice(0, 200),
+                  url: safeUrl(c.bm.url_canonical),
+                  excerpt: c.excerpt,
+                  knownMaterial: c.evidence === "url_rule" || c.evidence === "verdict_cache",
+                })),
+              }),
+            },
+          ]);
+          return slice.map((c, i) => ({ c, raw: (out.results ?? []).find((r) => r?.index === i) ?? null }));
+        },
+        isolationBudget,
+      ).catch(() => null); // 非审核错误（故障 / 限流 / 返回无效）由下面按批如实记失败
+      if (!outcome) {
+        for (const c of send) {
+          plans.set(c.it.bookmark_id, fail(c.it, "model_error", 1));
+          decidedByRejection.add(c.it.bookmark_id);
+          judged += 1;
+        }
+      } else {
+        for (const { c, raw } of outcome.ok) rawByBookmark.set(c.it.bookmark_id, raw);
+        if (outcome.rejected.length > 0) {
+          store.saveRejectCache(
+            outcome.rejected.map((c) => ({
+              fingerprint: rejectFingerprintOf(c.bm.title, c.bm.url_canonical),
+              model: modelTag,
+              reason: "content_rejected_by_model",
+            })),
+          );
+          for (const c of outcome.rejected) {
+            plans.set(c.it.bookmark_id, keep(c.it, "content_rejected_by_model"));
+            decidedByRejection.add(c.it.bookmark_id);
+            judged += 1;
+          }
+        }
+        for (const c of outcome.abandoned) {
+          plans.set(c.it.bookmark_id, fail(c.it, "model_error", 1));
+          decidedByRejection.add(c.it.bookmark_id);
+          judged += 1;
+        }
+      }
+    }
+    for (const c of batch) {
+      if (decidedByRejection.has(c.it.bookmark_id)) continue;
+      judged += 1;
+      const raw = rawByBookmark.get(c.it.bookmark_id) ?? null;
       const v = verdicts.get(c.it.bookmark_id)!;
       if (!raw) {
         plans.set(c.it.bookmark_id, fail(c.it, "model_output_incomplete", 1));
@@ -849,17 +1222,90 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
       }
     }
   }
-  if (categories.length > MAX_CATEGORIES) {
+  // D110：上限按范围分级——整库来源是全库，条目数是一个目录的几十倍
+  const categoryCap = library ? MAX_CATEGORIES_LIBRARY : MAX_CATEGORIES;
+  if (categories.length > categoryCap) {
     throw new PlanError(
       "too_many_categories",
-      `资料分类方案过细：拟使用 ${categories.length} 个分类路径，超过单次上限 ${MAX_CATEGORIES}，尚未应用任何调整。`,
+      `资料分类方案过细：拟使用 ${categories.length} 个分类路径，超过单次上限 ${categoryCap}，尚未应用任何调整。`,
     );
   }
 
   // ---------- ⑤ 书签分支落点：目标与当前是同一目录 ID 才算「已在合适位置」 ----------
 
+  // D119 同义节点归并：模型把多个主题/子主题映射到同一目标时（复用同一现有目录 = reuseId 相同；
+  // 或同父同名的新建），提交期 ensureNode 本来就会把它们落进同一个目录——规划必须先合并成同一个节点
+  // （判定键与父子引用重写、成组门槛按归并后的真实总数复算），否则预览树呈现 N 个同名节点而应用只有
+  // 1 个目录（违背「预览树 = 应用结果」），且成组门槛被同名碎片稀释（D95 失效：每组只数到 1–2 条）。
+  {
+    const groups = new Map<string, FolderNode>();
+    const alias = new Map<string, string>();
+    // 第一遍：一级节点归组（复用节点优先作代表——保留节点的 name/id 以真实目录为准）
+    for (const n of [...folderNodes].filter((x) => !x.parentKey).sort((a, b) => Number(Boolean(b.reuseId)) - Number(Boolean(a.reuseId)))) {
+      const g = n.reuseId ? `r:${n.reuseId}` : `t:${n.placement ?? "top"}:${n.parentId ?? ""}:${n.name}`;
+      const kept = groups.get(g);
+      if (kept) alias.set(n.key, kept.key);
+      else groups.set(g, n);
+    }
+    // 第二遍：二级节点先改指保留父，再按「保留父 + 名字」归组（同组必落同一目录）
+    for (const n of folderNodes) {
+      if (n.parentKey && alias.has(n.parentKey)) n.parentKey = alias.get(n.parentKey)!;
+    }
+    for (const n of [...folderNodes].filter((x) => x.parentKey).sort((a, b) => Number(Boolean(b.reuseId)) - Number(Boolean(a.reuseId)))) {
+      const g = n.reuseId ? `r:${n.reuseId}` : `s:${n.parentKey}:${n.name}`;
+      const kept = groups.get(g);
+      if (kept) alias.set(n.key, kept.key);
+      else groups.set(g, n);
+    }
+    // 判定键重写（条目目标、落点推断都消费 verdicts 的 topicKey/subKey）
+    for (const v of verdicts.values()) {
+      if (alias.has(v.topicKey)) v.topicKey = alias.get(v.topicKey)!;
+      if (v.subKey && alias.has(v.subKey)) v.subKey = alias.get(v.subKey)!;
+    }
+    // 被并节点移出集合；nodeByKey 只保留代表节点
+    const keptKeys = new Set([...groups.values()].map((n) => n.key));
+    for (let i = folderNodes.length - 1; i >= 0; i--) {
+      if (!keptKeys.has(folderNodes[i]!.key)) folderNodes.splice(i, 1);
+    }
+    nodeByKey.clear();
+    for (const n of folderNodes) nodeByKey.set(n.key, n);
+  }
+  if (!preferExistingDirs) {
+    // D120 全新分类：完全拿不准（unsure / 无主题）的条目归入唯一的「未归类」目录——
+    // 不再散落旧目录（那会让新旧两套并存、顶级永远清不空）。应用后旧目录自然清空，壳目录一眼可见。
+    // D121（第三次修正）：需要「未归类」兜底的 = 无判定 / unsure / 置信低于 fresh 阈值的条目。
+    // 不能只看 use——本循环稍后会把低置信条目改写成 site，先检测后改写的顺序依赖这里一并判断置信。
+    // 也不看 plans——主题循环已给 unsure 预置 keep 计划，plans.has 恒真会让节点永远建不出来。
+    const hasUnclassified = usable.some((it) => {
+      const v = verdicts.get(it.bookmark_id);
+      return !v || v.use === "unsure" || v.confidence < MOVE_CONFIDENCE_FRESH;
+    });
+    if (hasUnclassified && !nodeByKey.has("t:未归类")) {
+      const node: FolderNode = {
+        key: "t:未归类", name: "未归类", parentKey: null, reuseId: null, id: null,
+        placement: library ? "top" : "inside",
+        ...(library ? {} : {}),
+      };
+      folderNodes.push(node);
+      nodeByKey.set(node.key, node);
+    }
+    for (const it of usable) {
+      const v = verdicts.get(it.bookmark_id);
+      // D120：fresh 模式下，有主题但置信不足（< MOVE_CONFIDENCE_FRESH）或完全拿不准的条目一律进「未归类」——
+      // 保留原位会让旧目录清不空、新旧并存（用户拍板要脱离旧结构）。主题循环给 unsure 预置了 keep 计划，
+      // 这里 plans.delete 让落点阶段按新判定重新分配。
+      if (v && v.use !== "unsure" && v.confidence >= MOVE_CONFIDENCE_FRESH) continue;
+      verdicts.set(it.bookmark_id, {
+        use: "site", topic: "未归类", subtopic: "", topicKey: "t:未归类", subKey: null,
+        confidence: 1, reason: "fresh_unclassified",
+      });
+      plans.delete(it.bookmark_id);
+    }
+  }
+
+  const moveThreshold = preferExistingDirs ? MOVE_CONFIDENCE : MOVE_CONFIDENCE_FRESH;
   const movableKeyOf = (v: RawVerdict): string | null => {
-    if (v.use === "unsure" || !(v.confidence >= MOVE_CONFIDENCE)) return null;
+    if (v.use === "unsure" || !(v.confidence >= moveThreshold)) return null;
     const key = v.subKey && nodeByKey.has(v.subKey) ? v.subKey : v.topicKey;
     return nodeByKey.has(key) ? key : null;
   };
@@ -894,54 +1340,60 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
    *    （空壳归组目录里套一个子目录，同样是三条书签占两层）；保住两个及以上 → 保留（成组的归组目录）。
    */
   const inflow = inflowOf();
-  for (const [key, node] of [...nodeByKey]) {
-    if (node.parentKey === null || node.reuseId) continue;
-    if ((inflow.get(key) ?? 0) >= MIN_NEW_FOLDER_ITEMS) continue;
-    inflow.set(node.parentKey!, (inflow.get(node.parentKey!) ?? 0) + (inflow.get(key) ?? 0));
-    dropNode(key);
-  }
-  const tooFew = new Set<string>();
-  for (const [key, node] of [...nodeByKey]) {
-    if (node.parentKey !== null || node.reuseId) continue;
-    const own = inflow.get(key) ?? 0;
-    const subs = folderNodes.filter((n) => n.parentKey === key && !n.reuseId);
-    if (own >= MIN_NEW_FOLDER_ITEMS || subs.length >= 2) continue;
-    if (subs.length === 1) {
-      inflow.set(key, own + (inflow.get(subs[0]!.key) ?? 0));
-      dropNode(subs[0]!.key);
-      continue;
-    }
+  /** 新建节点退为复用现有目录（D95 / D110）：退路可用则节点转为复用并返回 true；复用现有目录不受成组门槛限制 */
+  const retireToFallback = (node: FolderNode, fbId: string | null | undefined): boolean => {
+    if (!fbId || !pool.has(fbId) || !store.getFolder(fbId)) return false;
+    node.reuseId = fbId;
+    node.id = fbId;
+    node.name = folderName(fbId);
+    delete node.placement;
+    delete node.parentId;
+    node.fallback = true;
+    return true;
+  };
+  // D95 成组门槛判定收口到 judgeGrouping（整理预览的复算共用同一内核，处置按模式分级——不是两份拷贝）
+  const { tooFew } = judgeGrouping(folderNodes, nodeByKey, inflow, "plan", (node) =>
     // 与来源目录无关的主题不留在原地：同类太少不值得建目录时，归入模型指定的最接近大类（转为复用节点，不受门槛限制）。
-    // 属于来源目录主题的子方向（inside）本来就属于这里，同类太少就保留原位
-    const fbId = node.placement === "top" ? fallback.get(key) : null;
-    if (fbId && pool.has(fbId) && store.getFolder(fbId)) {
-      node.reuseId = fbId;
-      node.id = fbId;
-      node.name = folderName(fbId);
-      delete node.placement;
-      node.fallback = true;
-      continue;
-    }
-    dropNode(key);
-    tooFew.add(key);
-  }
+    // 属于来源目录主题的子方向（inside）本来就属于这里，同类太少就保留原位；整库范围没有 inside，新建节点一律可退到大类。
+    // D120：「未归类」是全新分类的兜底 catch-all，条数天然可多可少——豁免成组门槛（否则 2 条就被 D95 撤销，
+    // 拿不准的条目重新散落回旧目录，违背 fresh 的本意）
+    node.key === "t:未归类" ? true : retireToFallback(node, node.placement === "inside" ? null : fallback.get(node.key)),
+  );
   // D94：一次整理不能在根级铺出一排新目录——成组之后拟新建的顶级主题按承接数降序只保留前 N 个，其余条目保留原位并说明
+  // D120：顶级数量闸按语境分级（见 MAX_NEW_TOP_FOLDERS_FRESH 注释）
+  const topCap = preferExistingDirs ? MAX_NEW_TOP_FOLDERS : MAX_NEW_TOP_FOLDERS_FRESH;
   const cappedTop = new Set(
     folderNodes
       .filter((n) => n.parentKey === null && !n.reuseId && n.placement === "top")
       .map((n) => n.key)
       .sort((a, b) => (inflow.get(b) ?? 0) - (inflow.get(a) ?? 0))
-      .slice(MAX_NEW_TOP_FOLDERS),
+      .slice(topCap),
   );
   for (const key of cappedTop) dropNode(key);
-  if (newCount() > MAX_NEW_FOLDERS) {
+  // D110：上限按范围分级——整库来源是全库，条目数是一个目录的几十倍
+  const folderCap = library ? MAX_NEW_FOLDERS_LIBRARY : MAX_NEW_FOLDERS;
+  const tooMany = new Set<string>();
+  if (newCount() > folderCap) {
     // 先做一次受限粗化：放弃新建的二级目录，条目归到所属一级主题
     for (const n of folderNodes.filter((x) => x.parentKey !== null && !x.reuseId)) dropNode(n.key);
-    if (newCount() > MAX_NEW_FOLDERS) {
-      throw new PlanError(
-        "too_many_folders",
-        `目录方案过细：拟新建 ${newCount()} 个目录，超过单次上限 ${MAX_NEW_FOLDERS}，尚未应用任何调整。`,
-      );
+    if (newCount() > folderCap) {
+      if (!library) {
+        throw new PlanError(
+          "too_many_folders",
+          `目录方案过细：拟新建 ${newCount()} 个目录，超过单次上限 ${MAX_NEW_FOLDERS}，尚未应用任何调整。`,
+        );
+      }
+      // 整库整理跑一趟要几十分钟，不能因为方案超上限就整次失败、零变更——保留承接最多的目录；
+      // 超出的主题退归模型指定的现有大类，没有大类可退的保留原位并说明
+      for (const n of folderNodes
+        .filter((x) => x.parentKey === null && !x.reuseId)
+        .sort((a, b) => (inflow.get(b.key) ?? 0) - (inflow.get(a.key) ?? 0))
+        .slice(folderCap)) {
+        if (!retireToFallback(n, fallback.get(n.key))) {
+          dropNode(n.key);
+          tooMany.add(n.key);
+        }
+      }
     }
   }
 
@@ -952,17 +1404,26 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
       plans.set(it.bookmark_id, fail(it, "model_output_incomplete", 1));
       continue;
     }
-    if (v.use === "unsure" || !(v.confidence >= MOVE_CONFIDENCE)) {
+    if (v.use === "unsure" || !(v.confidence >= moveThreshold)) {
       plans.set(it.bookmark_id, keep(it, "insufficient_evidence"));
       continue;
     }
     const key = v.subKey && nodeByKey.has(v.subKey) ? v.subKey : v.topicKey;
     const node = nodeByKey.get(key) ?? nodeByKey.get(v.topicKey);
     if (!node) {
-      // 一级主题本身没有节点：如实给出原因——新建顶级目录数量到上限，或同类太少不值得单独建目录
+      // 一级主题本身没有节点：如实给出原因——新建目录数量到上限（顶级 / 整库），或同类太少不值得单独建目录
       plans.set(
         it.bookmark_id,
-        keep(it, cappedTop.has(v.topicKey) ? "new_roots_capped" : tooFew.has(v.topicKey) ? "too_few_to_group" : "insufficient_evidence"),
+        keep(
+          it,
+          cappedTop.has(v.topicKey)
+            ? "new_roots_capped"
+            : tooFew.has(v.topicKey)
+              ? "too_few_to_group"
+              : tooMany.has(v.topicKey)
+                ? "new_folders_capped"
+                : "insufficient_evidence",
+        ),
       );
       continue;
     }
@@ -985,7 +1446,8 @@ export async function planWithAi(host: PlanHost, task: OrganizeTaskRow, items: O
   return {
     plan: {
       version: 1,
-      rootFolderId: root.id,
+      scope: task.scope,
+      rootFolderId: library ? "" : root!.id,
       folderNodes,
       categories,
       topics: [...tree.keys()].slice(0, 8),

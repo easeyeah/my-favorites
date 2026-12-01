@@ -11,15 +11,26 @@
  * 多租户：任务与明细落当前用户独立 SQLite（Store.db 按请求/任务上下文解析），后台执行固定在 runAsUser 内；
  * 跨 await 不持有数据库句柄（用户库会被闲置回收，下一次访问透明重开）。
  */
-import { classifyMaterialKind, isPrivacyDomain, isSensitiveHost } from "@mf/shared";
+import { classifyMaterialKind, PRIVATE_FOLDER_NAME } from "@mf/shared";
 import { isLlmContentModeration, type LlmClient } from "@mf/ai/llm-client";
-import type { BookmarkRow, FolderRow, OrganizeTaskItemRow, OrganizeTaskRow, OrganizeTaskStatus, Store } from "../../db/store";
+import type {
+  BookmarkRow,
+  FolderRow,
+  OrganizeTaskItemRow,
+  OrganizeTaskRow,
+  OrganizeTaskScope,
+  OrganizeTaskStatus,
+  Store,
+} from "../../db/store";
 import type { Pipeline } from "../pipeline";
+import { bookmarkGate } from "../sensitive/sensitive";
+import { SensitiveSemanticIndex } from "../sensitive/sensitive-semantic";
 import type { OrganizeService } from "./organize";
 import { enqueueMirrorMoves } from "./organize";
 import { newId, now } from "../../db/connection";
 import { currentUserId, runAsUser } from "../../db/tenancy";
 import {
+  PLAN_LLM_TIMEOUT_MS,
   PlanError,
   planRuleOnly,
   planWithAi,
@@ -31,9 +42,25 @@ import {
   type PlanOutcome,
   type TaskPlan,
 } from "./organize-task-plan";
+import {
+  buildPreviewTree,
+  computeApplyRewrite,
+  itemStaleChecker,
+  previewNodeItems,
+  previewReadiness,
+  previewSample,
+  readTaskPlan,
+  type PreviewItemRow,
+  type PreviewTree,
+} from "./organize-task-review";
 
 /** 模型请求整体等待的租约心跳窗口：超过它没有心跳即视为 worker 已失联，可被接管 */
 const LEASE_TTL_MS = 90_000;
+/**
+ * 规划 LLM 预算（D118，两级按语境分级——D102④）：常量与依据定义在 organize-task-plan.ts，
+ * 此处 re-export 供测试与调用方使用。
+ */
+export { PLAN_LLM_TIMEOUT_MS, PLAN_MAP_TIMEOUT_MS } from "./organize-task-plan";
 /** 提交批量（单事务内的条目上限） */
 const COMMIT_BATCH = 30;
 /** 与导入/同步路径一致的总深度约束（新建目录不得越过） */
@@ -42,6 +69,9 @@ const MAX_DEPTH = 16;
 const CONTINUE_DAYS = 30;
 
 const ACTIVE_STATUSES: OrganizeTaskStatus[] = ["queued", "running", "stopping"];
+
+/** D110：整库整理任务在界面上的范围名（没有来源目录） */
+export const LIBRARY_SCOPE_NAME = "全部书签";
 
 export class OrganizeTaskError extends Error {
   constructor(
@@ -93,6 +123,8 @@ export interface OrganizeTaskCategoryView {
 
 export interface OrganizeTaskView {
   id: string;
+  /** folder = 目录及全部后代（D92）；library = 全库有效书签（D110，此时 folder_id 为空串） */
+  scope: OrganizeTaskScope;
   folder_id: string;
   folder_name: string;
   status: OrganizeTaskStatus;
@@ -105,7 +137,7 @@ export interface OrganizeTaskView {
   /** 规划阶段：已形成判断的条目数（阶段工作量，不等于已落库） */
   planned: number;
   moved: number;
-  /** D94：已移动条目中落到来源目录之外的条数（跨根复用 / 新建顶级目录）；明细已裁剪的历史任务不带 */
+  /** D94：已移动条目中落到来源目录之外的条数（跨根复用 / 新建顶级目录）；明细已裁剪的历史任务与整库任务不带 */
   moved_outside?: number;
   converted: number;
   new_materials: number;
@@ -115,6 +147,8 @@ export interface OrganizeTaskView {
   failed: number;
   protected_count: number;
   excluded_archived: number;
+  /** D110：整库范围里留在收纳盒、由收纳盒流程处理的条数（目录范围恒为 0） */
+  excluded_inbox: number;
   planned_new_folders: number;
   created_folders: number;
   reused_folders: number;
@@ -135,14 +169,24 @@ export interface OrganizeTaskView {
   started_at: string | null;
   phase_at: string | null;
   finished_at: string | null;
+  /** 整理预览：preview = 预览任务；待评估态（review）另有 proposed 方案构成 */
+  preview: boolean;
+  review_ok: number;
+  review_wrong: number;
+  skip_convert: boolean;
+  proposed?: { move: number; convert: number; keep: number; skip: number; fail: number };
   /** 终态说明（服务端生成，口径与计数一致）；进行中为 null */
   summary: string | null;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-function summarize(t: OrganizeTaskRow & { remaining: number; checked: number; skipped: number; insufficient: number; tooFew: number }): string | null {
+function summarize(
+  t: OrganizeTaskRow & { remaining: number; checked: number; skipped: number; insufficient: number; tooFew: number; capped: number },
+): string | null {
   if (t.status === "queued" || t.status === "running" || t.status === "stopping") return null;
+  // 待评估 / 已放弃没有「检查完成」的结论——前端按状态徽章呈现（待评估 / 被取代 / 已过期）
+  if (t.status === "review" || t.status === "discarded") return null;
   if (t.status === "failed") return t.error ?? "任务未能继续";
   if (t.status === "stopped") {
     return `已停止：已检查 ${t.checked} / ${t.total}，剩余 ${t.remaining}；已归位 ${t.moved} 条、转资料 ${t.converted} 条`;
@@ -154,18 +198,16 @@ function summarize(t: OrganizeTaskRow & { remaining: number; checked: number; sk
       : "未配置整理模型，本次仅检查本地规则；规则未命中，没有移动书签";
   }
   const few = t.tooFew > 0 ? `${t.tooFew} 条同类太少，未单独建目录` : "";
+  // D110：目录数量达上限（顶级目录上限 / 整库新建上限）而保留原位的条目——同样是「需要说明的问题」
+  const capped = t.capped > 0 ? `${t.capped} 条因拟新建目录过多，保留原位` : "";
   if (t.moved + t.converted === 0) {
-    const parts = [
-      t.insufficient > 0 ? `${t.insufficient} 条证据不足` : "",
-      t.insufficient > 0 && t.tooFew > 0 ? "，" : "",
-      few,
-    ].join("");
-    const why = parts ? `有 ${parts}，保留原位` : "当前位置均合适";
-    return `已检查 ${t.total} 条，${why}，本次未调整`;
+    const why = [t.insufficient > 0 ? `${t.insufficient} 条证据不足` : "", few, capped].filter(Boolean).join("，");
+    return `已检查 ${t.total} 条，${why ? `有 ${why}，保留原位，本次未调整` : "当前位置均合适，本次未调整"}`;
   }
   const tail =
     (t.insufficient > 0 ? `；另有 ${t.insufficient} 条证据不足，保持原位` : "") +
-    (t.tooFew > 0 ? `；${t.tooFew} 条同类太少，未单独建目录` : "");
+    (capped ? `；${capped}` : "") +
+    (t.tooFew > 0 ? `；${few}` : "");
   return `检查完成：书签归位 ${t.moved} 条${t.converted > 0 ? `，转入资料 ${t.converted} 条` : ""}${tail}`;
 }
 
@@ -201,11 +243,19 @@ export class OrganizeTaskService {
 
   /**
    * 创建任务：同幂等键回同一任务；已有活动任务/撤销则回它（不并行）。
-   * 范围在此刻固定——目录及全部后代中的有效书签；受保护条目只计数、不落明细。
+   * 范围在此刻固定——目录整理：目录及全部后代中的有效书签（D92）；整库整理：全库有效书签，收纳盒与「私人收藏」
+   * 不参与（D110：前者由收纳盒流程处理，后者是用户明确的手动归置）。受保护条目只计数、不落明细。
+   * 整理预览（options.preview）：同范围已有待评估预览先转 discarded（preview_superseded）再建新任务；
+   * 任务带抽检种子，规划完成后停在 review（runTask 分流）。
    */
-  create(folderId: string, requestId: string): { task: OrganizeTaskRow; created: boolean; existing: boolean } {
-    const folder = this.store.getFolder(folderId);
-    if (!folder || folder.is_system_inbox === 1) {
+  create(
+    target: { folderId?: string; scope?: OrganizeTaskScope },
+    requestId: string,
+    options: { preview?: boolean } = {},
+  ): { task: OrganizeTaskRow; created: boolean; existing: boolean } {
+    const scope: OrganizeTaskScope = target.scope === "library" ? "library" : "folder";
+    const folder = scope === "library" ? null : this.store.getFolder(String(target.folderId ?? ""));
+    if (scope === "folder" && (!folder || folder.is_system_inbox === 1)) {
       throw new OrganizeTaskError("folder_not_found", "目录不存在或不能整理", 404);
     }
     const key = String(requestId ?? "").trim();
@@ -215,20 +265,27 @@ export class OrganizeTaskService {
     const active = this.store.activeOrganizeTask();
     if (active) return { task: active, created: false, existing: true };
 
-    const patterns = this.store.privacyPatterns();
+    const rows = scope === "library" ? this.store.libraryBookmarks(this.excludedLibraryFolderIds()) : this.store.subtreeBookmarks(folder!.id);
+    let excludedInbox = 0;
+    if (scope === "library") {
+      const inbox = this.store.inboxFolder();
+      if (inbox) excludedInbox = this.store.countActiveBookmarksIn(this.store.folderSubtreeIds(inbox.id));
+    }
     const privacyRevision = this.store.privacyRevision();
+    // D123 出网唯一闸（私密 → 用户/内置词表 → 隐私域）+ D124 语义第二道闸（只读已有向量）
+    const gate = bookmarkGate(this.store, { semantic: new SensitiveSemanticIndex(this.store) });
     const ts = now();
     const taskId = newId();
     const items: OrganizeTaskItemRow[] = [];
     let protectedCount = 0;
     let excludedArchived = 0;
     // await 前基线：原目录/内容修订/隐私修订在此刻采集，规划与提交都不得改用之后的状态
-    for (const bm of this.store.subtreeBookmarks(folderId)) {
+    for (const bm of rows) {
       if (bm.status === "archived") {
         excludedArchived += 1;
         continue;
       }
-      if (bm.is_private === 1 || isSensitiveHost(bm.url_canonical) || isPrivacyDomain(bm.url_raw, { patterns })) {
+      if (gate(bm)) {
         protectedCount += 1;
         continue;
       }
@@ -238,29 +295,53 @@ export class OrganizeTaskService {
         kind: null, material_type: null, evidence_ref: null, decision: "remaining", reason: null,
         plan_decision: null, plan_target_key: null, plan_category: null, plan_material_type: null, plan_reason: null,
         from_path: null, to_path: null, category_before: null, material_before: null, attempts: 0, batch: null,
-        version_id: null, retryable: 0, updated_at: ts,
+        version_id: null, retryable: 0, updated_at: ts, verdict: null, verdict_at: null,
       });
     }
     if (items.length === 0) {
+      const where = scope === "library" ? "书签库里" : "目录内";
       throw new OrganizeTaskError(
         "empty_scope",
-        protectedCount > 0 ? "目录内没有可自动整理的书签（全部为受保护的私密/隐私条目）" : "目录内没有可整理的书签",
+        protectedCount > 0 ? `${where}没有可自动整理的书签（全部为受保护的私密/隐私条目）` : `${where}没有可整理的书签`,
         400,
       );
     }
     // total 含受保护条目：它们计入 skipped，保证 total = moved + converted + unchanged + skipped + failed + remaining
+    // 整理预览：同范围待评估预览被新预览取代（§3.9）；抽检种子在建任务时固定（§4.1 服务端固定种子洗牌）
+    const preview = options.preview === true;
+    if (preview) {
+      const prior = this.store.reviewOrganizeTaskForScope(scope, folder?.id ?? "");
+      if (prior) {
+        this.store.bumpOrganizeTask(prior.id, {
+          status: "discarded", error: "preview_superseded", finished_at: now(), can_continue: 0, lease: null, lease_at: null,
+        }, false);
+        this.emit(prior.id);
+      }
+    }
     const task: OrganizeTaskRow = {
-      id: taskId, request_id: key, folder_id: folderId, folder_name: folder.name, status: "queued", phase: "scope",
+      id: taskId, request_id: key, scope, folder_id: folder?.id ?? "", folder_name: folder?.name ?? LIBRARY_SCOPE_NAME,
+      excluded_inbox: excludedInbox, status: "queued", phase: "scope",
       phase_note: null, mode: "ai", total: items.length + protectedCount, moved: 0, converted: 0, new_materials: 0, reused_materials: 0,
       unchanged: 0, skipped: 0, failed: 0, protected_count: protectedCount, excluded_archived: excludedArchived,
       planned_new_folders: 0, created_folders: 0, reused_folders: 0, planned_categories: 0, new_categories: 0,
       reused_categories: 0, plan_json: null, error: null, lease: null, lease_at: null, revision: 0, can_continue: 1,
       continue_expires_at: null, undo_status: "none", undo_cursor: 0, undo_restored: 0, undo_kept: 0, undo_categories: 0,
       undo_folders: 0, created_at: ts, started_at: null, phase_at: ts, finished_at: null,
+      preview: preview ? 1 : 0, sample_seed: preview ? Math.floor(Math.random() * 2_147_483_647) + 1 : null,
+      skip_convert: 0, review_ok: 0, review_wrong: 0,
     };
     this.store.createOrganizeTask(task, items);
     this.kickRun(currentUserId(), taskId);
     return { task, created: true, existing: false };
+  }
+
+  /** D110：整库范围不参与的目录子树——系统收纳盒（由收纳盒流程处理）与「私人收藏」及其后代（用户明确的手动归置） */
+  private excludedLibraryFolderIds(): string[] {
+    const ids: string[] = [];
+    for (const f of this.store.listFolders()) {
+      if (f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME) ids.push(...this.store.folderSubtreeIds(f.id));
+    }
+    return ids;
   }
 
   get(taskId: string): OrganizeTaskRow {
@@ -352,9 +433,177 @@ export class OrganizeTaskService {
     return { task: this.store.getOrganizeTask(taskId)!, pending: true };
   }
 
+  // ==================== 整理预览（待评估） ====================
+
+  /** 最近一份待评估预览（树底状态行 / 入口按钮 / 整理记录置顶；review 不占执行槽，不同范围可并存） */
+  latestReview(): OrganizeTaskRow | undefined {
+    return this.store.latestReviewOrganizeTask();
+  }
+
+  /** 同一范围已有待评估预览（入口按钮合并指向它；直接整理需一次确认） */
+  reviewForScope(scope: OrganizeTaskScope, folderId: string): OrganizeTaskRow | undefined {
+    return this.store.reviewOrganizeTaskForScope(scope, folderId);
+  }
+
+  /** 待评估是预览类操作的唯一门槛：非 review 一律 409 task_not_in_review（§6.3） */
+  private requireReview(taskId: string): OrganizeTaskRow {
+    const task = this.get(taskId);
+    if (task.status !== "review" || task.preview !== 1) {
+      throw new OrganizeTaskError("task_not_in_review", "任务不在待评估状态", 409);
+    }
+    return task;
+  }
+
+  /** 预览树（§3.5/§3.6）：整理后的目录树 + 资料库节点 + 摘要与抽检计数；树带任务快照（展示与执行同源） */
+  previewTree(taskId: string): { task: OrganizeTaskView } & PreviewTree {
+    const task = this.requireReview(taskId);
+    return { task: this.view(task), ...buildPreviewTree(this.store, task) };
+  }
+
+  previewItems(
+    taskId: string,
+    nodeKey: string,
+    view: "in" | "keep" | "out",
+    limit: number,
+    offset: number,
+  ): { items: PreviewItemRow[]; total: number } {
+    const task = this.requireReview(taskId);
+    return previewNodeItems(this.store, task, nodeKey, view, limit, offset);
+  }
+
+  previewSampleItems(taskId: string, limit: number): { items: PreviewItemRow[]; pool: number } {
+    const task = this.requireReview(taskId);
+    return previewSample(this.store, task, limit);
+  }
+
+  readiness(taskId: string): ReturnType<typeof previewReadiness> {
+    const task = this.requireReview(taskId);
+    return previewReadiness(this.store, task);
+  }
+
+  /** 逐条评估（§4/§5.1）：决定一经操作即落库；verdict null = 撤销标记。仅待评估态、仅拟移动 / 拟转资料条目 */
+  setVerdict(taskId: string, itemId: string, verdict: "ok" | "wrong" | null): { task: OrganizeTaskView } {
+    const task = this.requireReview(taskId);
+    const item = this.store.getOrganizeTaskItem(itemId);
+    if (!item || item.task_id !== task.id) throw new OrganizeTaskError("item_not_found", "条目不存在", 404);
+    if (item.plan_decision !== "move" && item.plan_decision !== "convert") {
+      throw new OrganizeTaskError("not_action_item", "只能评估拟移动 / 拟转资料的条目", 400);
+    }
+    this.store.setOrganizeTaskItemVerdict(itemId, verdict === "ok" ? 1 : verdict === "wrong" ? 0 : null);
+    this.refreshVerdicts(taskId);
+    return { task: this.view(this.store.getOrganizeTask(taskId)!) };
+  }
+
+  /** 抽检计数回填任务行（明细被保留裁剪后「抽检认可 N / M」仍可显示，§5.5）；bump revision 触发任务门铃 */
+  private refreshVerdicts(taskId: string): void {
+    const counts = this.store.organizeTaskVerdictCounts(taskId);
+    this.store.bumpOrganizeTask(taskId, { review_ok: counts.ok, review_wrong: counts.wrong }, false);
+    this.emit(taskId);
+  }
+
+  /**
+   * 目录级操作（§3.6）：拟新建目录改名 / 不建（级联否决全部后代新建节点）；复用节点「不放进来」。
+   * 只改 plan_json、零书签变更；改名输入校验与 createFolder 同口径，失败走 { error, hint }（D102 ⑤）。
+   */
+  patchPreviewNode(taskId: string, nodeKey: string, patch: { name?: string; rejected?: boolean }): { task: OrganizeTaskView } {
+    const task = this.requireReview(taskId);
+    const plan = readTaskPlan(task);
+    if (!plan) throw new OrganizeTaskError("preview_expired", "方案已不存在，请重新预览", 409);
+    // D115：web 预览树的节点 key 带 `n:` 前缀（buildPreviewTree / previewNodeItems 同一口径），
+    // 计划本体 key 无前缀——两种形态都接受，UI 的改名/不建/撤销不再与「不放进来」（planKey）口径分裂
+    const planKey = nodeKey.startsWith("n:") ? nodeKey.slice(2) : nodeKey;
+    const node = plan.folderNodes.find((n) => n.key === planKey);
+    if (!node) throw new OrganizeTaskError("preview_node_not_found", "预览节点不存在", 404);
+    if (patch.name !== undefined) {
+      if (node.reuseId) throw new OrganizeTaskError("rename_only_new", "只能对拟新建的目录改名", 400);
+      const name = String(patch.name).replace(/[/\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 64);
+      if (!name) throw new OrganizeTaskError("invalid_name", "目录名不能为空", 400);
+      node.name = name;
+    }
+    if (patch.rejected !== undefined) {
+      // 标记作用于整棵子树：不建 → 级联否决后代新建节点；撤销标记 → 级联恢复（语义与「预览树 = 应用结果」一致）
+      const byParent = new Map<string, string[]>();
+      for (const n of plan.folderNodes) {
+        if (!n.parentKey) continue;
+        const arr = byParent.get(n.parentKey) ?? [];
+        arr.push(n.key);
+        byParent.set(n.parentKey, arr);
+      }
+      const cascade = (key: string, value: boolean): void => {
+        for (const child of byParent.get(key) ?? []) {
+          const childNode = plan.folderNodes.find((x) => x.key === child);
+          if (!childNode || childNode.reuseId) continue;
+          childNode.rejected = value ? true : undefined;
+          cascade(child, value);
+        }
+      };
+      node.rejected = patch.rejected ? true : undefined;
+      cascade(planKey, patch.rejected);
+    }
+    this.store.bumpOrganizeTask(taskId, { plan_json: JSON.stringify(plan) }, false);
+    this.emit(taskId);
+    return { task: this.view(this.store.getOrganizeTask(taskId)!) };
+  }
+
+  /** 转资料分支开关（§3.6）：只影响本次预览，不改全局策略（D101） */
+  setSkipConverts(taskId: string, value: boolean): { task: OrganizeTaskView } {
+    this.requireReview(taskId);
+    this.store.bumpOrganizeTask(taskId, { skip_convert: value ? 1 : 0 }, false);
+    this.emit(taskId);
+    return { task: this.view(this.store.getOrganizeTask(taskId)!) };
+  }
+
+  /**
+   * 应用（§5.1/§3.8）：按已落库评估改写方案（被否决条目 plan_decision → keep + 原因码），任务回 queued
+   * 走既有提交阶段——planPhase 无待规划条目直接返回，不新增写路径。有活动任务或撤销在进行则 409。
+   */
+  applyReview(taskId: string): { task: OrganizeTaskView } {
+    const task = this.requireReview(taskId);
+    const active = this.store.activeOrganizeTask();
+    if (active) throw new OrganizeTaskError("organize_task_active", "已有进行中的整理或撤销，等它结束后再应用", 409);
+    if (task.scope === "folder" && !this.store.getFolder(task.folder_id)) {
+      throw new OrganizeTaskError("root_folder_missing", "来源目录已不存在，请重新预览", 409);
+    }
+    if (!readTaskPlan(task)) throw new OrganizeTaskError("preview_expired", "方案已不存在，请重新预览", 409);
+    const rewrite = computeApplyRewrite(this.store, task);
+    if (rewrite.applicable === 0) {
+      throw new OrganizeTaskError("nothing_to_apply", "没有可应用的调整——所有建议都被否决或已失效", 409);
+    }
+    const ts = now();
+    this.store.db.exec("SAVEPOINT mf_organize_apply");
+    try {
+      for (const r of rewrite.rewrites) {
+        this.store.updateOrganizeTaskItem(r.itemId, {
+          plan_decision: "keep", plan_target_key: null, plan_category: null, plan_material_type: null,
+          plan_reason: r.reason, retryable: 0, updated_at: ts,
+        });
+      }
+      this.store.bumpOrganizeTask(taskId, {
+        status: "queued", phase: "commit", phase_note: null, error: null, finished_at: null, lease: null, lease_at: null,
+      }, false);
+      this.store.db.exec("RELEASE mf_organize_apply");
+    } catch (err) {
+      this.store.db.exec("ROLLBACK TO mf_organize_apply");
+      this.store.db.exec("RELEASE mf_organize_apply");
+      throw err;
+    }
+    this.kickRun(currentUserId(), taskId);
+    this.emit(taskId);
+    return { task: this.view(this.store.getOrganizeTask(taskId)!) };
+  }
+
+  /** 放弃预览（§3.8）：零变更的终态，方案不再保留；被取代 / 过期走同一终态（error 记原因） */
+  discardReview(taskId: string, reason = "preview_discarded"): { task: OrganizeTaskView } {
+    const task = this.requireReview(taskId);
+    this.store.bumpOrganizeTask(task.id, {
+      status: "discarded", error: reason, finished_at: now(), can_continue: 0, lease: null, lease_at: null,
+    }, false);
+    this.emit(taskId);
+    return { task: this.view(this.store.getOrganizeTask(taskId)!) };
+  }
+
   /** 启动 + 定时恢复：进程重启或 worker 异常退出后仍挂在活动态的任务/撤销 */
-  startResumer(): void {
-    this.resumeInterrupted();
+  startResumer(): void {    this.resumeInterrupted();
     this.sweeper = setInterval(() => this.resumeInterrupted(), 60_000);
     this.sweeper.unref?.();
   }
@@ -396,6 +645,7 @@ export class OrganizeTaskService {
           reusedMaterials: task.reused_materials, unchanged: task.unchanged, skipped: task.skipped, failed: task.failed,
           insufficient: 0,
           tooFew: 0,
+          capped: 0,
         }
       : live;
     const skipped = c.skipped + task.protected_count;
@@ -417,14 +667,20 @@ export class OrganizeTaskService {
       new_categories: task.new_categories, reused_categories: task.reused_categories,
     };
     return {
-      id: task.id, folder_id: task.folder_id, folder_name: task.folder_name, status: task.status, phase: task.phase,
+      id: task.id, scope: task.scope, folder_id: task.folder_id, folder_name: task.folder_name, status: task.status,
+      phase: task.phase,
       phase_note: task.phase_note, mode: task.mode, total: task.total, checked, remaining,
       planned: pruned ? 0 : this.store.countOrganizeTaskPlanned(task.id),
-      ...(pruned ? {} : { moved_outside: this.countMovedOutside(task, plan ?? undefined) }),
+      // D110：整库没有「目录之外」——不给 moved_outside
+      ...(pruned || task.scope === "library" ? {} : { moved_outside: this.countMovedOutside(task, plan ?? undefined) }),
       moved: c.moved, converted: c.converted, new_materials: c.newMaterials, reused_materials: c.reusedMaterials,
       unchanged: c.unchanged, skipped, failed: c.failed, protected_count: task.protected_count,
-      excluded_archived: task.excluded_archived, ...(pruned ? history : structure),
+      excluded_archived: task.excluded_archived, excluded_inbox: task.excluded_inbox, ...(pruned ? history : structure),
       topics: plan?.topics ?? [], error: task.error, revision: task.revision,
+      preview: task.preview === 1, review_ok: task.review_ok, review_wrong: task.review_wrong,
+      skip_convert: task.skip_convert === 1,
+      // 待评估态给方案构成（预览条摘要与整理记录「拟调整 N / M」同源；D110 教训：数字要有等式）
+      ...(task.status === "review" && !pruned ? { proposed: this.store.organizeTaskProposedCounts(task.id) } : {}),
       can_continue: task.can_continue === 1, continue_expires_at: task.continue_expires_at, undo_status: task.undo_status,
       undo_restored: task.undo_restored, undo_kept: task.undo_kept, undo_categories: task.undo_categories,
       undo_folders: task.undo_folders, created_at: task.created_at, started_at: task.started_at, phase_at: task.phase_at,
@@ -433,9 +689,9 @@ export class OrganizeTaskService {
     };
   }
 
-  /** D94：已移动条目里落到来源目录之外的数量——按规划节点判定，不依赖条目当前是否又被用户移动 */
+  /** D94：已移动条目里落到来源目录之外的数量——按规划节点判定，不依赖条目当前是否又被用户移动（整库范围恒为 0） */
   private countMovedOutside(task: OrganizeTaskRow, plan: TaskPlan | undefined): number {
-    if (!plan) return 0;
+    if (!plan || plan.scope === "library") return 0;
     const subtree = new Set(this.store.folderSubtreeIds(plan.rootFolderId));
     const byKey = new Map(plan.folderNodes.map((n) => [n.key, n]));
     let count = 0;
@@ -462,7 +718,9 @@ export class OrganizeTaskService {
     const plan = this.readPlan(task);
     if (!plan) return [];
     const items = this.store.organizeTaskItemsByDecision(task.id, []);
-    const root = this.store.getFolder(plan.rootFolderId);
+    // D110：整库范围没有来源目录——路径一律从顶级写起，也不存在「目录之外」
+    const library = plan.scope === "library";
+    const root = library ? null : this.store.getFolder(plan.rootFolderId);
     const planned = new Map<string, number>();
     const actual = new Map<string, number>();
     for (const it of items) {
@@ -474,18 +732,30 @@ export class OrganizeTaskService {
     }
     const terminal = !ACTIVE_STATUSES.includes(task.status);
     const rootName = root?.name ?? task.folder_name;
-    // D94：落点可能在来源目录之外（复用其他目录 / 新建顶级目录）——未创建的节点按规划推算完整路径
+    // D94：落点可能在来源目录之外（复用其他目录 / 新建顶级目录）——未创建的节点按规划推算完整路径；
+    // D110：整库范围建在现有目录之下（under）的节点写出父目录的完整路径
     const plannedPath = (n: FolderNode): string => {
-      if (!n.parentKey) return n.placement === "top" ? n.name : [rootName, n.name].join(" / ");
+      if (!n.parentKey) {
+        if (n.placement === "top") return n.name;
+        if (n.placement === "under") {
+          const parent = n.parentId ? this.store.getFolder(n.parentId) : undefined;
+          return parent ? `${relPathOf(this.store, parent.id, "")} / ${n.name}` : n.name;
+        }
+        return [rootName, n.name].join(" / ");
+      }
       const parent = plan.folderNodes.find((x) => x.key === n.parentKey);
       return parent ? `${plannedPath(parent)} / ${n.name}` : n.name;
     };
-    const subtree = new Set(this.store.folderSubtreeIds(plan.rootFolderId));
+    const subtree = new Set(library ? [] : this.store.folderSubtreeIds(plan.rootFolderId));
     const outsideOf = (n: FolderNode): boolean =>
-      n.id ? !subtree.has(n.id) : n.placement === "top" || (n.parentKey ? outsideOf(plan.folderNodes.find((x) => x.key === n.parentKey)!) : false);
+      library
+        ? false
+        : n.id
+          ? !subtree.has(n.id)
+          : n.placement === "top" || (n.parentKey ? outsideOf(plan.folderNodes.find((x) => x.key === n.parentKey)!) : false);
     return plan.folderNodes.map((n) => ({
       key: n.key,
-      path: n.id && root ? relPathOf(this.store, n.id, root.id) : plannedPath(n),
+      path: n.id && (library || root) ? relPathOf(this.store, n.id, root?.id ?? "") : plannedPath(n),
       state: n.reuseId ? "reused" : n.id ? "created" : terminal ? "unapplied" : "planned",
       folder_id: n.id,
       planned_count: planned.get(n.key) ?? 0,
@@ -583,12 +853,25 @@ export class OrganizeTaskService {
         this.finishStopped(taskId);
         return;
       }
-      await this.planPhase(task, lease);
+      // 整理预览：规划完成且方案里有拟移动 / 拟转资料 → 停在待评估（review 不占执行槽、不被重启接管，
+      // 前端不轮询）；零动作方案照常提交——keeps / skips 落库收尾，零变更（§6.1 进入 review 的条件）。
+      // 只在「本轮真的跑了规划」时分流：应用（apply）重入时 planPhase 空转，直接走提交阶段，不再回 review
+      const planned = await this.planPhase(task, lease);
       this.checkpoint(taskId, lease);
       task = this.store.getOrganizeTask(taskId)!;
       if (task.status === "stopping") {
         this.finishStopped(taskId);
         return;
+      }
+      if (task.preview === 1 && planned) {
+        const proposed = this.store.organizeTaskProposedCounts(taskId);
+        if (proposed.move + proposed.convert > 0) {
+          this.store.bumpOrganizeTask(taskId, {
+            status: "review", phase: "done", phase_note: null, error: null, lease: null, lease_at: null,
+          }, false);
+          this.emit(taskId);
+          return;
+        }
       }
       await this.commitPhase(taskId, lease);
       this.finish(taskId);
@@ -612,16 +895,17 @@ export class OrganizeTaskService {
     }
   }
 
-  /** 规划阶段：只规划尚无判断的条目（继续剩余时沿用已持久化的判断） */
-  private async planPhase(task: OrganizeTaskRow, lease: string): Promise<void> {
+  /** 规划阶段：只规划尚无判断的条目（继续剩余时沿用已持久化的判断）；返回是否真的规划了（预览分流依据） */
+  private async planPhase(task: OrganizeTaskRow, lease: string): Promise<boolean> {
     const taskId = task.id;
     const pending = this.store.organizeTaskItemsByDecision(taskId, ["remaining"]);
     const unplanned = pending.filter((it) => !it.plan_decision);
-    if (unplanned.length === 0) return;
+    if (unplanned.length === 0) return false;
     const llm = this.llmFor("organize") ?? this.llmFor("summarize");
     const host: PlanHost = {
       store: this.store,
-      callJson: <T>(messages: ChatMessage[]) => this.callJson<T>(llm!, messages),
+      callJson: <T>(messages: ChatMessage[], timeoutMs?: number) => this.callJson<T>(llm!, messages, timeoutMs),
+      modelName: () => llm?.model ?? "",
       checkpoint: async () => {
         await sleep(0);
         this.checkpoint(taskId, lease);
@@ -638,17 +922,21 @@ export class OrganizeTaskService {
     let mode: "ai" | "rule_only";
     if (llm) {
       mode = "ai";
-      outcome = await planWithAi(host, task, unplanned);
+      // D120：已有目录优先（prefs organize_prefer_existing_dirs，默认关 = 按内容重新规划精简分类）
+      const preferExistingDirs = this.store.getPref("organize_prefer_existing_dirs") === true;
+      outcome = await planWithAi(host, task, unplanned, preferExistingDirs);
     } else {
       mode = "rule_only";
       outcome = planRuleOnly(host, task, unplanned);
     }
     this.checkpoint(taskId, lease);
     this.persistPlan(task, outcome, mode);
+    return true;
   }
 
   private persistPlan(task: OrganizeTaskRow, outcome: PlanOutcome, mode: "ai" | "rule_only"): void {
     const taskId = task.id;
+    const staleOf = itemStaleChecker(this.store);
     const byBookmark = new Map(outcome.items.map((p) => [p.bookmarkId, p]));
     // 规划落库前重验：等待期间被修改/删除/转为受保护的条目不沿用旧判断，按跳过收尾
     const fresh: ItemPlan[] = [];
@@ -656,7 +944,7 @@ export class OrganizeTaskService {
       const p = byBookmark.get(it.bookmark_id);
       if (!p) continue;
       const bm = this.store.getBookmark(it.bookmark_id);
-      const stale = bm ? this.recheck(bm, it) : "deleted_during_task";
+      const stale = bm ? staleOf(bm, it) : "deleted_during_task";
       fresh.push(
         stale && p.decision !== "skip"
           ? { ...p, decision: "skip", reason: stale, retryable: 0, kind: null, targetKey: null, category: null, materialType: null }
@@ -721,6 +1009,7 @@ export class OrganizeTaskService {
    */
   private commitBatch(taskId: string, lease: string, batch: OrganizeTaskItemRow[], batchNo: number): boolean {
     const db = this.store.db;
+    const staleOf = itemStaleChecker(this.store);
     db.exec("BEGIN");
     try {
       const guard = db.prepare("SELECT status, lease, undo_status FROM organize_task WHERE id = ?").get(taskId) as
@@ -732,10 +1021,13 @@ export class OrganizeTaskService {
         return true;
       }
       const task = this.store.getOrganizeTask(taskId)!;
-      const plan = this.readPlan(task) ?? { version: 1, rootFolderId: task.folder_id, folderNodes: [], categories: [], topics: [] };
-      const root = this.store.getFolder(plan.rootFolderId);
-      if (!root) {
-        // 根目录已被删除：范围失效，停止剩余（未处理项保留 remaining，不按同名复建）
+      const plan =
+        this.readPlan(task) ??
+        { version: 1, scope: task.scope, rootFolderId: task.folder_id, folderNodes: [], categories: [], topics: [] };
+      // D110：整库范围没有来源目录；目录范围的根目录被删 → 范围失效，停止剩余（未处理项保留 remaining，不按同名复建）
+      const library = plan.scope === "library";
+      const root = library ? null : this.store.getFolder(plan.rootFolderId);
+      if (!library && !root) {
         db.exec("ROLLBACK");
         this.store.bumpOrganizeTask(taskId, { status: "stopping" }, false);
         return true;
@@ -755,7 +1047,7 @@ export class OrganizeTaskService {
           decision, reason, batch: batchNo, updated_at: ts,
           kind: decision === "converted" ? "material" : decision === "moved" || decision === "keep" ? "bookmark" : null,
           from_path:
-            decision === "moved" || decision === "converted" ? relPathOf(this.store, it.base_folder_id, root.id) : null,
+            decision === "moved" || decision === "converted" ? relPathOf(this.store, it.base_folder_id, root?.id ?? "") : null,
           ...extra,
         });
         if (decision === "moved" || decision === "converted") appliedIds.push(it.id);
@@ -771,7 +1063,7 @@ export class OrganizeTaskService {
           continue;
         }
         const bm = this.store.getBookmark(it.bookmark_id);
-        const stale = bm ? this.recheck(bm, it) : "deleted_during_task";
+        const stale = bm ? staleOf(bm, it) : "deleted_during_task";
         if (stale || !bm) {
           finalize(it, "skip", stale ?? "deleted_during_task");
           continue;
@@ -800,7 +1092,7 @@ export class OrganizeTaskService {
             revisionAfter: this.store.getBookmark(it.bookmark_id)?.content_revision ?? 1,
           });
           adoptionNames.add(target.name);
-          finalize(it, "moved", it.plan_reason, { to_path: relPathOf(this.store, target.id, root.id) });
+          finalize(it, "moved", it.plan_reason, { to_path: relPathOf(this.store, target.id, root?.id ?? "") });
           continue;
         }
         if (planned === "convert") {
@@ -853,20 +1145,30 @@ export class OrganizeTaskService {
   /**
    * 新建目录按需创建（父先子后，同事务）；已删除的本任务目录不按同名复建。
    * D94：一级新建节点按 placement 落点——inside 挂被整理目录之下；top 建为顶级目录并继承被整理目录所在的浏览器根。
+   * D110：整库范围没有来源目录——under 挂模型指定的现有目录之下；top 建为顶级目录并跟随库里顶级目录的多数浏览器根。
    */
   private ensureNode(plan: TaskPlan, key: string | null, versionActions: unknown[]): FolderRow | undefined {
     if (!key) return undefined;
     const node = plan.folderNodes.find((n) => n.key === key);
     if (!node) return undefined;
     if (node.id) return this.store.getFolder(node.id);
-    const source = this.store.getFolder(plan.rootFolderId);
-    if (!source) return undefined;
+    const library = plan.scope === "library";
+    const source = library ? null : this.store.getFolder(plan.rootFolderId);
+    if (!library && !source) return undefined;
     const browserRootOf = (f: FolderRow): "bar" | "other" => (f.root === "other" ? "other" : "bar");
-    const top = !node.parentKey && node.placement === "top";
-    const parent = node.parentKey ? this.ensureNode(plan, node.parentKey, versionActions) : top ? undefined : source;
+    // 一级新建节点是否建为顶级：目录范围只有明确 top 才是（inside / 旧计划未标 = 挂来源目录下）；整库范围只有 under 不是
+    const top = !node.parentKey && (library ? node.placement !== "under" : node.placement === "top");
+    const underParent =
+      !node.parentKey && node.placement === "under" && node.parentId ? this.store.getFolder(node.parentId) : undefined;
+    const parent = node.parentKey
+      ? this.ensureNode(plan, node.parentKey, versionActions)
+      : top
+        ? undefined
+        : (underParent ?? source ?? undefined);
     if (!top && !parent) return undefined;
     const parentId = top || !parent ? null : parent.id;
-    const browserRoot = top || !parent ? browserRootOf(source) : browserRootOf(parent);
+    const browserRoot =
+      top || !parent ? (source ? browserRootOf(source) : this.majorityBrowserRoot()) : browserRootOf(parent);
     if (parentId && this.store.folderDepth(parentId) + 1 > MAX_DEPTH) return undefined;
     // 等待期间用户已建出同父同名目录（顶级目录则限同一浏览器根内）：复用它，不建重复副本
     const existing = parentId
@@ -886,27 +1188,23 @@ export class OrganizeTaskService {
     return created;
   }
 
-  /** 提交前重查：实体/生命周期/隐私/修订/归属任一不符即跳过（用户优先，旧计划不覆盖新状态） */
-  private recheck(bm: BookmarkRow, it: OrganizeTaskItemRow): string | null {
-    if (bm.status === "archived" || bm.archived_into) return "archived_during_task";
-    if (bm.materialized_at) return "converted_elsewhere";
-    if (
-      bm.is_private === 1 || isSensitiveHost(bm.url_canonical) ||
-      isPrivacyDomain(bm.url_raw, { patterns: this.store.privacyPatterns() }) ||
-      this.store.privacyRevision() !== it.privacy_revision
-    ) {
-      return "privacy_changed";
+  /** D110：整库新建顶级目录跟随的浏览器根——现有顶级普通目录里数量最多的那个（并列或没有则书签栏） */
+  private majorityBrowserRoot(): "bar" | "other" {
+    const count = { bar: 0, other: 0 };
+    for (const f of this.store.listFolders()) {
+      if (f.parent_id || f.is_system_inbox === 1) continue;
+      count[f.root === "other" ? "other" : "bar"] += 1;
     }
-    if ((bm.content_revision ?? 1) !== it.base_revision) return "modified_during_task";
-    if (bm.folder_id !== it.base_folder_id) return "moved_during_task";
-    return null;
+    return count.other > count.bar ? "other" : "bar";
   }
+
+  /** 提交前重查收口到 itemStaleChecker（organize-task-review）：运行器与预览的 stale 标记同一份实现（D102 ②） */
 
   private finish(taskId: string): void {
     const task = this.store.getOrganizeTask(taskId)!;
     const c = this.store.organizeTaskCounters(taskId);
     const status: OrganizeTaskStatus =
-      c.failed > 0 || task.mode === "rule_only" || c.insufficient > 0 ? "completed_with_issues" : "completed";
+      c.failed > 0 || task.mode === "rule_only" || c.insufficient > 0 || c.capped > 0 ? "completed_with_issues" : "completed";
     this.store.bumpOrganizeTask(taskId, {
       status, phase: "done", phase_note: null, finished_at: now(), lease: null, lease_at: null,
       continue_expires_at: new Date(Date.now() + CONTINUE_DAYS * 86400_000).toISOString(),
@@ -1003,11 +1301,11 @@ export class OrganizeTaskService {
   }
 
   /** 一次受限重试（暂时故障/限流）；供应商审核拒收不重试——由规划层按批记为失败 */
-  private async callJson<T>(llm: LlmClient, messages: ChatMessage[]): Promise<T> {
+  private async callJson<T>(llm: LlmClient, messages: ChatMessage[], timeoutMs: number = PLAN_LLM_TIMEOUT_MS): Promise<T> {
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        return await this.withSlot(this.llmQueue, "llm", () => llm.chatJson<T>(messages));
+        return await this.withSlot(this.llmQueue, "llm", () => llm.chatJson<T>(messages, { timeoutMs }));
       } catch (err) {
         lastErr = err;
         if (isLlmContentModeration(err)) throw err;
@@ -1035,12 +1333,6 @@ export class OrganizeTaskService {
   }
 
   private readPlan(task: OrganizeTaskRow): TaskPlan | null {
-    if (!task.plan_json) return null;
-    try {
-      const plan = JSON.parse(task.plan_json) as TaskPlan;
-      return Array.isArray(plan.folderNodes) ? plan : null;
-    } catch {
-      return null;
-    }
+    return readTaskPlan(task);
   }
 }

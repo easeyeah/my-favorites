@@ -386,7 +386,7 @@ describe("D97 二阶段：偏好记忆与 rule_only 原型直出", () => {
 
     const pipeline = new Pipeline(env.store, () => null, { proto: svc });
     const tasks = new OrganizeTaskService(env.store, () => null, pipeline, env.organize, () => ["self"]);
-    const { task } = await tasks.create(staging.id, `d97-p2-${Date.now()}`);
+    const { task } = await tasks.create({ folderId: staging.id }, `d97-p2-${Date.now()}`);
     await tasks.idle();
     const row = env.store.db.prepare("SELECT status, moved FROM organize_task WHERE id = ?").get(task.id) as { status: string; moved: number };
     expect(row.status).toBe("completed_with_issues"); // rule_only 恒带需说明

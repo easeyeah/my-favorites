@@ -10,15 +10,17 @@
  *  - 失败不伪装成功：模型故障如实计失败；规划失败整任务失败且零变更，恢复后可继续；
  *  - 等待期间的用户修改/外部转换 → 跳过不覆盖；停止/继续/整次撤销/单批撤销/明细过期；
  *  - 重启恢复（过期租约被接管，旧 worker 无权再写）；多用户隔离；SSE 任务门铃。
+ *  - D110 整库整理（scope=library）：范围 = 全库有效书签（收纳盒 / 私人收藏除外）；新目录建在现有大类之下或顶级；
+ *    超上限降级不整次失败；目录整理仍只管所选目录。
  *
  * 全部使用临时库、脚本化模型替身与抓取替身；不访问网络与真实收藏。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LlmClient } from "@mf/ai/llm-client";
 import { makeEnv, type TestEnv } from "../test-env";
-import { OrganizeTaskService } from "../../src/services/organize/organize-task";
+import { OrganizeTaskService, PLAN_LLM_TIMEOUT_MS, PLAN_MAP_TIMEOUT_MS } from "../../src/services/organize/organize-task";
 import { sha256Text } from "../../src/security/hash";
-import type { ChatMessage } from "../../src/services/organize/organize-task-plan";
+import { MAX_NEW_FOLDERS_LIBRARY, type ChatMessage } from "../../src/services/organize/organize-task-plan";
 
 let env: TestEnv;
 afterEach(() => {
@@ -48,7 +50,7 @@ interface Script {
   map?: (
     nodes: Array<{ key: string; name: string; count: number; samples: string[] }>,
     folders: Array<{ id: string; path: string; samples: string[] }>,
-  ) => Array<{ key: string; reuseId: string | null; place?: "inside" | "top"; fallbackId?: string | null }>;
+  ) => Array<{ key: string; reuseId: string | null; place?: "inside" | "top" | "under"; parentId?: string | null; fallbackId?: string | null }>;
   /** 合并阶段的脚本：把小主题并入更宽的主题（canonical）；不写 = 各主题保持原名 */
   consolidate?: (topics: Array<{ name: string }>) => {
     topics: Array<{ name: string; canonical: string; subtopics?: Array<{ name: string; canonical: string }> }>;
@@ -158,7 +160,7 @@ async function ingest(
   expect(res.status).toBe(200);
 }
 
-type FolderRow = { id: string; name: string; parent_id: string | null };
+type FolderRow = { id: string; name: string; parent_id: string | null; root?: string; source?: string };
 const folders = async (headers?: Record<string, string>): Promise<FolderRow[]> =>
   (await (await env.app.request("/api/v1/folders", { headers })).json()) as FolderRow[];
 const bookmarks = async (): Promise<Bm[]> => (await (await env.app.request("/api/v1/bookmarks")).json()) as Bm[];
@@ -176,6 +178,10 @@ async function getJson<T>(path: string, headers?: Record<string, string>): Promi
 
 interface TaskView {
   id: string;
+  /** folder | library（D110） */
+  scope: string;
+  folder_id: string;
+  folder_name: string;
   status: string;
   mode: string;
   total: number;
@@ -189,6 +195,9 @@ interface TaskView {
   skipped: number;
   failed: number;
   protected_count: number;
+  excluded_archived: number;
+  /** D110：整库范围里留在收纳盒、由收纳盒流程处理的条数 */
+  excluded_inbox: number;
   planned_new_folders: number;
   created_folders: number;
   reused_folders: number;
@@ -1182,10 +1191,18 @@ describe("D92 冲突与失败：不漏不假成功", () => {
     expect((await folders()).filter((f) => f.name === "失败主题")).toHaveLength(1);
   });
 
-  it("规划失败 → 整任务失败、零变更、可继续；规划失败不静默退化成全建新目录", async () => {
+  it("规划失败 → 整任务失败、零变更、可继续；规划失败不静默退化成全建新目录（D118：error 带底层原因 + 规划调用带 90s 预算）", async () => {
     const script: Script = { failMap: true };
     const { client } = scriptedLlm(script);
-    env = makeEnv(client);
+    // D118：捕获规划调用的超时预算——callJson 必须把 PLAN_LLM_TIMEOUT_MS 透传给 chatJson
+    const timeoutSeen: Array<number | undefined> = [];
+    const wrapped = {
+      chatJson: async (messages: ChatMessage[], opts?: { timeoutMs?: number }) => {
+        timeoutSeen.push(opts?.timeoutMs);
+        return client.chatJson(messages);
+      },
+    } as unknown as LlmClient;
+    env = makeEnv(wrapped);
     await ingest([
       { url: "https://plan92.example.com/a", title: "[site:规划主题] 甲", folderPath: ["规划测试"] },
       { url: "https://plan92.example.com/b", title: "[site:规划主题] 乙", folderPath: ["规划测试"] },
@@ -1195,6 +1212,11 @@ describe("D92 冲突与失败：不漏不假成功", () => {
     const t = await runTask(root.id);
     expect(t.status).toBe("failed");
     expect(t.error).toContain("目录方案规划失败");
+    expect(t.error).toContain("HTTP 503 from test"); // D102⑤：底层原因（超时/限流/无效）可解释
+    expect(timeoutSeen.length).toBeGreaterThan(0);
+    // D118 两级预算：主题/合并/判定批 = 90s，映射单发大 prompt = 300s（失败前最后一次捕获即映射）
+    expect(new Set(timeoutSeen)).toEqual(new Set([PLAN_LLM_TIMEOUT_MS, PLAN_MAP_TIMEOUT_MS]));
+    expect(timeoutSeen[timeoutSeen.length - 1]).toBe(PLAN_MAP_TIMEOUT_MS);
     expect(t.remaining).toBe(3);
     expect(t.moved).toBe(0);
     expect((await folders()).filter((f) => f.name === "规划主题")).toHaveLength(0);
@@ -1644,5 +1666,455 @@ describe("D92 恢复与隔离", () => {
       closed = true;
       ac.abort();
     }
+  });
+});
+
+describe("D110 整库整理任务（scope=library）", () => {
+  const postCreate = async (body: Record<string, unknown>, headers?: Record<string, string>) => {
+    const res = await post("/organize/tasks", body, headers);
+    const body_ = (await res.json()) as { task: TaskView; created: boolean; existing: boolean; error?: string; hint?: string };
+    return { ...body_, status: res.status };
+  };
+  const runLibraryTask = async (headers?: Record<string, string>): Promise<TaskView> => {
+    const r = await postCreate({ scope: "library", requestId: `req-${Math.random()}` }, headers);
+    expect(r.status).toBe(202);
+    await waitIdle();
+    return view(r.task.id, headers);
+  };
+  const structureOf = (id: string) =>
+    getJson<{ folders: Array<{ path: string; state: string; outside: boolean }> }>(`/organize/tasks/${id}/folders`);
+  const folderOf = (title: string): string | undefined => env.store.getBookmark(byTitle(bookmarksSync(), title).id)?.folder_id;
+
+  it("范围 = 全库有效书签：收纳盒与「私人收藏」不参与（收纳盒条数如实可见）、已归档排除、私密只计数；非法范围被拒", async () => {
+    env = makeEnv(null);
+    await ingest([
+      { url: "https://unknown110.example.com/a", title: "甲", folderPath: ["大类甲"] },
+      { url: "https://unknown110.example.com/b", title: "乙", folderPath: ["大类甲", "子目录"] },
+      { url: "https://unknown110.example.com/c", title: "丙", folderPath: ["大类乙"] },
+      { url: "https://unknown110.example.com/d", title: "待归位", folderPath: ["大类乙"] },
+      { url: "https://unknown110.example.com/e", title: "已归档", folderPath: ["大类乙"] },
+      { url: "https://unknown110.example.com/f", title: "私藏", folderPath: ["私人收藏", "子目录"] },
+    ]);
+    env.store.createFolder("📥 收纳盒", null, "user", true);
+    const inbox = env.store.inboxFolder()!;
+    const rows = bookmarksSync();
+    env.store.moveBookmark(byTitle(rows, "待归位").id, inbox.id);
+    env.store.updateBookmark(byTitle(rows, "已归档").id, { status: "archived" });
+    env.store.updateBookmark(byTitle(rows, "丙").id, { is_private: 1 });
+
+    const t = await runLibraryTask();
+    expect(t).toMatchObject({
+      scope: "library", folder_id: "", folder_name: "全部书签", mode: "rule_only",
+      total: 3, moved: 0, converted: 0, unchanged: 2, skipped: 1, failed: 0, remaining: 0,
+      protected_count: 1, excluded_archived: 1, excluded_inbox: 1,
+    });
+    expect(t.moved + t.converted + t.unchanged + t.skipped + t.failed + t.remaining).toBe(t.total);
+    // 明细只有参与的两条；收纳盒、私人收藏、私密条目都不落明细
+    expect((await itemsOf(t.id)).items.map((i) => i.title).sort()).toEqual(["乙", "甲"]);
+    expect((await itemsOf(t.id)).protectedCount ?? 0).toBe(0);
+
+    expect((await postCreate({ scope: "galaxy", requestId: "bad-scope" })).status).toBe(400);
+    // 目录范围（缺省）仍然必须带目录
+    expect((await postCreate({ requestId: "no-folder" })).status).toBe(404);
+    // 记录列表里按「全部书签」呈现
+    const list = await getJson<{ tasks: Array<{ scope: string; folder_name: string }> }>("/organize/tasks");
+    expect(list.tasks[0]).toMatchObject({ scope: "library", folder_name: "全部书签" });
+  });
+
+  it("与目录整理共用单活动任务准入：整库任务进行中时目录整理回它而不并行，旧的全库同步入口同样被拒", async () => {
+    const block = blockedTopics();
+    const { client } = scriptedLlm(block.script);
+    env = makeEnv(client);
+    try {
+      await ingest([{ url: "https://a110.example.com/1", title: "[site:主题一] 甲", folderPath: ["整理测试"] }]);
+      const root = folderByName(await folders(), "整理测试");
+      const lib = await postCreate({ scope: "library", requestId: "lib-key" });
+      expect(lib.status).toBe(202);
+      expect(lib.created).toBe(true);
+      await block.entered;
+      expect((await view(lib.task.id)).status).toBe("running");
+
+      const again = await postCreate({ scope: "library", requestId: "lib-key" });
+      expect(again.status).toBe(200);
+      expect(again.created).toBe(false);
+      expect(again.task.id).toBe(lib.task.id);
+
+      const folderAttempt = await createTask(root.id, "folder-key");
+      expect(folderAttempt).toMatchObject({ created: false, existing: true });
+      expect(folderAttempt.task.id).toBe(lib.task.id);
+      expect((await post("/organize/sessions", { message: "整理整个库" })).status).toBe(409);
+      expect(env.store.countOrganizeTasks()).toBe(1);
+    } finally {
+      block.release();
+    }
+    await waitIdle();
+    const done = await view(bookmarksSync().length > 0 ? (env.store.listOrganizeTasks()[0]!.id) : "");
+    expect(done).toMatchObject({ scope: "library", status: "completed", total: 1 });
+  });
+
+  it("AI 整库整理：新目录可建在现有大类之下或顶级，跨根复用按目录 ID，路径从顶级写起；整次撤销全部复原", async () => {
+    let underId = "";
+    let reuseId = "";
+    const { client, calls } = scriptedLlm({
+      map: (nodes) =>
+        nodes.map((n) => {
+          if (n.key === "t:主题一") return { key: n.key, reuseId: null, place: "under" as const, parentId: underId };
+          if (n.key === "t:主题二") return { key: n.key, reuseId: null, place: "top" as const, parentId: null };
+          // 整库范围没有「来源目录之下」：模型仍答 inside 时按名称兜底（主题与「大类甲」共享词元最多且唯一 → 建在它之下）
+          if (n.key === "t:大类甲工具") return { key: n.key, reuseId: null, place: "inside" as const };
+          if (n.key === "t:现成目录") return { key: n.key, reuseId };
+          return { key: n.key, reuseId: null };
+        }),
+    });
+    env = makeEnv(client);
+    await ingest([
+      { url: "https://l110.example.com/a1", title: "[site:主题一] 甲一", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/a2", title: "[site:主题一] 甲二", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/a3", title: "[site:主题一] 甲三", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/b1", title: "[site:主题二] 乙一", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/b2", title: "[site:主题二] 乙二", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/b3", title: "[site:主题二] 乙三", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/c1", title: "[site:大类甲工具] 丙一", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/c2", title: "[site:大类甲工具] 丙二", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/c3", title: "[site:大类甲工具] 丙三", folderPath: ["大类甲"] },
+      { url: "https://l110.example.com/d1", title: "[site:主题一] 丁一", folderPath: ["大类乙"] },
+      { url: "https://l110.example.com/u1", title: "[unsure:] 拿不准", folderPath: ["大类乙"] },
+      { url: "https://l110.example.com/e1", title: "[site:现成目录] 戊一", folderPath: ["大类乙", "现成目录"] },
+      { url: "https://l110.example.com/f1", title: "[site:现成目录] 己一", folderPath: ["大类丙"] },
+      { url: "https://l110.example.com/f2", title: "[site:现成目录] 己二", folderPath: ["大类丙"] },
+      { url: "https://l110.example.com/p1", title: "[site:主题一] 私一", folderPath: ["私人收藏"] },
+    ]);
+    const tree = await folders();
+    underId = folderByName(tree, "大类乙").id;
+    reuseId = folderByName(tree, "现成目录").id;
+    // 多数浏览器根为 other：整库新建的顶级目录跟随多数根，建在现有目录下的跟随父目录
+    // （全新环境里已有书签栏根的顶级目录——按实际数量多建一个，保证 other 是多数，不写死条数）
+    const barTops = (await folders()).filter((f) => !f.parent_id && f.root !== "other").length;
+    for (let i = 0; i <= barTops; i++) env.store.createFolder(`其他根${i}`, null, "user", false, "other");
+    const before = bookmarksSync();
+
+    const t = await runLibraryTask();
+    expect(t).toMatchObject({
+      scope: "library", mode: "ai", total: 14, moved: 12, converted: 0, unchanged: 2, skipped: 0, failed: 0, remaining: 0,
+      created_folders: 3, reused_folders: 1, excluded_inbox: 0,
+    });
+    expect(t.moved + t.converted + t.unchanged + t.skipped + t.failed + t.remaining).toBe(t.total);
+    expect(t.moved_outside).toBeUndefined(); // 整库没有「目录之外」
+
+    const after = await folders();
+    const bigA = folderByName(tree, "大类甲").id;
+    const t1 = after.filter((f) => f.name === "主题一");
+    expect(t1).toHaveLength(1);
+    expect(t1[0]!.parent_id).toBe(underId);
+    expect(t1[0]!.root ?? "bar").toBe("bar");
+    const t2 = after.filter((f) => f.name === "主题二");
+    expect(t2).toHaveLength(1);
+    expect(t2[0]!.parent_id).toBeNull();
+    expect(t2[0]!.root).toBe("other");
+    const t3 = after.filter((f) => f.name === "大类甲工具");
+    expect(t3).toHaveLength(1);
+    expect(t3[0]!.parent_id).toBe(bigA);
+    for (const n of ["甲一", "甲二", "甲三", "丁一"]) expect(folderOf(n)).toBe(t1[0]!.id);
+    for (const n of ["乙一", "乙二", "乙三"]) expect(folderOf(n)).toBe(t2[0]!.id);
+    for (const n of ["丙一", "丙二", "丙三"]) expect(folderOf(n)).toBe(t3[0]!.id);
+    for (const n of ["己一", "己二", "戊一"]) expect(folderOf(n)).toBe(reuseId);
+    for (const b of before.filter((x) => cleanTitle(x.title) === "私一")) {
+      expect(env.store.getBookmark(b.id)?.folder_id).toBe(b.folder_id); // 私人收藏不参与
+    }
+
+    // 明细与目录变化的路径一律从顶级写起；整库没有「目录外」（明细分页缺省 10 条，这里取全）
+    const moved = (
+      await getJson<{ items: ItemView[] }>(`/organize/tasks/${t.id}/items?result=moved&limit=50`)
+    ).items;
+    expect(moved).toHaveLength(12);
+    expect(moved.find((i) => cleanTitle(i.title ?? "") === "己一")).toMatchObject({ from_path: "大类丙", to_path: "大类乙 / 现成目录" });
+    expect(moved.find((i) => cleanTitle(i.title ?? "") === "甲一")).toMatchObject({ from_path: "大类甲", to_path: "大类乙 / 主题一" });
+    expect(moved.find((i) => cleanTitle(i.title ?? "") === "乙一")).toMatchObject({ from_path: "大类甲", to_path: "主题二" });
+    const structure = await structureOf(t.id);
+    expect(structure.folders.map((f) => f.path).sort()).toEqual(["大类乙 / 主题一", "大类乙 / 现成目录", "大类甲 / 大类甲工具", "主题二"].sort());
+    expect(structure.folders.every((f) => !f.outside)).toBe(true);
+
+    // 提示词按整库口径：归纳不提任何被整理目录，映射要求给出新目录建在哪个现有目录之下；候选里没有「私人收藏」
+    const topics = calls.filter((c) => c.kind === "topics");
+    expect(topics.length).toBeGreaterThan(0);
+    for (const c of topics) {
+      expect(c.system).toContain("整个书签库");
+      expect(c.system).not.toContain("目录「");
+    }
+    const mapCall = calls.find((c) => c.kind === "map")!;
+    expect(mapCall.system).toContain("parentId");
+    expect(mapCall.user).not.toContain("私人收藏");
+
+    // 整次撤销：跨目录的归位全部回到原位，本次新建的 3 个目录回收
+    expect((await post(`/organize/tasks/${t.id}/undo`)).status).toBe(200);
+    await waitIdle();
+    const undone = await view(t.id);
+    expect(undone.undo_status).toBe("completed");
+    expect(undone.undo_restored).toBe(12);
+    for (const b of before) expect(env.store.getBookmark(b.id)?.folder_id).toBe(b.folder_id);
+    expect((await folders()).filter((f) => ["主题一", "主题二", "大类甲工具"].includes(f.name))).toHaveLength(0);
+  });
+
+  it("规则模式：整库范围归到全库唯一的同名目录；目录整理仍只管所选目录，不吸收别处的书签", async () => {
+    env = makeEnv(null);
+    await ingest([
+      { url: "https://youtube.com/watch?v=110a", title: "已在视频目录", folderPath: ["整理目标", "视频"] },
+      { url: "https://youtube.com/watch?v=110b", title: "别处的视频", folderPath: ["别处"] },
+      { url: "https://unknown110.example.com/x", title: "无关条目", folderPath: ["整理目标"] },
+    ]);
+    const tree = await folders();
+    const goal = folderByName(tree, "整理目标");
+    const video = folderByName(tree, "视频", goal.id);
+    const elsewhere = folderByName(tree, "别处").id;
+
+    // 目录整理：范围只有所选目录——别处的同规则书签不被动到（用户 2026-11-30：目录整理只管所选目录，直观）
+    const folderTask = await runTask(goal.id);
+    expect(folderTask).toMatchObject({ scope: "folder", total: 2, moved: 0 });
+    expect(folderOf("别处的视频")).toBe(elsewhere);
+
+    // 整库整理：全库唯一的「视频」目录承接，落点可以是一个子目录
+    const libraryTask = await runLibraryTask();
+    expect(libraryTask).toMatchObject({ moved: 1, unchanged: 2 });
+    expect(libraryTask.moved_outside).toBeUndefined();
+    expect(folderOf("别处的视频")).toBe(video.id);
+    const moved = (await itemsOf(libraryTask.id, "moved")).items;
+    expect(moved).toHaveLength(1);
+    expect(moved[0]).toMatchObject({ from_path: "别处", to_path: "整理目标 / 视频", reason: "domain_rule" });
+
+    // 同名目录在全库不唯一 → 保留并说明歧义（规则模式不猜）
+    env.store.createFolder("视频", elsewhere, "user");
+    await ingest([{ url: "https://youtube.com/watch?v=110c", title: "歧义视频", folderPath: ["第三处"] }]);
+    const amb = await runLibraryTask();
+    expect(amb.moved).toBe(0);
+    expect((await itemsOf(amb.id, "unchanged")).items.find((i) => i.title === "歧义视频")).toMatchObject({ reason: "ambiguous_target" });
+  });
+
+  it("拟新建目录超过整库上限时不让整次任务失败：保留承接最多的目录，其余书签保留原位并说明", async () => {
+    const topics = MAX_NEW_FOLDERS_LIBRARY + 1;
+    let parent = "";
+    const { client } = scriptedLlm({
+      map: (nodes) => nodes.map((n) => ({ key: n.key, reuseId: null, place: "under" as const, parentId: parent })),
+    });
+    env = makeEnv(client);
+    await ingest(
+      Array.from({ length: topics }, (_, i) =>
+        Array.from({ length: 3 }, (_, k) => ({
+          url: `https://cap110.example.com/${i}-${k}`,
+          title: `[site:上限主题${i}] 条目${i}-${k}`,
+          folderPath: ["来源目录"],
+        })),
+      ).flat(),
+    );
+    parent = folderByName(await folders(), "来源目录").id;
+
+    const t = await runLibraryTask();
+    expect(t.status).toBe("completed_with_issues"); // 有条目因上限保留 → 如实标「需留意」
+    expect(t.failed).toBe(0);
+    expect(t.created_folders).toBe(MAX_NEW_FOLDERS_LIBRARY);
+    expect(t.moved).toBe(MAX_NEW_FOLDERS_LIBRARY * 3);
+    const capped = (await itemsOf(t.id, "unchanged")).items;
+    expect(capped).toHaveLength(3);
+    expect(new Set(capped.map((i) => i.reason))).toEqual(new Set(["new_folders_capped"]));
+    expect(t.summary).toContain("3 条因拟新建目录过多，保留原位");
+    expect(t.moved + t.converted + t.unchanged + t.skipped + t.failed + t.remaining).toBe(t.total);
+  });
+});
+
+describe("D119 同义节点归并（预览树 = 应用结果）", () => {
+  it("多个主题/子主题被映射到同一现有目录：规划合并为单节点，预览树只有一个同名目录，应用后条数一致", async () => {
+    // 复现：模型把 数据库 / 数据库技术 / 后端架构 / 前端开发(/组件库) 全部映射到同一个现有目录——
+    // 提交期 ensureNode 会把它们落进同一个目录，规划层必须先合并成同一个节点（D119），
+    // 否则预览树呈现 N 个同名节点而应用只有 1 个目录，且成组门槛被同名碎片稀释。
+    let reuseTarget = "";
+    const script: Script = { map: (nodes) => nodes.map((n) => ({ key: n.key, reuseId: reuseTarget || null })) };
+    const { client } = scriptedLlm(script);
+    env = makeEnv(client);
+    env.store.createFolder("开发文档与API", null, "user", false, "bar");
+    reuseTarget = folderByName(await folders(), "开发文档与API").id;
+    await ingest([
+      { url: "https://db92.example/1", title: "[site:数据库] 甲", folderPath: ["来源92"] },
+      { url: "https://db92.example/2", title: "[site:数据库] 乙", folderPath: ["来源92"] },
+      { url: "https://dba92.example/1", title: "[site:数据库技术] 丙", folderPath: ["来源92"] },
+      { url: "https://be92.example/1", title: "[site:后端架构] 丁", folderPath: ["来源92"] },
+      { url: "https://fe92.example/1", title: "[site:前端开发/组件库] 戊", folderPath: ["来源92"] },
+      { url: "https://fe92.example/2", title: "[site:前端开发/组件库] 己", folderPath: ["来源92"] },
+    ]);
+    const root = folderByName(await folders(), "来源92");
+    const res = await post("/organize/tasks", { folderId: root.id, requestId: `req-${Math.random()}`, preview: true });
+    expect(res.status).toBe(202);
+    await waitIdle();
+    const t = await view(((await res.json()) as { task: { id: string } }).task.id);
+    expect(t.status).toBe("review");
+
+    const treeRes = await env.app.request(`/api/v1/organize/tasks/${t.id}/preview`);
+    const tree = (await treeRes.json()) as {
+      tree: Array<{ name: string; after: number; children: unknown[] }>;
+      outside: Array<{ name: string; after: number; children: unknown[] }>;
+    };
+    const named: Array<{ name: string; after: number }> = [];
+    const collect = (nodes: Array<{ name: string; after: number; children?: unknown[] }>): void => {
+      for (const n of nodes) {
+        if (n.name === "开发文档与API") named.push({ name: n.name, after: n.after });
+        collect((n.children ?? []) as Array<{ name: string; after: number; children?: unknown[] }>);
+      }
+    };
+    collect([...tree.tree, ...tree.outside]); // 复用目标在来源子树之外 → 「目录外」组
+    expect(named).toHaveLength(1); // 红：修复前为 5 个同名节点
+    expect(named[0]!.after).toBe(6); // 合并后承接全部 6 条（目录当前为空）
+
+    const applyRes = await post(`/organize/tasks/${t.id}/apply`);
+    expect(applyRes.status).toBe(202);
+    await waitIdle();
+    const done = await view(t.id);
+    expect(done.moved).toBe(6);
+    const inFolder = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(reuseTarget) as { c: number }).c;
+    expect(inFolder).toBe(6);
+  });
+});
+
+describe("D120 已有目录优先开关（默认关 = 全新分类）", () => {
+  it("关闭时：不做目录映射、不复用现有目录，按主题建全新分类（建在来源目录之下）", async () => {
+    const { client, calls } = scriptedLlm();
+    env = makeEnv(client);
+    // 生产缺省 = 关（prefs 缺席即全新分类）；测试环境种子为 true 以便存量用例锁定「已有目录优先」行为，此处显式关
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    env.store.createFolder("数据库", null, "user", false, "bar"); // 顶级同名现有目录——fresh 模式不得复用它
+    await ingest([
+      { url: "https://db120.example/1", title: "[site:数据库] 甲", folderPath: ["来源120"] },
+      { url: "https://db120.example/2", title: "[site:数据库] 乙", folderPath: ["来源120"] },
+      { url: "https://db120.example/3", title: "[site:数据库] 丙", folderPath: ["来源120"] },
+      { url: "https://fe120.example/1", title: "[site:前端框架] 丁", folderPath: ["来源120"] },
+      { url: "https://fe120.example/2", title: "[site:前端框架] 戊", folderPath: ["来源120"] },
+      { url: "https://fe120.example/3", title: "[site:前端框架] 己", folderPath: ["来源120"] },
+    ]);
+    const root = folderByName(await folders(), "来源120");
+    const t = await runTask(root.id);
+    expect(calls.some((c) => c.kind === "map")).toBe(false); // 全新分类不调目录映射阶段
+    expect(t.moved).toBe(6);
+    const rows = await folders();
+    const src = folderByName(rows, "来源120");
+    const fresh = rows.find((f) => f.name === "数据库" && f.parent_id === src.id && f.source === "ai_created");
+    expect(fresh).toBeDefined(); // 主题目录建在来源目录之下（不是复用顶级同名目录）
+    const count = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(fresh!.id) as { c: number }).c;
+    expect(count).toBe(3);
+    const topLevelSameName = rows.find((f) => f.name === "数据库" && f.parent_id === null);
+    const topCount = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(topLevelSameName!.id) as { c: number }).c;
+    expect(topCount).toBe(0); // 顶级同名旧目录分毫未动
+  });
+});
+
+describe("D120 全新分类 · 同名折叠", () => {
+  it("整库全新分类：主题名与现有顶级目录同名 → 折叠为复用（预览单节点、条目并入现有目录）", async () => {
+    const { client } = scriptedLlm();
+    env = makeEnv(client);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    env.store.createFolder("数据库", null, "user", false, "bar");
+    await ingest([
+      { url: "https://db121.example/1", title: "[site:数据库] 甲", folderPath: ["来源121"] },
+      { url: "https://db121.example/2", title: "[site:数据库] 乙", folderPath: ["来源121"] },
+      { url: "https://db121.example/3", title: "[site:数据库] 丙", folderPath: ["来源121"] },
+    ]);
+    const res = await post("/organize/tasks", { scope: "library", requestId: `req-${Math.random()}`, preview: true });
+    expect(res.status).toBe(202);
+    await waitIdle();
+    const t = await view(((await res.json()) as { task: { id: string } }).task.id);
+    expect(t.status).toBe("review");
+    const tree = (await (await env.app.request(`/api/v1/organize/tasks/${t.id}/preview`)).json()) as {
+      tree: Array<{ name: string; after: number; children: unknown[] }>;
+      outside: Array<{ name: string; after: number; children: unknown[] }>;
+    };
+    const named: Array<{ name: string; after: number }> = [];
+    const collect = (nodes: Array<{ name: string; after: number; children?: unknown[] }>): void => {
+      for (const n of nodes) {
+        if (n.name === "数据库") named.push({ name: n.name, after: n.after });
+        collect((n.children ?? []) as Array<{ name: string; after: number; children?: unknown[] }>);
+      }
+    };
+    collect([...tree.tree, ...tree.outside]);
+    expect(named).toHaveLength(1); // 同名折叠：不是「现有 + 新建」两个节点
+    const applyRes = await post(`/organize/tasks/${t.id}/apply`);
+    expect(applyRes.status).toBe(202);
+    await waitIdle();
+    const done = await view(t.id);
+    expect(done.moved).toBe(3);
+    const apiId = folderByName(await folders(), "数据库").id;
+    const count = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(apiId) as { c: number }).c;
+    expect(count).toBe(3);
+  });
+});
+
+describe("D120 全新分类 · 拿不准归未归类 + 低置信照常归位", () => {
+  it("unsure 条目进唯一的「未归类」目录（不散落旧目录）；低置信 0.6~0.8 条目照常归入主题目录", async () => {
+    const { client } = scriptedLlm({
+      map: (nodes) => nodes.map((n) => ({ key: n.key, reuseId: null, place: "inside" })),
+    });
+    env = makeEnv(client);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    await ingest([
+      { url: "https://db122.example/1", title: "[site:数据库] 置信甲", folderPath: ["来源122"] },
+      { url: "https://db122.example/2", title: "[site:数据库] 置信乙", folderPath: ["来源122"] },
+      { url: "https://db122.example/3", title: "[site:数据库] 置信丙", folderPath: ["来源122"] },
+      { url: "https://xx122.example/1", title: "[unsure:] 拿不准一", folderPath: ["来源122"] },
+      { url: "https://xx122.example/2", title: "[unsure:] 拿不准二", folderPath: ["来源122"] },
+    ]);
+    const root = folderByName(await folders(), "来源122");
+    const res = await post("/organize/tasks", { folderId: root.id, requestId: `req-${Math.random()}` });
+    expect(res.status).toBe(202);
+    await waitIdle();
+    const t = await view(((await res.json()) as { task: { id: string } }).task.id);
+    expect(t.mode).toBe("ai");
+    expect(t.moved).toBe(5); // 3 条高置信主题目录 + 2 条 unsure 进「未归类」——不再保留原位
+    const rows = await folders();
+    const src = folderByName(rows, "来源122");
+    const unclassified = rows.find((f) => f.name === "未归类" && f.parent_id === src.id);
+    expect(unclassified).toBeDefined();
+    const inUnc = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(unclassified!.id) as { c: number }).c;
+    expect(inUnc).toBe(2);
+    const inTopic = rows.find((f) => f.name === "数据库" && f.parent_id === src.id);
+    const inTopicCount = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(inTopic!.id) as { c: number }).c;
+    expect(inTopicCount).toBe(3);
+    // 来源目录已清空——旧结构自然退出
+    const inSrc = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(src.id) as { c: number }).c;
+    expect(inSrc).toBe(0);
+  });
+});
+
+describe("D120 全新分类 · 低置信兜底", () => {
+  it("低置信（<0.6）条目同样进「未归类」——旧目录清空，顶级不再新旧并存", async () => {
+    // 低置信脚本：主题有效但 confidence 压到 0.5（低于 MOVE_CONFIDENCE_FRESH）
+    const script: Script = {};
+    const { client, calls } = scriptedLlm(script);
+    // 主题替身输出 confidence 由 TITLE_RE 分支固定 0.9——这里包一层把 site 结果压到 0.5
+    const wrapped = {
+      chatJson: async (messages: ChatMessage[]) => {
+        const out = (await client.chatJson(messages)) as { results?: Array<{ index?: number; use?: string; confidence?: number }> } | undefined;
+        const system = messages.find((m) => m.role === "system")?.content ?? "";
+        if (system.includes("书签整理助手") && out?.results) {
+          for (const r of out.results) if (r.use === "site") r.confidence = 0.5;
+        }
+        return out;
+      },
+    } as unknown as LlmClient;
+    env = makeEnv(wrapped);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    await ingest([
+      { url: "https://lc122.example/1", title: "[site:数据库] 低信甲", folderPath: ["来源122b"] },
+      { url: "https://lc122.example/2", title: "[site:数据库] 低信乙", folderPath: ["来源122b"] },
+      { url: "https://lc122.example/3", title: "[site:数据库] 低信丙", folderPath: ["来源122b"] },
+    ]);
+    const root = folderByName(await folders(), "来源122b");
+    const res = await post("/organize/tasks", { folderId: root.id, requestId: `req-${Math.random()}` });
+    expect(res.status).toBe(202);
+    await waitIdle();
+    const t = await view(((await res.json()) as { task: { id: string } }).task.id);
+    expect(t.moved).toBe(3); // 低置信 0.5 也进「未归类」，不保留原位
+    const rows = await folders();
+    const src = folderByName(rows, "来源122b");
+    const unclassified = rows.find((f) => f.name === "未归类" && f.parent_id === src.id);
+    expect(unclassified).toBeDefined();
+    const inUnc = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(unclassified!.id) as { c: number }).c;
+    expect(inUnc).toBe(3);
+    const inSrc = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(src.id) as { c: number }).c;
+    expect(inSrc).toBe(0);
   });
 });

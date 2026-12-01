@@ -118,6 +118,8 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       notifyStyle: store.getPref("notify_style") === "card" ? "toast" : (store.getPref("notify_style") ?? "toast"),
       // D101 转资料后书签处理：remove（默认，软移出隐藏）/ keep（保留在原目录，双份并存）
       materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
+      // D120 已有目录优先（默认关 = 按内容重新规划精简分类）
+      preferExistingDirs: store.getPref("organize_prefer_existing_dirs") === true,
       // 原型 12：整理偏好记忆（用户可查看/删除的规则，如「同一文档多版本共存时不合并」）
       organizeRules: store.getOrganizeRules(),
     }),
@@ -129,6 +131,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       notifyStyle?: unknown;
       organizeRules?: unknown;
       materialBookmarkPolicy?: unknown;
+      preferExistingDirs?: unknown;
     };
     if (body.notifyStyle !== undefined && !["toast", "silent"].includes(body.notifyStyle as string)) {
       return c.json({ error: "invalid_notify_style" }, 400);
@@ -138,6 +141,12 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       return c.json({ error: "invalid_material_bookmark_policy" }, 400);
     }
     if (body.materialBookmarkPolicy !== undefined) store.setPref("material_bookmark_policy", body.materialBookmarkPolicy);
+    if (body.preferExistingDirs !== undefined) {
+      if (typeof body.preferExistingDirs !== "boolean") {
+        return c.json({ error: "invalid_prefer_existing_dirs" }, 400);
+      }
+      store.setPref("organize_prefer_existing_dirs", body.preferExistingDirs);
+    }
     if (body.organizeRules !== undefined) {
       if (!Array.isArray(body.organizeRules) || body.organizeRules.some((r) => typeof r !== "string")) {
         return c.json({ error: "invalid_organize_rules" }, 400);
@@ -150,10 +159,12 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       if (body.notifyStyle !== undefined) changed.push("通知方式");
       if (body.organizeRules !== undefined) changed.push("整理偏好规则");
       if (body.materialBookmarkPolicy !== undefined) changed.push("转资料后书签处理");
+      if (body.preferExistingDirs !== undefined) changed.push("已有目录优先");
       if (changed.length > 0) store.audit("settings.changed", `更新偏好：${changed.join("、")}`, clientKeyOf(c));
     }
     return c.json({
       ok: true,
+      preferExistingDirs: store.getPref("organize_prefer_existing_dirs") === true,
       notifyStyle: store.getPref("notify_style") ?? "toast",
       organizeRules: store.getOrganizeRules(),
       materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
