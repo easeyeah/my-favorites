@@ -36,6 +36,24 @@ import type { BookmarkRow, OrganizeTaskItemRow, OrganizeTaskRow, OrganizeTaskSco
 export const PLAN_BATCH = 60;
 /** D121 主题结论缓存版本：归纳提示词/主题语义变化时 +1，旧缓存自然失效 */
 export const TOPIC_CACHE_VERSION = 1;
+/** D125 整理大类体系：顶层大类数量（用户可在预览里调；prefs 存默认 8） */
+export const ORGANIZE_CATEGORY_COUNT_DEFAULT = 8;
+export const ORGANIZE_CATEGORY_COUNT_MIN = 5;
+export const ORGANIZE_CATEGORY_COUNT_MAX = 15;
+/** D125 大类承接条数低于此值 → 并入最接近的大类，避免顶级碎片 */
+export const TAXONOMY_MIN_CATEGORY_ITEMS = 10;
+/** D125 大类骨架版本：提示词/语义变化时 +1，旧骨架自然失效 */
+export const TAXONOMY_VERSION = 1;
+/**
+ * D126：模型漏答主题按词元重叠补全时，至少命中 2 个词元才认。
+ * 防止「资源」「工具」这类泛词把无关主题误挂到大类；不满足则仍进未归类。
+ */
+export const TAXONOMY_FALLBACK_MIN_OVERLAP = 2;
+/**
+ * D125 全新分类模式下「新建目录至少承接 10 条」——用户拍板。
+ * 与 prefer-existing 的 MIN_NEW_FOLDER_ITEMS=3 分级：旧行为与存量测试零漂移。
+ */
+export const MIN_NEW_FOLDER_ITEMS_FRESH = 10;
 /** 内容型判定批量（只送标题/网址/正文前 1200 字） */
 const JUDGE_BATCH = 10;
 /** move 初始门槛：既有与新目录同标准（待隔离样本验证的产品默认，不代表准确率） */
@@ -71,8 +89,9 @@ export const MAX_NEW_TOP_FOLDERS = 8;
  * D120 顶级数量闸按语境分级：全新分类（已有目录优先=关）的顶层就是分类结构本身——
  * 20 个承接充分的顶层对 2000 条量级可导航；已有目录优先模式沿用 8（在既有结构内做整理，不宜根级铺排）。
  * 超出仍按承接数降序截断（条目保留原位并说明）。
+ * D125：上限与「大类数量」上限对齐（15）——硬闸不再是设计目标，大类的数量由体系决定。
  */
-export const MAX_NEW_TOP_FOLDERS_FRESH = 20;
+export const MAX_NEW_TOP_FOLDERS_FRESH = 15;
 /**
  * D95：新目录的最少承接条数——无论建在来源目录下还是顶级。一个目录一条书签等于没整理，
  * 还把用户的目录树切碎；不足成组的小主题优先并入更宽的主题或复用现有目录，否则保留原位。
@@ -120,6 +139,8 @@ export interface TaskPlan {
   categories: Array<{ path: string; existedBefore: boolean }>;
   /** 归纳出的顶层主题（结果页摘要用） */
   topics: string[];
+  /** D125：大类编排元信息（预览复算用 minItems 与计划保持一致；应用成功后骨架落 prefs） */
+  taxonomy?: TaxonomyMeta;
 }
 
 export type PlanDecision = "move" | "convert" | "keep" | "fail" | "skip";
@@ -210,7 +231,11 @@ export function judgeGrouping(
   inflow: Map<string, number>,
   mode: "plan" | "review",
   onTopBelowThreshold?: (node: FolderNode) => boolean,
+  opts: { minItems?: number } = {},
 ): GroupingOutcome {
+  // D125：成组门槛按模式分级——fresh（全新分类/大类体系）10 条，prefer-existing 沿用 3。
+  // 计划与预览复算必须传同一个值（计划落 plan.taxonomy.minItems），否则「预览树 ≠ 应用结果」。
+  const minItems = opts.minItems ?? MIN_NEW_FOLDER_ITEMS;
   const dropNode = (key: string): void => {
     const node = nodeByKey.get(key);
     if (!node) return;
@@ -221,7 +246,7 @@ export function judgeGrouping(
   if (mode === "review") {
     for (const [key, node] of [...nodeByKey]) {
       if (node.parentKey === null || node.reuseId) continue;
-      if ((inflow.get(key) ?? 0) >= MIN_NEW_FOLDER_ITEMS) continue;
+      if ((inflow.get(key) ?? 0) >= minItems) continue;
       dropNode(key);
       tooFew.add(key);
     }
@@ -229,7 +254,7 @@ export function judgeGrouping(
       if (node.parentKey !== null || node.reuseId) continue;
       const own = inflow.get(key) ?? 0;
       const subs = folderNodes.filter((n) => n.parentKey === key && !n.reuseId);
-      if (own >= MIN_NEW_FOLDER_ITEMS || subs.length >= 1) continue;
+      if (own >= minItems || subs.length >= 1) continue;
       dropNode(key);
       tooFew.add(key);
     }
@@ -237,7 +262,7 @@ export function judgeGrouping(
   }
   for (const [key, node] of [...nodeByKey]) {
     if (node.parentKey === null || node.reuseId) continue;
-    if ((inflow.get(key) ?? 0) >= MIN_NEW_FOLDER_ITEMS) continue;
+    if ((inflow.get(key) ?? 0) >= minItems) continue;
     inflow.set(node.parentKey!, (inflow.get(node.parentKey!) ?? 0) + (inflow.get(key) ?? 0));
     dropNode(key);
   }
@@ -245,7 +270,7 @@ export function judgeGrouping(
     if (node.parentKey !== null || node.reuseId) continue;
     const own = inflow.get(key) ?? 0;
     const subs = folderNodes.filter((n) => n.parentKey === key && !n.reuseId);
-    if (own >= MIN_NEW_FOLDER_ITEMS || subs.length >= 2) continue;
+    if (own >= minItems || subs.length >= 2) continue;
     if (subs.length === 1) {
       inflow.set(key, own + (inflow.get(subs[0]!.key) ?? 0));
       dropNode(subs[0]!.key);
@@ -566,6 +591,298 @@ export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: Organ
   };
 }
 
+// ==================== 顶层大类编排（D125） ====================
+
+interface SubAgg {
+  count: number;
+  samples: string[];
+}
+interface TopicAgg {
+  count: number;
+  samples: string[];
+  subs: Map<string, SubAgg>;
+}
+
+interface TaxonomyOutput {
+  categories?: Array<{ name?: unknown; description?: unknown; topics?: unknown }>;
+  merges?: Array<{ name?: unknown; mergeFrom?: unknown }>;
+}
+
+export interface TaxonomyApplied {
+  /** 新树：key = 大类，subs = 保留为子目录的主题（不足 10 条的已折进大类） */
+  tree: Map<string, TopicAgg>;
+  /** 归并后的主题 → 大类（供 verdicts 重写） */
+  categoryOf: Map<string, string>;
+  /** 归并后仍保留为子目录的主题 */
+  leafTopics: Set<string>;
+  /** 原始主题名 → 归并后的主题名（merges 链式解析） */
+  resolve: (topic: string) => string;
+  categories: Array<{ name: string; description: string; count: number }>;
+  minItems: number;
+}
+
+interface TaxonomyMeta {
+  version: number;
+  count: number;
+  minItems: number;
+  source: "generated" | "reused";
+  categories: Array<{ name: string; description: string }>;
+}
+
+export function clampCategoryCount(raw: unknown): number {
+  const n = Math.trunc(Number(raw));
+  if (!Number.isFinite(n) || n <= 0) return ORGANIZE_CATEGORY_COUNT_DEFAULT;
+  return Math.min(ORGANIZE_CATEGORY_COUNT_MAX, Math.max(ORGANIZE_CATEGORY_COUNT_MIN, n));
+}
+
+/** 已应用的大类骨架（prefs JSON）；版本不符 / 形状不对一律视为没有 */
+function readFixedTaxonomy(store: Pick<Store, "getPref">): string[] | null {
+  const raw = store.getPref("organize_library_taxonomy") as
+    | { version?: unknown; categories?: Array<{ name?: unknown }> }
+    | null;
+  if (!raw || typeof raw !== "object" || Number(raw.version) !== TAXONOMY_VERSION) return null;
+  if (!Array.isArray(raw.categories)) return null;
+  const names = raw.categories.map((c) => cleanTopic(c?.name)).filter(Boolean);
+  return names.length > 0 ? names.slice(0, ORGANIZE_CATEGORY_COUNT_MAX) : null;
+}
+
+function taxonomySystem(scopeName: string, count: number, fixed: string[] | null): string {
+  const fixedNote =
+    fixed && fixed.length > 0
+      ? `必须使用下面这套固定大类，不得新增、删除或改名：${JSON.stringify(fixed)}。只把每个主题归入其中一个大类。\n`
+      : `请设计 ${count} 个顶层大类（必须覆盖全部主题；允许 ±1，但不要为了凑数硬拆）。\n`;
+  return (
+    `你是书签分类体系设计助手。用户正在整理${scopeName}。下面是按内容归纳出的主题（含条数）。\n` +
+    "目标：给用户一套稳定、少而清楚的大类体系，而不是把每个主题都摊成顶级目录。\n" +
+    fixedNote +
+    "规则：\n" +
+    "1. 每个主题恰好归入一个大类；大类之间语义不要重叠（例如「设计工具」与「设计资源」应归入同一大类）。\n" +
+    "2. 大类名 2–8 个字，按「用户会怎么找这一类东西」命名；不要用「其他」「杂项」「工具」「收藏」「分类」这类没有信息量的名称。\n" +
+    "3. 同一大类内语义重复或高度相近的主题，在 merges 里给出合并（from 并入 name）；合并后仍保留主题名作为子目录名。\n" +
+    `4. 少于 ${MIN_NEW_FOLDER_ITEMS_FRESH} 条的主题不要单独成子目录——仍归入大类，系统会把条目直接放在大类下。\n` +
+    "5. 确实无法归类的主题放进「未归类」，不要硬塞进不相干的大类。\n" +
+    '只返回 JSON：{"categories":[{"name":"技术开发","description":"编程、框架、部署","topics":["前端开发","后端开发"]}],"merges":[{"name":"K12辅导","mergeFrom":["K12教育"]}]}，必须覆盖全部主题。'
+  );
+}
+
+/**
+ * 大类编排的确定性后处理（模型输出不可信）：
+ *  - 每个主题恰好归一个大类；漏答/无效 → 未归类
+ *  - 大类数超过目标 → 按承接条数保留前 N，其余并入未归类
+ *  - 大类承接 < TAXONOMY_MIN_CATEGORY_ITEMS → 并入名称最接近的大类（歧义则未归类）
+ *  - 主题承接 < MIN_NEW_FOLDER_ITEMS_FRESH → 不建子目录，条目直接落大类
+ * 返回 null = 输出不可用（调用方回退原始主题，不失败）。
+ */
+export function applyTaxonomy(
+  tree: Map<string, TopicAgg>,
+  out: TaxonomyOutput,
+  targetCount: number,
+): TaxonomyApplied | null {
+  const rawCats = Array.isArray(out.categories) ? out.categories : [];
+  if (rawCats.length === 0) return null;
+
+  // merges：from → name（链式解析，防环）
+  const mergeTo = new Map<string, string>();
+  for (const m of out.merges ?? []) {
+    const to = cleanTopic(m?.name);
+    if (!to || !tree.has(to)) continue;
+    for (const f of Array.isArray(m?.mergeFrom) ? m.mergeFrom : []) {
+      const from = cleanTopic(f);
+      if (from && tree.has(from) && from !== to && !mergeTo.has(from)) mergeTo.set(from, to);
+    }
+  }
+  const resolve = (topic: string): string => {
+    let cur = topic;
+    const seen = new Set<string>();
+    while (mergeTo.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = mergeTo.get(cur)!;
+    }
+    return cur;
+  };
+
+  // 归并后的主题聚合（条数与样本合并）
+  const agg = new Map<string, SubAgg>();
+  for (const [name, a] of tree) {
+    const to = resolve(name);
+    const cur = agg.get(to) ?? { count: 0, samples: [] };
+    cur.count += a.count;
+    if (cur.samples.length < MAX_TOPIC_SAMPLE) {
+      cur.samples.push(...a.samples.slice(0, MAX_TOPIC_SAMPLE - cur.samples.length));
+    }
+    agg.set(to, cur);
+  }
+
+  // 主题 → 大类（第一个有效归属为准）
+  const assigned = new Map<string, string>();
+  const catTopics = new Map<string, string[]>();
+  const catDesc = new Map<string, string>();
+  const assign = (cat: string, topic: string): void => {
+    if (assigned.has(topic)) return;
+    assigned.set(topic, cat);
+    catTopics.set(cat, [...(catTopics.get(cat) ?? []), topic]);
+  };
+  for (const c of rawCats) {
+    const name = cleanTopic(c?.name);
+    if (!name || name === "未归类") continue;
+    if (!catDesc.has(name)) catDesc.set(name, String(c?.description ?? "").slice(0, 60));
+    for (const t of Array.isArray(c?.topics) ? c.topics : []) {
+      const topic = cleanTopic(t);
+      if (topic && agg.has(topic)) assign(name, topic);
+    }
+  }
+
+  const catCount = (cat: string): number =>
+    (catTopics.get(cat) ?? []).reduce((sum, t) => sum + (agg.get(t)?.count ?? 0), 0);
+  let cats = [...catTopics.keys()];
+
+  // 超过目标数量：按承接条数保留前 N，其余并入未归类
+  if (cats.length > targetCount) {
+    cats.sort((a, b) => catCount(b) - catCount(a));
+    for (const cat of cats.slice(targetCount)) {
+      for (const t of catTopics.get(cat) ?? []) {
+        assigned.delete(t);
+        assign("未归类", t);
+      }
+      catTopics.delete(cat);
+    }
+    cats = cats.slice(0, targetCount);
+  }
+
+  // 承接过少的大类 → 并入名称最接近的大类（歧义不猜）
+  for (const cat of [...cats]) {
+    if (cat === "未归类") continue;
+    if (catCount(cat) >= TAXONOMY_MIN_CATEGORY_ITEMS) continue;
+    const tokens = nameTokens(cat);
+    let best: string | null = null;
+    let bestScore = 0;
+    let tie = false;
+    for (const other of cats) {
+      if (other === cat || other === "未归类") continue;
+      const score = [...tokens].filter((t) => nameTokens(other).has(t)).length;
+      if (score > bestScore) {
+        best = other;
+        bestScore = score;
+        tie = false;
+      } else if (score === bestScore && score > 0) tie = true;
+    }
+    const dest = best && !tie ? best : "未归类";
+    for (const t of catTopics.get(cat) ?? []) {
+      assigned.delete(t);
+      assign(dest, t);
+    }
+    catTopics.delete(cat);
+    cats = cats.filter((c) => c !== cat);
+  }
+
+  // D126：模型漏答的主题先做确定性补全——用「主题名 + 代表样本」与大类「名称 + 描述」的词元
+  // 重叠度归入最接近的大类（至少命中 2 个词元、唯一最高才认，歧义不猜）；仍无归属才进「未归类」。
+  // 根因：12 大类等档位下模型可能漏列主题，旧逻辑整批丢进未归类——「学术期刊」「资源导航」这类
+  // 子目录随档位消失，而它们本来只该换个大类。主题覆盖必须与档位解耦。
+  const tokensOfTopic = (topic: string): Set<string> => {
+    const tokens = new Set<string>(nameTokens(topic));
+    for (const sample of agg.get(topic)?.samples ?? []) {
+      for (const t of nameTokens(sample)) tokens.add(t);
+    }
+    return tokens;
+  };
+  const tokensOfCategory = (cat: string): Set<string> => {
+    const tokens = new Set<string>(nameTokens(cat));
+    for (const t of nameTokens(catDesc.get(cat) ?? "")) tokens.add(t);
+    return tokens;
+  };
+  for (const topic of agg.keys()) {
+    if (assigned.has(topic)) continue;
+    const tokens = tokensOfTopic(topic);
+    let best: string | null = null;
+    let bestScore = 0;
+    let tie = false;
+    for (const cat of cats) {
+      if (cat === "未归类") continue;
+      const catTokens = tokensOfCategory(cat);
+      const score = [...tokens].filter((t) => catTokens.has(t)).length;
+      if (score < TAXONOMY_FALLBACK_MIN_OVERLAP) continue;
+      if (score > bestScore) {
+        best = cat;
+        bestScore = score;
+        tie = false;
+      } else if (score === bestScore) tie = true;
+    }
+    if (best && !tie) assign(best, topic);
+  }
+  // 仍然无法归属 → 未归类
+  for (const t of agg.keys()) if (!assigned.has(t)) assign("未归类", t);
+  cats = [...catTopics.keys()];
+
+  // 组装新树：大类 → 子目录（主题）。不足门槛的主题折进大类；未归类不设子目录。
+  const newTree = new Map<string, TopicAgg>();
+  const leafTopics = new Set<string>();
+  for (const cat of cats) {
+    const topics = catTopics.get(cat) ?? [];
+    const created = new Map<string, SubAgg>();
+    let total = 0;
+    const samples: string[] = [];
+    for (const t of topics) {
+      const a = agg.get(t);
+      if (!a) continue;
+      total += a.count;
+      if (samples.length < MAX_TOPIC_SAMPLE) {
+        samples.push(...a.samples.slice(0, MAX_TOPIC_SAMPLE - samples.length));
+      }
+      if (cat !== "未归类" && t !== cat && a.count >= MIN_NEW_FOLDER_ITEMS_FRESH) {
+        created.set(t, { count: a.count, samples: a.samples });
+        leafTopics.add(t);
+      }
+    }
+    newTree.set(cat, { count: total, samples, subs: created });
+  }
+
+  return {
+    tree: newTree,
+    categoryOf: assigned,
+    leafTopics,
+    resolve,
+    categories: cats.map((name) => ({ name, description: catDesc.get(name) ?? "", count: catCount(name) })),
+    minItems: MIN_NEW_FOLDER_ITEMS_FRESH,
+  };
+}
+
+async function runTaxonomy(
+  host: PlanHost,
+  tree: Map<string, TopicAgg>,
+  scopeName: string,
+  count: number,
+  fixed: string[] | null,
+): Promise<{ applied: TaxonomyApplied; meta: TaxonomyMeta } | null> {
+  const input = [...tree].map(([name, agg]) => ({
+    name,
+    count: agg.count,
+    samples: agg.samples,
+    subtopics: [...agg.subs].map(([sname, s]) => ({ name: sname, count: s.count })),
+  }));
+  try {
+    const out = await host.callJson<TaxonomyOutput>([
+      { role: "system", content: taxonomySystem(scopeName, count, fixed) },
+      { role: "user", content: JSON.stringify({ topics: input, targetCount: count }) },
+    ]);
+    const applied = applyTaxonomy(tree, out ?? {}, count);
+    if (!applied) return null;
+    return {
+      applied,
+      meta: {
+        version: TAXONOMY_VERSION,
+        count: applied.categories.length,
+        minItems: applied.minItems,
+        source: fixed ? "reused" : "generated",
+        categories: applied.categories.map(({ name, description }) => ({ name, description })),
+      },
+    };
+  } catch {
+    // 失败不致命：回退原始主题，任务继续（与「合并同义主题」同口径）
+    return null;
+  }
+}
+
 // ==================== AI 规划 ====================
 
 export async function planWithAi(
@@ -581,6 +898,9 @@ export async function planWithAi(
   const root = library ? null : store.getFolder(task.folder_id);
   if (!library && !root) throw new PlanError("root_folder_missing", "被整理的目录已被删除，任务已停止，未应用剩余调整。");
   const scopeName = library ? "整个书签库" : `目录「${root!.name}」`;
+  // D125：大类数量 = 任务列 > pref > 默认；整库 fresh 模式优先复用已应用骨架（求稳）
+  const categoryCount = clampCategoryCount(task.category_count || store.getPref("organize_category_count"));
+  const fixedTaxonomy = library && !preferExistingDirs ? readFixedTaxonomy(store) : null;
   const userRules = store.getOrganizeRules();
   const plans = new Map<string, ItemPlan>();
   const usable: OrganizeTaskItemRow[] = [];
@@ -739,15 +1059,6 @@ export async function planWithAi(
   }
 
   // ---------- ② 合并同义主题 → 规范分类树 ----------
-  interface SubAgg {
-    count: number;
-    samples: string[];
-  }
-  interface TopicAgg {
-    count: number;
-    samples: string[];
-    subs: Map<string, SubAgg>;
-  }
   const buildTree = (pick: (v: RawVerdict) => { topic: string; sub: string }): Map<string, TopicAgg> => {
     const tree = new Map<string, TopicAgg>();
     for (const [bookmarkId, v] of verdicts) {
@@ -813,6 +1124,28 @@ export async function planWithAi(
     } catch {
       // 合并失败不致命：沿用各批原始主题名（仍是合法名称），不中断整理
     }
+  }
+
+  // ---------- ②.5 顶层大类编排（D125）：把主题归入少而稳定的大类，主题降为子目录 ----------
+  // 只改 tree 的顶层键与 verdicts 的落点键——FolderNode/apply/撤销/预览树零结构改动（复用现有两级树）。
+  let taxonomyMeta: TaxonomyMeta | null = null;
+  if (!preferExistingDirs && tree.size > 0) {
+    await host.checkpoint();
+    host.note("正在设计顶层大类");
+    const result = await runTaxonomy(host, tree, scopeName, categoryCount, fixedTaxonomy);
+    if (result) {
+      tree = result.applied.tree;
+      taxonomyMeta = result.meta;
+      for (const v of verdicts.values()) {
+        if (v.use === "unsure") continue;
+        const merged = result.applied.resolve(v.topic);
+        const cat = result.applied.categoryOf.get(merged) ?? "未归类";
+        v.topic = cat;
+        // 不足 MIN_NEW_FOLDER_ITEMS_FRESH 的主题不建子目录：条目直接落大类
+        v.subtopic = result.applied.leafTopics.has(merged) && merged !== cat ? merged : "";
+      }
+    }
+    // result = null：大类输出不可用 → 回退原始主题（与合并失败同口径），任务继续
   }
   for (const v of verdicts.values()) {
     v.topicKey = `t:${v.topic}`;
@@ -1358,6 +1691,9 @@ export async function planWithAi(
     // D120：「未归类」是全新分类的兜底 catch-all，条数天然可多可少——豁免成组门槛（否则 2 条就被 D95 撤销，
     // 拿不准的条目重新散落回旧目录，违背 fresh 的本意）
     node.key === "t:未归类" ? true : retireToFallback(node, node.placement === "inside" ? null : fallback.get(node.key)),
+    // D125：10 条门槛只在「大类编排真的生效」时启用；大类 pass 不可用 → 回退旧语义（3），
+    // 与「回退原始主题」同一降级路径——能力不可用时不让整理结果凭空变差。
+    { minItems: !preferExistingDirs && taxonomyMeta ? MIN_NEW_FOLDER_ITEMS_FRESH : MIN_NEW_FOLDER_ITEMS },
   );
   // D94：一次整理不能在根级铺出一排新目录——成组之后拟新建的顶级主题按承接数降序只保留前 N 个，其余条目保留原位并说明
   // D120：顶级数量闸按语境分级（见 MAX_NEW_TOP_FOLDERS_FRESH 注释）
@@ -1450,7 +1786,8 @@ export async function planWithAi(
       rootFolderId: library ? "" : root!.id,
       folderNodes,
       categories,
-      topics: [...tree.keys()].slice(0, 8),
+      topics: [...tree.keys()].slice(0, ORGANIZE_CATEGORY_COUNT_MAX),
+      ...(taxonomyMeta ? { taxonomy: taxonomyMeta } : {}),
     },
     items: itemsOut,
   };

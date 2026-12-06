@@ -180,6 +180,8 @@ export interface OrganizeTaskRow {
   /** 抽检认可 / 不对计数（落任务行——明细裁剪后整理记录仍能显示） */
   review_ok: number;
   review_wrong: number;
+  /** D125 整理大类体系：期望顶层大类数量（5–15；0 = 未指定，按 prefs/默认 8） */
+  category_count: number;
 }
 
 /** 任务内一条来源收藏：await 前基线 + 逐条判断。decision = remaining | moved | converted | keep | skip | fail */

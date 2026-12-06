@@ -6,6 +6,11 @@
 import type { Hono } from "hono";
 import { deliverHook } from "../services/hooks";
 import { guardedFetch } from "../security/fetch-guard";
+import {
+  ORGANIZE_CATEGORY_COUNT_DEFAULT,
+  ORGANIZE_CATEGORY_COUNT_MAX,
+  ORGANIZE_CATEGORY_COUNT_MIN,
+} from "../services/organize/organize-task-plan";
 import { clientKeyOf, type RouteContext } from "./context";
 
 export function mountSettings(api: Hono, ctx: RouteContext): void {
@@ -109,8 +114,9 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
     }
   });
 
-  api.get("/settings/prefs", (c) =>
-    c.json({
+  api.get("/settings/prefs", (c) => {
+    const storedCount = Number(store.getPref("organize_category_count"));
+    return c.json({
       topCategories: store.topCategories(),
       adoption: store.getPref("category_adoption") ?? {},
       // D28 通知方式（管理台侧）：toast 轻提示（默认）/ silent 静默仅版本记录。
@@ -120,10 +126,14 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
       // D120 已有目录优先（默认关 = 按内容重新规划精简分类）
       preferExistingDirs: store.getPref("organize_prefer_existing_dirs") === true,
+      // D125 顶层大类：默认数量与已应用骨架（设置页展示 / 重置）
+      organizeCategoryCount:
+        Number.isFinite(storedCount) && storedCount > 0 ? storedCount : ORGANIZE_CATEGORY_COUNT_DEFAULT,
+      organizeTaxonomy: store.getPref("organize_library_taxonomy") ?? null,
       // 原型 12：整理偏好记忆（用户可查看/删除的规则，如「同一文档多版本共存时不合并」）
       organizeRules: store.getOrganizeRules(),
-    }),
-  );
+    });
+  });
 
   // D28 + 原型 12：通知方式三档 / 整理偏好规则（管理台侧）
   api.patch("/settings/prefs", async (c) => {
@@ -132,6 +142,8 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       organizeRules?: unknown;
       materialBookmarkPolicy?: unknown;
       preferExistingDirs?: unknown;
+      organizeCategoryCount?: unknown;
+      organizeTaxonomy?: unknown;
     };
     if (body.notifyStyle !== undefined && !["toast", "silent"].includes(body.notifyStyle as string)) {
       return c.json({ error: "invalid_notify_style" }, 400);
@@ -147,6 +159,18 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       }
       store.setPref("organize_prefer_existing_dirs", body.preferExistingDirs);
     }
+    if (body.organizeCategoryCount !== undefined) {
+      const n = Math.trunc(Number(body.organizeCategoryCount));
+      if (!Number.isFinite(n) || n < ORGANIZE_CATEGORY_COUNT_MIN || n > ORGANIZE_CATEGORY_COUNT_MAX) {
+        return c.json({ error: "invalid_organize_category_count" }, 400);
+      }
+      store.setPref("organize_category_count", n);
+    }
+    // D125：清空已应用的大类骨架（下次整库预览重新设计）。只接受 null。
+    if (body.organizeTaxonomy !== undefined) {
+      if (body.organizeTaxonomy !== null) return c.json({ error: "invalid_organize_taxonomy" }, 400);
+      store.setPref("organize_library_taxonomy", null);
+    }
     if (body.organizeRules !== undefined) {
       if (!Array.isArray(body.organizeRules) || body.organizeRules.some((r) => typeof r !== "string")) {
         return c.json({ error: "invalid_organize_rules" }, 400);
@@ -160,6 +184,8 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       if (body.organizeRules !== undefined) changed.push("整理偏好规则");
       if (body.materialBookmarkPolicy !== undefined) changed.push("转资料后书签处理");
       if (body.preferExistingDirs !== undefined) changed.push("已有目录优先");
+      if (body.organizeCategoryCount !== undefined) changed.push("大类数量");
+      if (body.organizeTaxonomy !== undefined) changed.push("重新设计大类");
       if (changed.length > 0) store.audit("settings.changed", `更新偏好：${changed.join("、")}`, clientKeyOf(c));
     }
     return c.json({
@@ -168,6 +194,8 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       notifyStyle: store.getPref("notify_style") ?? "toast",
       organizeRules: store.getOrganizeRules(),
       materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
+      organizeCategoryCount: Number(store.getPref("organize_category_count")) || ORGANIZE_CATEGORY_COUNT_DEFAULT,
+      organizeTaxonomy: store.getPref("organize_library_taxonomy") ?? null,
     });
   });
 

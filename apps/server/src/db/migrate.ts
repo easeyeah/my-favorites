@@ -962,6 +962,23 @@ export const MIGRATION_V26_SENSITIVE_GOVERNANCE: Migration = {
   },
 };
 
+/**
+ * v27（整理大类体系）：
+ *  - organize_task.category_count：本次任务期望的顶层大类数量（5–15，0 = 未指定，按 prefs/默认 8）。
+ *    整理预览的「大类数量」档位随任务持久化，重新预览时读同一个值。
+ *  - 大类骨架本身落 prefs（organize_library_taxonomy），不加表：它是用户级偏好，不是任务数据。
+ */
+export const MIGRATION_V27_ORGANIZE_TAXONOMY: Migration = {
+  version: 27,
+  name: "organize_taxonomy",
+  up: (db) => {
+    const cols = db.prepare("PRAGMA table_info(organize_task)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "category_count")) {
+      db.prepare("ALTER TABLE organize_task ADD COLUMN category_count INTEGER NOT NULL DEFAULT 0").run();
+    }
+  },
+};
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
   BASELINE_MIGRATION,
@@ -990,6 +1007,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_V24_ORGANIZE_TASK_PREVIEW,
   MIGRATION_V25_TOPIC_CACHE,
   MIGRATION_V26_SENSITIVE_GOVERNANCE,
+  MIGRATION_V27_ORGANIZE_TAXONOMY,
 ];
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

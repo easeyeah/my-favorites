@@ -282,7 +282,10 @@ export function buildReviewContext(store: Store, task: OrganizeTaskRow, plan: Ta
     return merged ? { ...n, reuseId: merged } : { ...n };
   });
   const cloneByKey = new Map(cloneNodes.map((n) => [n.key, n]));
-  const { tooFew } = judgeGrouping(cloneNodes, cloneByKey, new Map(inflowByKey), "review");
+  // D125：与计划同一个成组门槛（fresh=10 / prefer-existing=3；存量计划无 taxonomy 时回退 3）
+  const { tooFew } = judgeGrouping(cloneNodes, cloneByKey, new Map(inflowByKey), "review", undefined, {
+    minItems: plan.taxonomy?.minItems,
+  });
   const belowThreshold = tooFew;
 
   // 回填最终决策与计数

@@ -43,7 +43,13 @@ interface JudgeItem {
   excerpt: string;
   knownMaterial: boolean;
 }
-type Kind = "topics" | "consolidate" | "map" | "judge";
+type Kind = "topics" | "consolidate" | "taxonomy" | "map" | "judge";
+interface TaxonomyScriptInput {
+  name: string;
+  count: number;
+  samples: string[];
+  subtopics: Array<{ name: string; count: number }>;
+}
 interface Script {
   failTopics?: boolean;
   failMap?: boolean;
@@ -55,6 +61,13 @@ interface Script {
   consolidate?: (topics: Array<{ name: string }>) => {
     topics: Array<{ name: string; canonical: string; subtopics?: Array<{ name: string; canonical: string }> }>;
   };
+  /** D125 大类编排脚本；不写 = 返回空大类（规划回退原始主题，存量用例零漂移） */
+  taxonomy?: (
+    topics: TaxonomyScriptInput[],
+    targetCount: number,
+  ) =>
+    | { categories: Array<{ name: string; description?: string; topics: string[] }>; merges?: Array<{ name: string; mergeFrom: string[] }> }
+    | null;
   /** 每次模型调用前的钩子：注入并发修改 / 阻塞 */
   before?: (kind: Kind, messages: ChatMessage[]) => Promise<void> | void;
 }
@@ -76,13 +89,15 @@ function scriptedLlm(script: Script = {}): { client: LlmClient; calls: Call[] } 
     chatJson: async (messages: ChatMessage[]): Promise<unknown> => {
       const system = messages.find((m) => m.role === "system")?.content ?? "";
       const user = messages.find((m) => m.role === "user")?.content ?? "";
-      const kind: Kind = system.includes("书签整理助手")
-        ? "topics"
-        : system.includes("合并语义相同")
-          ? "consolidate"
-          : system.includes("书签目录规划助手")
-            ? "map"
-            : "judge";
+      const kind: Kind = system.includes("书签分类体系设计助手")
+        ? "taxonomy"
+        : system.includes("书签整理助手")
+          ? "topics"
+          : system.includes("合并语义相同")
+            ? "consolidate"
+            : system.includes("书签目录规划助手")
+              ? "map"
+              : "judge";
       calls.push({ kind, system, user });
       await script.before?.(kind, messages);
       if (kind === "topics") {
@@ -113,6 +128,11 @@ function scriptedLlm(script: Script = {}): { client: LlmClient; calls: Call[] } 
             subtopics: (t.subtopics ?? []).map((s) => ({ name: s.name, canonical: s.name })),
           })),
         };
+      }
+      if (kind === "taxonomy") {
+        const { topics, targetCount } = JSON.parse(user) as { topics: TaxonomyScriptInput[]; targetCount: number };
+        // 默认空大类 → applyTaxonomy 回退原始主题：存量用例（未写 taxonomy 脚本）行为不变
+        return script.taxonomy ? script.taxonomy(topics, targetCount) ?? { categories: [] } : { categories: [] };
       }
       if (kind === "map") {
         if (script.failMap) throw new Error("HTTP 503 from test");
@@ -205,6 +225,8 @@ interface TaskView {
   planned_categories: number;
   new_categories: number;
   reused_categories: number;
+  /** D125 期望顶层大类数量（0 = 未指定） */
+  category_count: number;
   revision: number;
   error: string | null;
   summary: string | null;
@@ -2116,5 +2138,189 @@ describe("D120 全新分类 · 低置信兜底", () => {
     expect(inUnc).toBe(3);
     const inSrc = (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(src.id) as { c: number }).c;
     expect(inSrc).toBe(0);
+  });
+});
+
+// ---------- D125 整理大类体系 ----------
+
+describe("D125 整理大类体系（顶层大类 > 子目录）", () => {
+  const mk = (prefix: string, topic: string, n: number, folder: string) =>
+    Array.from({ length: n }, (_, i) => ({
+      url: `https://${prefix}-${i}.example/${i}`,
+      title: `[site:${topic}] ${prefix}${i}`,
+      folderPath: [folder],
+    }));
+
+  type PreviewNode = { name: string; after: number; children?: PreviewNode[] };
+  const flatten = (nodes: PreviewNode[]): PreviewNode[] =>
+    nodes.flatMap((n) => [n, ...(n.children ? flatten(n.children) : [])]);
+
+  it("主题归入大类、近似主题合并、不足 10 条折进大类；预览树 = 应用结果", async () => {
+    const { client, calls } = scriptedLlm({
+      taxonomy: (topics, targetCount) => {
+        expect(targetCount).toBe(8);
+        // 输入是合并后的主题（4 个），逐个归入同一大类；数据库技术并入数据库
+        expect(topics.map((t) => t.name).sort()).toEqual(["前端框架", "数据库", "数据库技术", "运维部署"]);
+        return {
+          categories: [
+            { name: "技术开发", description: "编程与部署", topics: ["数据库", "数据库技术", "前端框架", "运维部署"] },
+          ],
+          merges: [{ name: "数据库", mergeFrom: ["数据库技术"] }],
+        };
+      },
+    });
+    env = makeEnv(client);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    await ingest([
+      ...mk("db125", "数据库", 12, "来源125"),
+      ...mk("dbt125", "数据库技术", 12, "来源125"),
+      ...mk("fe125", "前端框架", 6, "来源125"),
+      ...mk("ops125", "运维部署", 12, "来源125"),
+    ]);
+    const root = folderByName(await folders(), "来源125");
+    const res = await post("/organize/tasks", { folderId: root.id, requestId: `req-${Math.random()}`, preview: true });
+    expect(res.status).toBe(202);
+    await waitIdle();
+    const t = await view(((await res.json()) as { task: { id: string } }).task.id);
+    expect(t.status).toBe("review");
+    expect(calls.filter((c) => c.kind === "taxonomy")).toHaveLength(1);
+
+    const tree = (await (await env.app.request(`/api/v1/organize/tasks/${t.id}/preview`)).json()) as {
+      tree: PreviewNode[];
+      outside: PreviewNode[];
+    };
+    const all = flatten([...tree.tree, ...tree.outside]);
+    const category = all.find((n) => n.name === "技术开发");
+    expect(category).toBeDefined();
+    expect(category!.after).toBe(6); // 前端框架 6 条直接落大类
+    const childNames = (category!.children ?? []).map((c) => c.name).sort();
+    expect(childNames).toEqual(["数据库", "运维部署"]); // 数据库技术已合并；前端框架不足 10 条不成子目录
+    expect(all.some((n) => n.name === "数据库技术")).toBe(false);
+
+    const applyRes = await post(`/organize/tasks/${t.id}/apply`);
+    expect(applyRes.status).toBe(202);
+    await waitIdle();
+    const done = await view(t.id);
+    expect(done.moved).toBe(42);
+    const rows = await folders();
+    const src = folderByName(rows, "来源125");
+    const cat = rows.find((f) => f.name === "技术开发" && f.parent_id === src.id);
+    expect(cat).toBeDefined();
+    const dbFolder = rows.find((f) => f.name === "数据库" && f.parent_id === cat!.id);
+    const opsFolder = rows.find((f) => f.name === "运维部署" && f.parent_id === cat!.id);
+    expect(dbFolder).toBeDefined();
+    expect(opsFolder).toBeDefined();
+    expect(rows.some((f) => f.name === "数据库技术")).toBe(false);
+    expect(rows.some((f) => f.name === "前端框架")).toBe(false);
+    const countIn = (id: string): number =>
+      (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(id) as { c: number }).c;
+    expect(countIn(dbFolder!.id)).toBe(24);
+    expect(countIn(opsFolder!.id)).toBe(12);
+    expect(countIn(cat!.id)).toBe(6);
+  });
+
+  it("categoryCount 只接受 5–15；任务行留存，并成为之后的默认", async () => {
+    const { client } = scriptedLlm({
+      taxonomy: (_topics, targetCount) => {
+        expect(targetCount).toBe(5);
+        return { categories: [] }; // 回退原始主题即可，专测参数传递
+      },
+    });
+    env = makeEnv(client);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    await ingest(mk("cc125", "数据库", 12, "来源126"));
+    const root = folderByName(await folders(), "来源126");
+    const bad = await post("/organize/tasks", { folderId: root.id, requestId: "bad-125", categoryCount: 4 });
+    expect(bad.status).toBe(400);
+    const ok = await post("/organize/tasks", {
+      folderId: root.id,
+      requestId: `req-${Math.random()}`,
+      preview: true,
+      categoryCount: 5,
+    });
+    expect(ok.status).toBe(202);
+    await waitIdle();
+    const t = await view(((await ok.json()) as { task: { id: string } }).task.id);
+    expect(t.category_count).toBe(5);
+    expect(env.store.getPref("organize_category_count")).toBe(5);
+  });
+
+  it("大类 pass 不可用 → 回退原始主题、沿用旧门槛 3，任务不失败", async () => {
+    const { client } = scriptedLlm({
+      taxonomy: () => {
+        throw new Error("HTTP 500 from test");
+      },
+    });
+    env = makeEnv(client);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    await ingest([...mk("fba", "数据库", 3, "来源127"), ...mk("fbb", "前端框架", 3, "来源127")]);
+    const root = folderByName(await folders(), "来源127");
+    const t = await runTask(root.id);
+    expect(t.status).not.toBe("failed");
+    expect(t.moved).toBe(6);
+    const rows = await folders();
+    const src = folderByName(rows, "来源127");
+    expect(rows.find((f) => f.name === "数据库" && f.parent_id === src.id)).toBeDefined();
+    expect(rows.find((f) => f.name === "前端框架" && f.parent_id === src.id)).toBeDefined();
+  });
+
+  it("整库应用成功后大类骨架落 prefs；再次预览以固定大类复用", async () => {
+    const { client, calls } = scriptedLlm({
+      taxonomy: () => ({ categories: [{ name: "技术开发", description: "编程", topics: ["数据库"] }] }),
+    });
+    env = makeEnv(client);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    await ingest(mk("lib125", "数据库", 12, "来源128"));
+    const first = await post("/organize/tasks", { scope: "library", requestId: `req-${Math.random()}` });
+    expect(first.status).toBe(202);
+    await waitIdle();
+    const done = await view(((await first.json()) as { task: { id: string } }).task.id);
+    expect(done.moved).toBe(12);
+    const saved = env.store.getPref("organize_library_taxonomy") as { categories?: Array<{ name: string }> } | null;
+    expect(saved?.categories?.map((c) => c.name)).toEqual(["技术开发"]);
+
+    // 第二次：整库预览读取骨架 → taxonomy prompt 必须带固定大类
+    const second = await post("/organize/tasks", {
+      scope: "library",
+      requestId: `req-${Math.random()}`,
+      preview: true,
+    });
+    expect(second.status).toBe(202);
+    await waitIdle();
+    const taxCalls = calls.filter((c) => c.kind === "taxonomy");
+    expect(taxCalls.length).toBeGreaterThanOrEqual(2);
+    const last = taxCalls[taxCalls.length - 1]!;
+    expect(last.system).toContain("固定大类");
+    expect(last.system).toContain("技术开发");
+  });
+
+  it("D126：模型漏答主题（学术期刊）→ 按大类描述词元补全，子目录不消失、不落未归类", async () => {
+    const { client } = scriptedLlm({
+      taxonomy: () => ({
+        categories: [
+          // 故意只列「数据库」，漏掉「学术期刊」
+          { name: "技术开发", description: "数据库与学术期刊", topics: ["数据库"] },
+        ],
+      }),
+    });
+    env = makeEnv(client);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    await ingest([...mk("db126", "数据库", 12, "来源129"), ...mk("ac126", "学术期刊", 10, "来源129")]);
+    const root = folderByName(await folders(), "来源129");
+    const t = await runTask(root.id);
+    expect(t.moved).toBe(22);
+    const rows = await folders();
+    const src = folderByName(rows, "来源129");
+    const cat = rows.find((f) => f.name === "技术开发" && f.parent_id === src.id);
+    expect(cat).toBeDefined();
+    const dbFolder = rows.find((f) => f.name === "数据库" && f.parent_id === cat!.id);
+    const acFolder = rows.find((f) => f.name === "学术期刊" && f.parent_id === cat!.id);
+    expect(dbFolder).toBeDefined();
+    expect(acFolder).toBeDefined(); // 漏答主题被补全为子目录，而不是掉进未归类
+    expect(rows.some((f) => f.name === "未归类" && f.parent_id === src.id)).toBe(false);
+    const countIn = (id: string): number =>
+      (env.store.db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?").get(id) as { c: number }).c;
+    expect(countIn(dbFolder!.id)).toBe(12);
+    expect(countIn(acFolder!.id)).toBe(10);
   });
 });

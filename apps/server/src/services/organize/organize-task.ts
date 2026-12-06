@@ -32,6 +32,7 @@ import { currentUserId, runAsUser } from "../../db/tenancy";
 import {
   PLAN_LLM_TIMEOUT_MS,
   PlanError,
+  clampCategoryCount,
   planRuleOnly,
   planWithAi,
   relPathOf,
@@ -171,6 +172,8 @@ export interface OrganizeTaskView {
   finished_at: string | null;
   /** 整理预览：preview = 预览任务；待评估态（review）另有 proposed 方案构成 */
   preview: boolean;
+  /** D125 期望顶层大类数量（0 = 未指定，按 prefs/默认） */
+  category_count: number;
   review_ok: number;
   review_wrong: number;
   skip_convert: boolean;
@@ -251,7 +254,7 @@ export class OrganizeTaskService {
   create(
     target: { folderId?: string; scope?: OrganizeTaskScope },
     requestId: string,
-    options: { preview?: boolean } = {},
+    options: { preview?: boolean; categoryCount?: number } = {},
   ): { task: OrganizeTaskRow; created: boolean; existing: boolean } {
     const scope: OrganizeTaskScope = target.scope === "library" ? "library" : "folder";
     const folder = scope === "library" ? null : this.store.getFolder(String(target.folderId ?? ""));
@@ -309,6 +312,9 @@ export class OrganizeTaskService {
     // total 含受保护条目：它们计入 skipped，保证 total = moved + converted + unchanged + skipped + failed + remaining
     // 整理预览：同范围待评估预览被新预览取代（§3.9）；抽检种子在建任务时固定（§4.1 服务端固定种子洗牌）
     const preview = options.preview === true;
+    // D125：用户在选择大类数量时，这一次选择同时成为之后的默认（prefs），任务行留存当次值
+    const categoryCount = options.categoryCount === undefined ? 0 : clampCategoryCount(options.categoryCount);
+    if (categoryCount > 0) this.store.setPref("organize_category_count", categoryCount);
     if (preview) {
       const prior = this.store.reviewOrganizeTaskForScope(scope, folder?.id ?? "");
       if (prior) {
@@ -328,7 +334,7 @@ export class OrganizeTaskService {
       continue_expires_at: null, undo_status: "none", undo_cursor: 0, undo_restored: 0, undo_kept: 0, undo_categories: 0,
       undo_folders: 0, created_at: ts, started_at: null, phase_at: ts, finished_at: null,
       preview: preview ? 1 : 0, sample_seed: preview ? Math.floor(Math.random() * 2_147_483_647) + 1 : null,
-      skip_convert: 0, review_ok: 0, review_wrong: 0,
+      skip_convert: 0, review_ok: 0, review_wrong: 0, category_count: categoryCount,
     };
     this.store.createOrganizeTask(task, items);
     this.kickRun(currentUserId(), taskId);
@@ -677,7 +683,7 @@ export class OrganizeTaskService {
       unchanged: c.unchanged, skipped, failed: c.failed, protected_count: task.protected_count,
       excluded_archived: task.excluded_archived, excluded_inbox: task.excluded_inbox, ...(pruned ? history : structure),
       topics: plan?.topics ?? [], error: task.error, revision: task.revision,
-      preview: task.preview === 1, review_ok: task.review_ok, review_wrong: task.review_wrong,
+      preview: task.preview === 1, category_count: task.category_count, review_ok: task.review_ok, review_wrong: task.review_wrong,
       skip_convert: task.skip_convert === 1,
       // 待评估态给方案构成（预览条摘要与整理记录「拟调整 N / M」同源；D110 教训：数字要有等式）
       ...(task.status === "review" && !pruned ? { proposed: this.store.organizeTaskProposedCounts(task.id) } : {}),
@@ -875,6 +881,8 @@ export class OrganizeTaskService {
       }
       await this.commitPhase(taskId, lease);
       this.finish(taskId);
+      // D125：整库整理成功后，把这次的大类骨架固定下来（下次预览复用；「重新设计大类」清空）
+      this.persistTaxonomy(taskId);
     } catch (err) {
       const current = this.store.getOrganizeTask(taskId);
       // 已被更新的 worker 接管：旧 worker 无权再写状态
@@ -1213,6 +1221,23 @@ export class OrganizeTaskService {
     this.emit(taskId);
     const done = this.store.getOrganizeTask(taskId)!;
     if (done.moved + done.converted > 0) this.onApplied?.(done);
+  }
+
+  /**
+   * D125：整库整理成功后把大类骨架写入 prefs——下次整库预览作为固定大类复用（求稳）。
+   * 只认「已完成的整库任务 + 计划里真的有大类编排」；预览停在 review 不触发，应用/直接整理才落。
+   */
+  private persistTaxonomy(taskId: string): void {
+    const task = this.store.getOrganizeTask(taskId);
+    if (!task || task.scope !== "library") return;
+    if (task.status !== "completed" && task.status !== "completed_with_issues") return;
+    const meta = this.readPlan(task)?.taxonomy;
+    if (!meta || !Array.isArray(meta.categories) || meta.categories.length === 0) return;
+    this.store.setPref("organize_library_taxonomy", {
+      version: meta.version,
+      categories: meta.categories.map((c) => ({ name: c.name, description: c.description })),
+      appliedAt: now(),
+    });
   }
 
   private finishStopped(taskId: string): void {

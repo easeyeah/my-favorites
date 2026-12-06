@@ -5,6 +5,10 @@
  */
 import type { Context, Hono } from "hono";
 import { OrganizeTaskError } from "../services/organize/organize-task";
+import {
+  ORGANIZE_CATEGORY_COUNT_MAX,
+  ORGANIZE_CATEGORY_COUNT_MIN,
+} from "../services/organize/organize-task-plan";
 import { dispatchWebhooks } from "../services/hooks";
 import type { RouteContext } from "./context";
 
@@ -138,14 +142,33 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
       scope?: string;
       requestId?: string;
       preview?: boolean;
+      categoryCount?: number;
     };
     try {
       const scope = body.scope ?? "folder";
       if (scope !== "folder" && scope !== "library") {
         return c.json({ error: "invalid_scope", hint: "scope 只能是 folder（整理所选目录）或 library（整理全部书签）" }, 400);
       }
+      let categoryCount: number | undefined;
+      if (body.categoryCount !== undefined) {
+        categoryCount = Math.trunc(Number(body.categoryCount));
+        if (
+          !Number.isFinite(categoryCount) ||
+          categoryCount < ORGANIZE_CATEGORY_COUNT_MIN ||
+          categoryCount > ORGANIZE_CATEGORY_COUNT_MAX
+        ) {
+          return c.json(
+            {
+              error: "invalid_category_count",
+              hint: `大类数量应为 ${ORGANIZE_CATEGORY_COUNT_MIN}–${ORGANIZE_CATEGORY_COUNT_MAX} 之间的整数`,
+            },
+            400,
+          );
+        }
+      }
       const r = organizeTasks.create({ folderId: body.folderId, scope }, String(body.requestId ?? ""), {
         preview: body.preview === true,
+        ...(categoryCount !== undefined ? { categoryCount } : {}),
       });
       return c.json({ task: organizeTasks.view(r.task), created: r.created, existing: r.existing }, r.created ? 202 : 200);
     } catch (err) {
