@@ -1052,7 +1052,7 @@ function WebhooksCard() {
     try {
       await apiCall(cfg, '/settings/webhooks', {
         method: 'POST',
-        body: JSON.stringify({ url: v, events }),
+        body: JSON.stringify({ url: v, events, label: new URL(v).hostname }),
       })
       toast.ok('Webhook 已添加，可点「测试」验证连通')
       setAddOpen(false)

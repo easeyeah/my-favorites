@@ -4,7 +4,7 @@
  * 公开页仅元数据 + 摘要，快照内容永不可见（红线④）；默认私有，显式选范围。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Globe, LayoutTemplate, Loader2, RotateCcw, Settings2 } from "lucide-react";
+import { Check, Copy, Globe, LayoutTemplate, Loader2, Network, RotateCcw, Settings2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Btn, EmptyState, PageScroll, toast } from "@/components/shared";
@@ -12,7 +12,7 @@ import { useShell } from "@/components/layout";
 import { ApiError, apiCall, fetchers, apiUrl, type FolderTreeNode, type NavSite, type NavSiteDetail } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-type PaneKey = "site" | "template" | "settings";
+type PaneKey = "site" | "template" | "settings" | "projection";
 
 /** 原型 13：主题色 / 显示选项 / 自定义卡 */
 const THEME_COLORS = ['#4f46e5', '#0e9384', '#f79009', '#e5484d', '#1a1d29'];
@@ -44,12 +44,37 @@ export function NavSites() {
   const [watermark, setWatermark] = useState(true);
   const [customCards, setCustomCards] = useState<Array<{ title: string; url: string; desc?: string }>>([]);
   const [cardDraft, setCardDraft] = useState({ title: "", url: "" });
+  const [projection, setProjection] = useState<{ counts: Record<string, number>; built_at?: string } | null>(null);
+  const [projectionRows, setProjectionRows] = useState<Array<{ domain: string; title: string; url: string; upgraded: boolean; count: number }>>([]);
+  const [projectionBusy, setProjectionBusy] = useState(false);
 
   const load = useCallback(() => {
     fetchers.navSites(cfg).then(setSites).catch(() => setSites([]));
     fetchers.folderTree(cfg).then(setTree).catch(() => setTree([]));
   }, [cfg]);
   useEffect(load, [load]);
+
+  // D127：站点化投影（F4.7）——后端早已具备，补上管理台入口；重建是显式动作。
+  const loadProjection = useCallback(() => {
+    fetchers.navProjection(cfg).then((r) => setProjection(r.projection)).catch(() => setProjection(null));
+    fetchers.navProjectionList(cfg, "sites").then((r) => setProjectionRows(r.rows.slice(0, 12))).catch(() => setProjectionRows([]));
+  }, [cfg]);
+  useEffect(() => {
+    if (pane === "projection") loadProjection();
+  }, [pane, loadProjection]);
+
+  const rebuildProjection = async () => {
+    setProjectionBusy(true);
+    try {
+      const r = await fetchers.rebuildNavProjection(cfg);
+      toast.ok(`站点化投影已重建：${r.counts.sites ?? 0} 个站点 / ${r.counts.content ?? 0} 篇内容`);
+      loadProjection();
+    } catch (e) {
+      toast.err(`重建失败：${e instanceof ApiError ? e.message : String(e)}`);
+    } finally {
+      setProjectionBusy(false);
+    }
+  };
 
   // 站点详情并行拉取；首次拿到已发布站点时，把表单预填成当前配置并切到「我的站点」
   useEffect(() => {
@@ -113,7 +138,7 @@ export function NavSites() {
     try {
       const r = await apiCall<{ slug: string; url: string; itemCount: number; published: boolean }>(cfg, "/nav/publish", {
         method: "POST",
-        body: JSON.stringify({ title, template, password: password || undefined, folderIds: [...selected] }),
+        body: JSON.stringify({ slug: site?.slug, title, template, password: password || undefined, folderIds: [...selected] }),
       });
       toast.ok(`${site ? "已更新" : "已发布"}：公开 ${r.itemCount} 项 · slug 随机不可枚举`);
       setTemplateSaved(template);
@@ -161,6 +186,7 @@ export function NavSites() {
     { key: "site", label: "我的站点", icon: Globe, badge: site ? "已发布" : undefined },
     { key: "template", label: "模板", icon: LayoutTemplate, badge: template !== templateSaved ? "有修改" : undefined },
     { key: "settings", label: "发布设置", icon: Settings2, badge: selected.size > 0 ? `${selected.size} 目录` : undefined },
+    { key: "projection", label: "站点化", icon: Network, badge: projection ? `${projection.counts.sites ?? 0} 站` : undefined },
   ];
 
   return (
@@ -275,6 +301,58 @@ export function NavSites() {
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {pane === "projection" && (
+            <div className="space-y-3 text-sm">
+              <div className="bg-muted/40 rounded-xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold">站点化投影</p>
+                    <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
+                      把同域书签归并成「站点卡」，为导航站提供站点级元数据。投影是快照，重建不影响书签。
+                    </p>
+                  </div>
+                  <Btn size="sm" onClick={() => void rebuildProjection()} disabled={projectionBusy}>
+                    {projectionBusy ? <Loader2 className="animate-spin" /> : <Network />} 重建
+                  </Btn>
+                </div>
+                {projection ? (
+                  <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {[
+                      ["站点", projection.counts.sites ?? 0],
+                      ["引用", projection.counts.refs ?? 0],
+                      ["归并", projection.counts.merged ?? 0],
+                      ["内容", projection.counts.content ?? 0],
+                    ].map(([label, n]) => (
+                      <div key={label} className="rounded-lg bg-background/70 px-3 py-2">
+                        <p className="text-muted-foreground text-[11px]">{label}</p>
+                        <p className="mt-0.5 text-lg font-bold tabular-nums">{n}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-muted-foreground mt-3 text-xs">尚未重建过。点「重建」生成站点卡。</p>
+                )}
+                {projection?.built_at && (
+                  <p className="text-muted-foreground mt-2 text-[11px]">上次重建：{new Date(projection.built_at).toLocaleString()}</p>
+                )}
+              </div>
+              {projectionRows.length > 0 && (
+                <div className="divide-border/60 divide-y rounded-xl bg-background/50">
+                  {projectionRows.map((r) => (
+                    <div key={`${r.domain}-${r.url}`} className="data-row flex items-center gap-3 px-3 py-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium">{r.title || r.domain}</p>
+                        <p className="text-muted-foreground truncate text-[11px]">{r.domain}</p>
+                      </div>
+                      <span className="text-muted-foreground text-[11px] tabular-nums">{r.count} 条</span>
+                      {r.upgraded && <Badge variant="secondary">站点卡</Badge>}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

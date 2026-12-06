@@ -116,10 +116,31 @@ export function Shell({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const mock = isMock();
 
-  const setModules = useCallback((m: ModuleState) => {
-    saveModules(m);
-    setModulesState(m);
-  }, []);
+  const setModules = useCallback(
+    (m: ModuleState) => {
+      saveModules(m);
+      setModulesState(m);
+      // D127：开关随账号落库，服务端据此拒绝已关闭能力的入口；失败仍保留本地态，下一次加载再校正。
+      void fetchers.savePrefs(cfg, { modules: m }).catch(() => {});
+    },
+    [cfg],
+  );
+
+  // D127：以账号级设置为准（localStorage 仅作离线缓存）；旧账号无 prefs 时保持默认。
+  useEffect(() => {
+    let active = true;
+    fetchers
+      .prefs(cfg)
+      .then((p) => {
+        if (!active || !p.modules) return;
+        saveModules(p.modules);
+        setModulesState(p.modules);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [cfg]);
 
   useEffect(() => {
     const onHash = () => setRoute(readRoute());

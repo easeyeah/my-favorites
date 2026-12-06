@@ -74,7 +74,7 @@ import {
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
-const PAGE = 100
+const PAGE = 10
 /** 状态筛选 → API status 参数。「失效」页用服务端合并视图 invalid（确认失效在前、疑似在后，可翻页，D108） */
 const apiStatus = (status: StatusFilter) => (status === 'all' ? undefined : status === 'dead' ? 'invalid' : status)
 const PLACED_PAGE_SIZE = 10
@@ -116,7 +116,7 @@ const FETCH_VIA_LABEL: Record<string, string> = {
 const fetchViaLabel = (v: string) => FETCH_VIA_LABEL[v] ?? v
 
 export function Library() {
-    const { cfg, refreshBadges } = useShell()
+    const { cfg, refreshBadges, modules } = useShell()
     const { go } = useRoute()
     const routeQ = useRoute().params.get('q') ?? ''
     const [tree, setTree] = useState<FolderTreeNode[]>([])
@@ -136,7 +136,8 @@ export function Library() {
     }
     const [q, setQ] = useState('')
     const [searching, setSearching] = useState(false)
-    const [hasMore, setHasMore] = useState(false)
+    const [page, setPage] = useState(1)
+    const [total, setTotal] = useState(0)
     // D108：「失效」页实时摘要（数字与列表同口径）——头部计数 / 分组计数 / 空态文案都取自它
     const [invalidSummary, setInvalidSummary] = useState<LinkSummary | null>(null)
     const [detail, setDetail] = useState<BookmarkDetail | null>(null)
@@ -192,8 +193,8 @@ export function Library() {
     // 晚到的旧响应（如首查被延迟期间背景刷新已校准）无权覆盖（追加加载除外，去重合并）
     const listGenRef = useRef(0)
     // 刷新批次读最新状态镜像（避免闭包过期与依赖抖动）
-    const live = useRef({ tree, items, selected, multiFolders, statusFilter, searching, q, historyActive, detailId, editing })
-    live.current = { tree, items, selected, multiFolders, statusFilter, searching, q, historyActive, detailId, editing }
+    const live = useRef({ tree, items, selected, multiFolders, statusFilter, searching, q, historyActive, detailId, editing, page })
+    live.current = { tree, items, selected, multiFolders, statusFilter, searching, q, historyActive, detailId, editing, page }
     // 编辑草稿保护：进入编辑时的基线快照 + 外部变化标记（deleted=已被删除 / modified=被外部修改）
     const editBaseRef = useRef<{ title: string; url: string; description: string } | null>(null)
     const [editConflict, setEditConflict] = useState<null | 'deleted' | 'modified'>(null)
@@ -328,46 +329,33 @@ export function Library() {
     }, [tree])
 
     const loadPage = useCallback(
-        async (view: string | 'all', offset: number, append: boolean, status: StatusFilter) => {
+        async (view: string | 'all', pageNumber: number, status: StatusFilter) => {
             const gen = listGenRef.current
             // 晚到旧响应丢弃是安全的：代数递增意味着已有更新的数据落地（不会停在骨架态）
             const staleGen = () => gen !== listGenRef.current
-            if (!append) setItems(null)
+            setItems(null)
             // 「重复」是组视图（DupSection 渲染），不走书签列表
             if (status === 'duplicate') {
                 if (staleGen()) return
                 listGenRef.current++
                 setItems([])
-                setHasMore(false)
+                setTotal(0)
+                setPage(1)
                 return
             }
-            // 「失效」= 确认打不开 + 疑似（反爬/限流拦截，未必失效）合并成一个列表对照看。
-            // D108：合并与排序（失效在前）由服务端 status=invalid 一条查询完成，走与普通列表相同的翻页通道。
-            // 此前 web 各取 200 条硬拼且无翻页；疑似查询口径还与检测写回的状态不一致——597 条疑似一条都看不到。
+            // 「失效」= 确认打不开 + 疑似合并视图，由服务端 status=invalid 一条查询完成。
             const query = {
                 folderId: view === 'all' ? undefined : view,
                 status: apiStatus(status),
                 limit: PAGE,
-                offset,
+                offset: (pageNumber - 1) * PAGE,
             }
-            let batch = await fetchers.bookmarks(cfg, query).catch(() => [] as Bookmark[])
-            if (append) {
-                // 追加与背景刷新重叠致代数失效时重取（最多 3 轮）——「加载更多」不得被静默丢弃
-                let g = gen
-                for (let attempt = 0; g !== listGenRef.current && attempt < 3; attempt++) {
-                    g = listGenRef.current
-                    batch = await fetchers.bookmarks(cfg, query).catch(() => [] as Bookmark[])
-                }
-                if (g !== listGenRef.current) return
-                listGenRef.current++
-                setItems(prev => dedupeById([...(prev ?? []), ...batch]))
-                setHasMore(batch.length === PAGE)
-                return
-            }
+            const r = await fetchers.bookmarksPage(cfg, query).catch(() => ({ items: [] as Bookmark[], total: 0 }))
             if (staleGen()) return
             listGenRef.current++
-            setItems(batch)
-            setHasMore(batch.length === PAGE)
+            setItems(r.items)
+            setTotal(r.total)
+            setPage(pageNumber)
         },
         [cfg],
     )
@@ -389,7 +377,7 @@ export function Library() {
     useEffect(() => {
         if (multiFolders.size >= 2) return // 多目录并集视图由下方 effect 负责
         const view = selected
-        void loadPage(view, 0, false, statusFilter)
+        void loadPage(view, 1, statusFilter)
     }, [selected, statusFilter, loadPage, multiFolders])
 
     // 多目录并集：Ctrl/Cmd 多选 ≥2 个目录时，列表 = 各目录前 PAGE 条拼接（配合框选批量操作）
@@ -397,7 +385,7 @@ export function Library() {
         if (multiFolders.size < 2) return
         const gen = listGenRef.current
         setItems(null)
-        setHasMore(false)
+        setTotal(0)
         Promise.all(
             [...multiFolders].map(id =>
                 fetchers.bookmarks(cfg, {
@@ -424,7 +412,7 @@ export function Library() {
     const reloadView = () => {
         epochRef.current++
         if (multiFolders.size >= 2) setMultiFolders(new Set(multiFolders))
-        else void loadPage(selected, 0, false, statusFilter)
+        else void loadPage(selected, 1, statusFilter)
         loadTree()
     }
     const selectFolder = (id: string | 'all') => {
@@ -451,7 +439,7 @@ export function Library() {
         if (gen !== listGenRef.current) return
         listGenRef.current++
         setItems(res.results)
-        setHasMore(false)
+        setTotal(0)
     }
 
     const folderMap = useMemo(() => new Map(tree.map(f => [f.id, f])), [tree])
@@ -534,6 +522,21 @@ export function Library() {
     /** 批量逐条 PATCH（服务端无批量端点，自建端小规模够用），失败不中断 */
     const batchPatch = async (body: Record<string, unknown>, okLabel: (n: number) => string) => {
         const ids = [...checked]
+        // D127：移动走一次事务 + 一条版本（可整批撤销），不再逐条 PATCH。
+        if (Object.keys(body).length === 1 && typeof body.folderId === 'string') {
+            try {
+                const r = await apiCall<{ moved: number; versionId: string | null }>(cfg, '/bookmarks/batch-move', {
+                    method: 'POST',
+                    body: JSON.stringify({ ids, folderId: body.folderId }),
+                })
+                setChecked(new Set())
+                reloadView()
+                toast.ok(r.versionId ? `${okLabel(r.moved)}（已记入版本历史，可整批撤销）` : `没有需要移动的书签`)
+            } catch (e) {
+                toast.err(`移动失败：${e instanceof ApiError ? e.message : String(e)}`)
+            }
+            return
+        }
         let ok = 0
         for (const id of ids) {
             try {
@@ -915,7 +918,7 @@ export function Library() {
             await apiCall(cfg, `/bookmarks/${id}`, { method: 'PATCH', body: JSON.stringify({ folderId }) })
             toast.ok(`已移动到「${folderName(folderId)}」`)
             loadTree()
-            void loadPage(selected, 0, false, statusFilter)
+            void loadPage(selected, 1, statusFilter)
             refreshBadges()
         } catch (e) {
             toast.err(`移动失败：${e instanceof ApiError ? e.message : String(e)}`)
@@ -1111,7 +1114,6 @@ export function Library() {
       const applyRefreshedItems = (next: Bookmark[], more: boolean) => {
           listGenRef.current++ // 作废同视图在途的旧初始/手动响应
           setItems(next)
-          setHasMore(more)
           const ids = new Set(next.map(b => b.id))
           setChecked(prev => {
               const n = new Set([...prev].filter(id => ids.has(id)))
@@ -1145,10 +1147,11 @@ export function Library() {
               return
           }
           // 单目录普通列表：重取当前已加载窗口（不能只刷第一页）；遵守 API 单页上限 1000，必要时顺序分页
-          const windowSize = Math.max(PAGE, s.items?.length ?? PAGE)
+          const windowStart = (s.page - 1) * PAGE
+          const windowSize = windowStart + PAGE
           const folderId = s.selected === 'all' ? undefined : s.selected
           const out: Bookmark[] = []
-          let offset = 0
+          let offset = windowStart
           let full = true
           while (offset < windowSize) {
               const lim = Math.min(1000, windowSize - offset)
@@ -1317,7 +1320,7 @@ export function Library() {
             window.dispatchEvent(new Event('mf:versions-changed'))
             loadPlaced()
             loadTree()
-            void loadPage(folderId, 0, false, statusFilter)
+            void loadPage(folderId, 1, statusFilter)
             refreshBadges()
         } catch (e) {
             toast.err(`归位失败：${e instanceof ApiError ? e.message : String(e)}`)
@@ -1612,7 +1615,7 @@ export function Library() {
                                     : statusFilter === 'dead' && invalidSummary
                                       ? `${invalidSummary.dead + invalidSummary.suspect} 条`
                                       : items
-                                        ? `${items.length}${hasMore ? '+' : ''} 条`
+                                        ? `${searching ? (items?.length ?? 0) : total} 条`
                                         : '…'
                             }`}
                         {/* D82：刷新失败安静提示（退避自动重试 + 手动重试入口）；正常更新不弹 toast */}
@@ -1641,7 +1644,7 @@ export function Library() {
                             <Eye className="size-3.5" /> 查看预览
                         </Button>
                     )}
-                    {organizable && !activeTaskId && !reviewFolder(organizable.id) && (
+                    {organizable && modules.ai && !activeTaskId && !reviewFolder(organizable.id) && (
                         <Button
                             variant="outline"
                             size="sm"
@@ -1654,7 +1657,7 @@ export function Library() {
                         </Button>
                     )}
                     {/* D92 主入口：单目录视图下显式给出「整理此目录」（右键菜单为同一任务的快捷入口） */}
-                    {organizable && (
+                    {organizable && modules.ai && (
                         <Button
                             variant="outline"
                             size="sm"
@@ -1944,7 +1947,7 @@ export function Library() {
                             onClose={() => setHistoryActive(false)}
                             onApplied={() => {
                                 loadTree()
-                                void loadPage(selected, 0, false, statusFilter)
+                                void loadPage(selected, 1, statusFilter)
                             }}
                         />
                     ) : statusFilter === 'duplicate' ? (
@@ -1958,7 +1961,7 @@ export function Library() {
                             // D108：摘要数字取实时、与列表同口径——回传给本页做头部计数 / 分组计数 / 空态文案
                             onSummary={setInvalidSummary}
                             onChecked={() => {
-                                void loadPage(selected, 0, false, statusFilter)
+                                void loadPage(selected, 1, statusFilter)
                                 reloadFindings()
                             }}
                         />
@@ -2370,23 +2373,14 @@ export function Library() {
                                     })
                                 })()}
                             </ul>
-                            {hasMore && !searching && (
-                                <div className="border-border/60 border-t p-2 text-center">
-                                    <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() =>
-                                            void loadPage(
-                                                selected,
-                                                items.length,
-                                                true,
-                                                statusFilter,
-                                            )
-                                        }
-                                    >
-                                        加载更多
-                                    </Button>
-                                </div>
+                            {!searching && total > 0 && (
+                                <NumberedPagination
+                                    page={page}
+                                    total={total}
+                                    pageSize={PAGE}
+                                    onPageChange={(p) => void loadPage(selected, p, statusFilter)}
+                                    label="书签列表分页"
+                                />
                             )}
 
                         </div>
@@ -2745,7 +2739,7 @@ export function Library() {
                 onChanged={() => {
                     loadTree()
                     refreshBadges()
-                    void loadPage(selected, 0, false, statusFilter)
+                    void loadPage(selected, 1, statusFilter)
                 }}
             />
 
@@ -2784,7 +2778,7 @@ export function Library() {
                 defaultFolder={selected === 'all' ? undefined : selected}
                 onDone={text => {
                     toast.ok(text)
-                    void loadPage(selected, 0, false, statusFilter)
+                    void loadPage(selected, 1, statusFilter)
                     loadTree()
                     refreshBadges()
                 }}

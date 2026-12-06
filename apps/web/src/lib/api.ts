@@ -923,6 +923,48 @@ export const fetchers = {
     if (q.offset !== undefined) p.set("offset", String(q.offset));
     return api<Bookmark[]>(cfg, `/bookmarks?${p}`, { headers: privateHeaders(), signal });
   },
+  navProjection: (cfg: AdminConfig, signal?: AbortSignal) =>
+    api<{ projection: { counts: Record<string, number>; built_at?: string } | null }>(cfg, "/nav/projection", {
+      headers: privateHeaders(),
+      signal,
+    }),
+  rebuildNavProjection: (cfg: AdminConfig) =>
+    api<{ ok: boolean; counts: Record<string, number>; built_at: string | null }>(cfg, "/nav/projection/rebuild", {
+      method: "POST",
+    }),
+  navProjectionList: (cfg: AdminConfig, kind = "sites") =>
+    api<{ rows: Array<{ domain: string; title: string; url: string; upgraded: boolean; count: number }> }>(
+      cfg,
+      `/nav/projection/list?kind=${kind}`,
+      { headers: privateHeaders() },
+    ),
+  prefs: (cfg: AdminConfig, signal?: AbortSignal) =>
+    api<{
+      modules?: { navsite: boolean; ai: boolean };
+      [key: string]: unknown;
+    }>(cfg, "/settings/prefs", { headers: privateHeaders(), signal }),
+  savePrefs: (cfg: AdminConfig, patch: Record<string, unknown>) =>
+    api<{ ok: boolean; modules?: { navsite: boolean; ai: boolean } }>(cfg, "/settings/prefs", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  bookmarksPage: (
+    cfg: AdminConfig,
+    q: {
+      folderId?: string;
+      status?: string;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal,
+  ) => {
+    const p = new URLSearchParams();
+    if (q.folderId) p.set("folderId", q.folderId);
+    if (q.status) p.set("status", q.status);
+    if (q.limit !== undefined) p.set("limit", String(q.limit));
+    if (q.offset !== undefined) p.set("offset", String(q.offset));
+    return api<{ items: Bookmark[]; total: number }>(cfg, `/bookmarks/page?${p}`, { headers: privateHeaders(), signal });
+  },
   bookmarkDetail: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
     api<BookmarkDetail>(cfg, `/bookmarks/${id}`, { signal }),
   inboxItems: (cfg: AdminConfig, signal?: AbortSignal, options?: { placedLimit?: number; placedOffset?: number }) => {
