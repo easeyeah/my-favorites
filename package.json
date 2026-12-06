@@ -17,7 +17,8 @@
     "version": "changeset version",
     "seed": "pnpm --filter @mf/shared seed",
     "prepare": "husky || true",
-    "test:e2e": "pnpm --filter @mf/extension build && pnpm --filter @mf/server build && pnpm --filter @mf/web build && pnpm --filter @mf/e2e test"
+    "test:e2e": "pnpm --filter @mf/extension build && pnpm --filter @mf/server build && pnpm --filter @mf/web build && pnpm --filter @mf/e2e test",
+    "eval": "pnpm --filter @mf/server exec tsx ../../scripts/eval-ai.ts"
   },
   "devDependencies": {
     "@changesets/cli": "^2.29.0",

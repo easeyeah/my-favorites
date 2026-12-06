@@ -93,11 +93,14 @@ export function buildApp(deps: AppDeps): Hono {
   // 自定义 logger：只输出方法、路径模板（去 query）、状态、耗时。
   api.use(async (c, next) => {
     const start = Date.now();
+    // D127：请求 ID 贯穿日志与响应头，排障时能把客户端现象与服务端耗时对上。
+    const reqId = c.req.header("x-request-id") ?? crypto.randomUUID();
+    c.header("x-request-id", reqId);
     await next();
     const pathOnly = c.req.path.split("?")[0];
-    console.log(
-      `${c.req.method} ${pathOnly} → ${c.res?.status ?? "?"} ${Date.now() - start}ms`,
-    );
+    const ms = Date.now() - start;
+    console.log(`${reqId.slice(0, 8)} ${c.req.method} ${pathOnly} → ${c.res?.status ?? "?"} ${ms}ms`);
+    if (ms >= 1000) console.warn(`[slow] ${reqId.slice(0, 8)} ${c.req.method} ${pathOnly} ${ms}ms`);
   });
   // DEV-05 来源白名单：CORS 不代替认证，只决定是否下发跨域头。
   // 允许：显式配置（MF_ALLOWED_ORIGINS 逗号分隔，含扩展 chrome-extension:// origin）；
