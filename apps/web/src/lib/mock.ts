@@ -767,7 +767,8 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
     if (bm) bm.favicon_url = icon;
     return { favicon_url: icon };
   }
-  if (method === "GET" && path === "/bookmarks") {
+  if (method === "GET" && (path === "/bookmarks" || path === "/bookmarks/page")) {
+    const paged = path === "/bookmarks/page";
     const folderId = ctx.query.get("folderId") ?? undefined;
     const status = ctx.query.get("status") ?? undefined;
     const limit = Number(ctx.query.get("limit") ?? 100);
@@ -790,7 +791,9 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
     } else if (status) {
       list = list.filter((b) => b.status === status);
     }
-    return list.slice(offset, offset + limit);
+    return paged
+      ? { items: list.slice(offset, offset + limit), total: list.length }
+      : list.slice(offset, offset + limit);
   }
   if (method === "GET" && seg[0] === "bookmarks" && seg.length === 2) {
     const b = db.bookmarks.find((x) => x.id === seg[1]);
