@@ -2,6 +2,7 @@
 import { rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { canonicalizeUrl, INBOX_FOLDER_TITLE, isPrivacyDomain, sortFoldersByName } from "@mf/shared";
+import { groupDuplicateBookmarks } from "./duplicates";
 import type { Db } from "./connection";
 import { newId, now } from "./connection";
 import { protectKeyForStorage, keyForUse } from "../security/secret-box";
@@ -2785,17 +2786,7 @@ export class Store {
         "SELECT * FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL AND is_private = 0",
       )
       .all() as unknown as BookmarkRow[];
-    const groups = new Map<string, BookmarkRow[]>();
-    for (const bm of all) {
-      const parsed = canonicalizeUrl(bm.url_canonical);
-      const key = `${parsed?.registrableDomain ?? bm.url_canonical}\n${bm.title}`;
-      const arr = groups.get(key) ?? [];
-      arr.push(bm);
-      groups.set(key, arr);
-    }
-    return [...groups.entries()]
-      .filter(([, v]) => v.length > 1)
-      .map(([key, items]) => ({ key, items }));
+    return groupDuplicateBookmarks(all);
   }
 
   /**
