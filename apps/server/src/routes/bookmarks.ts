@@ -83,6 +83,39 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
 
   api.get("/bookmarks", (c) => c.json(listVisibleBookmarks(c)));
 
+  // D127：手工批量移动（一次事务 + 一条版本，整批可撤销）。
+  api.post("/bookmarks/batch-move", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { ids?: string[]; folderId?: string };
+    if (!Array.isArray(body.ids) || body.ids.length === 0 || !body.folderId) {
+      return c.json({ error: "invalid_request", hint: "需要 ids 与 folderId" }, 400);
+    }
+    try {
+      const result = store.batchMoveBookmarks(body.ids.slice(0, 1000), body.folderId);
+      return c.json({ ...result, requested: body.ids.length });
+    } catch (err) {
+      if (String(err).includes("invalid_target_folder")) {
+        return c.json({ error: "invalid_target_folder", hint: "目标目录不存在或不可作为移动目标" }, 400);
+      }
+      throw err;
+    }
+  });
+
+  // D127：带总数的页码分页（管理台主列表）。/bookmarks 保持数组契约给存量调用方。
+  // 总数口径与列表完全一致：同一组过滤条件 + 私密可见性，先全量取再切片（个人库规模 1e4 内可接受）。
+  api.get("/bookmarks/page", (c) => {
+    const all = store.listBookmarks({
+      folderId: c.req.query("folderId"),
+      status: c.req.query("status"),
+      siteType: c.req.query("siteType") || undefined,
+      hasSnapshot: c.req.query("hasSnapshot") === "1",
+      limit: "all",
+    });
+    const visible = privateVisible(c) ? all : all.filter((b) => !b.is_private);
+    const limit = Math.min(Math.max(Number(c.req.query("limit")) || 10, 1), 200);
+    const offset = Math.max(Number(c.req.query("offset")) || 0, 0);
+    return c.json({ items: visible.slice(offset, offset + limit), total: visible.length });
+  });
+
   // 注意：必须先于 /bookmarks/:id 注册，否则 "top" 会被当作 id 匹配（404）
   api.get("/bookmarks/top", (c) => {
     const limit = Math.min(Number(c.req.query("limit") ?? 8), 24);

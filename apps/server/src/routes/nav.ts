@@ -121,7 +121,7 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
       registry.setSlugOwner(slug, currentUserId());
       return c.json(
         { slug, url: `/s/${slug}`, template, itemCount, revision: site.revision, published: site.published === 1 },
-        201,
+        body.slug ? 200 : 201,
       );
     } catch (err) {
       if (String(err).includes("empty_publication_scope")) {

@@ -22,6 +22,7 @@ import {
   startClassificationReview,
   startMaterialConversionSweep,
   startEmbeddingProtoSweep,
+  startBackupJob,
 } from "./jobs/scheduler";
 import { LinkCheckTaskService } from "./services/maintenance/links-task";
 import { backfillMaterials, sweepOrphanCovers } from "./services/materials/materials";
@@ -43,6 +44,9 @@ registry.ensureOwnerAccount(process.env.ADMIN_PASSWORD);
 // enabledProviderConfigs 经请求上下文解析——云端取当前用户的 BYOK，自建主库不变。
 const envLlm = llmFromEnv();
 const llmFor: LlmFor = (purpose) => {
+  // D127：AI 模块关闭时全线返回 null，调用方自然降级规则引擎（归位/摘要/分类/整理均同源）。
+  const modules = store.getPref("modules") as { ai?: boolean } | null;
+  if (modules?.ai === false) return null;
   for (const c of store.enabledProviderConfigs()) {
     const model = c.purpose_models[purpose];
     if (model) {
@@ -114,6 +118,8 @@ startCategoryBackfill(pipeline, registry); // D65：资料分类回灌（涓流�
 startClassificationReview(pipeline, registry); // D77：分类自检 patrol（自动归位一次性复核，无 LLM 零开销）
 startMaterialConversionSweep(pipeline, registry); // D91：新收纳盒入口持久候选，启动恢复+每分钟补扫
 startEmbeddingProtoSweep(embedProto, registry); // D97：嵌入补扫+原型重算（涓流常驻）
+// D127：每日全实例备份（VACUUM INTO + gzip + integrity_check + 7 天轮转），启动补跑
+startBackupJob({ dataDir, userIds: () => registry.listUserIds(), dbFor: (uid) => userDbs.dbFor(uid) });
 
 // D61 资料库：存量一次性回灌（纯本地分类，零网络）+ 孤儿封面清理（书签删除走 FK 级联，文件无钩子）
 // D67：云端逐用户库回灌
@@ -131,9 +137,41 @@ for (const uid of registry.listUserIds()) {
 // 仅作为主进程运行时启动监听（测试导入时不启服务）
 if (process.env.MF_SKIP_SERVE !== "1") {
   const port = Number(process.env.PORT ?? 3000);
-  serve({ fetch: app.fetch, port }, (info) => {
+  // D127：启动时做一次 quick_check，坏库尽早暴露（不是全量 integrity_check，秒级完成）
+  try {
+    const row = mainDb.prepare("PRAGMA quick_check").get() as Record<string, unknown> | undefined;
+    const verdict = String(Object.values(row ?? {})[0] ?? "");
+    if (verdict !== "ok") console.error(`[db] quick_check: ${verdict}`);
+  } catch (err) {
+    console.error("[db] quick_check failed:", String(err).slice(0, 200));
+  }
+  const server = serve({ fetch: app.fetch, port }, (info) => {
     console.log(`[my-favorites server] listening on http://localhost:${info.port}`);
   });
+  // D127：优雅关闭——停止接收新连接，等在途请求完成，关闭所有租户连接。
+  let closing = false;
+  const shutdown = (signal: string): void => {
+    if (closing) return;
+    closing = true;
+    console.log(`[my-favorites server] ${signal} received, shutting down`);
+    const force = setTimeout(() => {
+      console.error("[my-favorites server] shutdown timed out, forcing exit");
+      process.exit(1);
+    }, 10_000);
+    force.unref();
+    server.close(() => {
+      try {
+        userDbs.closeAll();
+        mainDb.close();
+      } catch (err) {
+        console.error("[my-favorites server] close failed:", String(err).slice(0, 200));
+      }
+      clearTimeout(force);
+      process.exit(0);
+    });
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
 }
 
 export default app;

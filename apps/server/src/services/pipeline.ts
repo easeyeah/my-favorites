@@ -26,6 +26,7 @@ import { crawlBudget, guardedFetch, fetchGuardConfigFromEnv, type FetchGuardConf
 import { currentUserId, runAsUser } from "../db/tenancy";
 import { sha256Text } from "../security/hash";
 import type { ProtoHooks } from "./embedding/embed-proto";
+import { bookmarkGate } from "./sensitive/sensitive";
 
 export interface SuggestResult {
   category: string;
@@ -408,12 +409,13 @@ export class Pipeline {
     const rows = this.store.listBookmarks({ folderIds: ids, limit: 100_000 });
 
     let skipped = 0;
+    const scanGate = bookmarkGate(this.store);
     const candidates: typeof rows = [];
     for (const bm of rows) {
       // 已归档条目是用户主动收起的，不抓取也不计入隐私跳过
       if (bm.status === "archived") continue;
       // 隐私/私密永不抓取，也不进丢弃清单（不是「失败」，红线②）
-      if (bm.is_private === 1 || this.privacyCheck(bm.url_raw)) {
+      if (scanGate(bm)) {
         skipped += 1;
         continue;
       }
@@ -578,6 +580,11 @@ export class Pipeline {
     const bm = this.store.getBookmark(bookmarkId);
     if (!bm || bm.materialized_at) return { ok: false, reason: "not_found" };
     if (opts.expected && !this.store.materialCandidateMatches(opts.expected)) return { ok: false, reason: "stale_candidate" };
+    // D127：敏感内容不抓取、不送模型。私密/隐私域保持既有 reason=privacy 契约。
+    const gateReason = bookmarkGate(this.store)(bm);
+    if (gateReason) {
+      return { ok: false, reason: gateReason === "sensitive" ? "sensitive_content" : "privacy" };
+    }
     // A1-3 服务端纵深校验：隐私域/私密书签禁止抓取
     const decision = this.serverDecide("server_fetch", bm.url_raw, {
       isPrivateBookmark: bm.is_private === 1,
@@ -865,6 +872,17 @@ export class Pipeline {
     if (!llm || !l2 || l2.length < 40) return false;
     const bm = this.store.getBookmark(bookmarkId);
     if (!bm) return false;
+    // D127：敏感词/私密/隐私域统一走同一条出网闸，摘要不得例外。
+    const gateReason = bookmarkGate(this.store)(bm);
+    if (gateReason) {
+      // 既有契约：私密/隐私域仍记 privacy_call_model_denied；仅敏感词是新拒绝面。
+      const failReason =
+        gateReason === "private" || gateReason === "privacy"
+          ? "privacy_call_model_denied"
+          : `sensitive_${gateReason}_denied`;
+      this.store.upsertCache({ bookmarkId, fetchedVia: "extension_capture", failReason });
+      return false;
+    }
     // A1-3：调用模型前独立判定 call_model（隐私域/私密书签不外发内容）
     if (!this.serverDecide("call_model", bm.url_raw, { isPrivateBookmark: bm.is_private === 1 }).allowed) {
       // D63：拒绝也留痕（异步规范③失败可观测；privacy_* 前缀被补扫排除，不会反复重试）
@@ -1048,8 +1066,8 @@ export class Pipeline {
     if (candidate && ["pending", "retry", "ready"].includes(candidate.state)) return "skipped";
     const inbox = this.store.inboxFolder();
     if (inbox && bm.folder_id === inbox.id) return "skipped"; // 仍在箱内归收纳盒管线
-    if (bm.is_private === 1 || this.privacyCheck(bm.url_raw)) {
-      this.store.markClassificationReviewed(bookmarkId); // 隐私终结：永不送模型，也不占 patrol 名额
+    if (bookmarkGate(this.store)(bm)) {
+      this.store.markClassificationReviewed(bookmarkId); // 隐私/敏感终结：永不送模型，也不占 patrol 名额
       return "skipped";
     }
     const { context, names, pathOf } = this.folderContextForPrompt();
@@ -1103,6 +1121,7 @@ export class Pipeline {
         (fresh.content_revision ?? 1) !== revBefore ||
         this.store.privacyRevision() !== rulesRevBefore ||
         fresh.is_private === 1 ||
+        bookmarkGate(this.store)(fresh) !== null ||
         fresh.materialized_at || // D91：等待期间已转资料 → 不再移动
         this.privacyCheck(fresh.url_raw)
       ) {
@@ -1179,6 +1198,8 @@ export class Pipeline {
   }> {
     const moved: Array<{ id: string; to: string; source: string }> = [];
     const left: Array<{ id: string; reason: string }> = [];
+    // D127：敏感词闸在整条收纳盒链路生效（规则/原型/LLM 三条出网路径共用同一次快照）。
+    const gate = bookmarkGate(this.store);
     const pending: Array<{ id: string; title: string; url: string; hints?: string[]; warning?: string }> = [];
     const queued: string[] = [];
     const mediaJobs: Array<{ id: string }> = [];
@@ -1195,10 +1216,17 @@ export class Pipeline {
           left.push({ id, reason: "not_in_inbox" });
           continue;
         }
-        if (bm.is_private === 1 || this.privacyCheck(bm.url_raw)) {
-          left.push({ id, reason: "privacy_domain" });
-          // 原型 06：隐私条目仅存 URL，手动选目录（支持按域名记忆本地规则）
-          this.store.upsertInboxState(id, "privacy_hold", null, "privacy_domain", 0);
+        const gateReason = gate(bm);
+        if (gateReason) {
+          // 私密/隐私域/敏感内容一律不送模型；敏感内容保留在盒内等待用户显式处理。
+          left.push({ id, reason: gateReason === "sensitive" || gateReason === "semantic" ? "sensitive_content" : "privacy_domain" });
+          this.store.upsertInboxState(
+            id,
+            "privacy_hold",
+            null,
+            gateReason === "sensitive" || gateReason === "semantic" ? "sensitive_content" : "privacy_domain",
+            0,
+          );
           continue;
         }
         const candidate = this.store.getMaterialCandidate(id);
@@ -1392,7 +1420,7 @@ export class Pipeline {
               left.push({ id: item.id, reason: "stale_modified_by_user" });
               continue;
             }
-            if (bm.is_private === 1 || this.store.privacyRevision() !== rulesRevBefore || this.privacyCheck(bm.url_raw)) {
+            if (gate(bm) || this.store.privacyRevision() !== rulesRevBefore || this.privacyCheck(bm.url_raw)) {
               left.push({ id: item.id, reason: "stale_policy" });
               continue;
             }

@@ -10,6 +10,7 @@ import type { Store } from "../db/store";
 import type { Registry } from "../db/registry";
 import { runAsUser } from "../db/tenancy";
 import type { MaintenanceService } from "../services/maintenance/maintenance";
+import { latestBackupDay, runBackup, type BackupDeps } from "./backup";
 
 /**
  * D58：增长表保留裁剪（常驻，不依赖 MF_MAINTENANCE_INTERVAL_HOURS——
@@ -234,4 +235,34 @@ export function startScheduler(
     setInterval(() => void sweep(), 3600_000);
     console.log("[inbox] hourly sweep on");
   }
+}
+
+/**
+ * D127：每日全实例备份（启动补跑 + 每小时检查）。
+ * 失败不抛出：写日志，下一小时重试；备份成功才产生日期目录，latestBackupDay 即「今天已备」。
+ */
+export function startBackupJob(deps: BackupDeps): void {
+  let running = false;
+  const tick = async (): Promise<void> => {
+    if (running) return;
+    running = true;
+    try {
+      const day = new Date().toISOString().slice(0, 10);
+      if (latestBackupDay(deps.dataDir) === day) return;
+      const r = await runBackup(deps);
+      if (r.files.length > 0) {
+        console.log(`[backup] ${r.day}: ${r.files.length} db(s), pruned ${r.pruned.length}`);
+      }
+      if (r.failed.length > 0) {
+        console.error("[backup] failed:", JSON.stringify(r.failed));
+      }
+    } catch (err) {
+      console.error("[backup] run failed:", String(err).slice(0, 240));
+    } finally {
+      running = false;
+    }
+  };
+  void tick();
+  const t = setInterval(() => void tick(), 60 * 60_000);
+  if (typeof t.unref === "function") t.unref();
 }

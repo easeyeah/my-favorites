@@ -65,7 +65,7 @@ export function mountNavSite(root: Hono, ctx: RouteContext): void {
     const bodyForm = (await c.req.parseBody().catch(() => ({}))) as Record<string, unknown>;
     const password = typeof bodyForm.password === "string" ? bodyForm.password : "";
     const key = `nav:${site.slug}:${clientKeyOf(c)}`;
-    if (!password || loginRateLimited(key) || !verifyPasswordHash(password, site.password_hash)) {
+    if (!password || loginRateLimited(key) || !(await verifyPasswordHash(password, site.password_hash))) {
       if (password) recordLoginFailure(key);
       c.header("content-type", "text/html; charset=utf-8");
       c.header("cache-control", "no-store");

@@ -5,7 +5,7 @@
 import type { Hono } from "hono";
 import { currentUserId, SELF_USER_ID } from "../db/tenancy";
 import { login, authEnabled } from "../security/auth";
-import { hashPassword, verifyPasswordHash } from "../security/password";
+import { hashPassword, verifyPasswordHash, passwordWithinLimit } from "../security/password";
 import {
   isProductionLike,
   loginWithDbHash,
@@ -78,7 +78,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
     }
     const owner = registry.findUserById(uid);
     if (!owner) return c.json({ error: "unauthorized" }, 401);
-    if (!verifyPasswordHash(body.oldPassword, owner.password_hash)) {
+    if (!(await verifyPasswordHash(body.oldPassword, owner.password_hash))) {
       recordLoginFailure(key);
       return c.json({ error: "invalid_password" }, 401);
     }
@@ -128,7 +128,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
         return c.json({ error: "rate_limited" }, 429);
       }
       const user = registry.findUserByUsername(body.username);
-      if (!user || !verifyPasswordHash(body.password, user.password_hash)) {
+      if (!user || !(await verifyPasswordHash(body.password, user.password_hash))) {
         recordLoginFailure(key);
         // 用户不存在与密码错误同一响应：不暴露账号是否存在
         store.audit("auth.failed", `登录失败：${body.username}（${label}）`, clientKey);
@@ -168,7 +168,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
     }
     // A4-1 DB hash 模式（生产语义首启 setup 后）
     if (isProductionLike() && !setupRequired(registry)) {
-      const result = loginWithDbHash(registry, body.password, label, `admin-db:${clientKey}`);
+      const result = await loginWithDbHash(registry, body.password, label, `admin-db:${clientKey}`);
       if ("status" in result) {
         const status = result.status as 401 | 429;
         if (result.error === "rate_limited") store.audit("auth.rate_limited", "登录被限速", clientKey);
@@ -184,6 +184,13 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
   // D68 统一注册：一切部署形态开放（自托管多用户=云多用户，仅地址不同）。
   // 注册即建用户库（迁移同版）+ 签发首令牌；限速同登录，防批量注册。
   root.post("/auth/register", async (c) => {
+    const clientKey = clientKeyOf(c);
+    const key = `register:${clientKey}`;
+    // D127：限速检查前置到所有校验之前，失败统一计数（此前只检查不记录，限速永不生效）。
+    if (loginRateLimited(key)) {
+      store.audit("auth.rate_limited", "注册被限速", clientKey);
+      return c.json({ error: "rate_limited" }, 429);
+    }
     // D73：管理员面板持久化控制；MF_REGISTER_OPEN 仅作为首次未设置时的兼容默认值。
     if (!registry.registrationOpen()) {
       return c.json({ error: "register_closed", hint: "该实例已关闭注册" }, 403);
@@ -195,19 +202,23 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
       label?: string;
     };
     if (!body.username || !body.password) {
+      recordLoginFailure(key);
       return c.json({ error: "username_password_required" }, 400);
     }
     if (!/^[A-Za-z0-9_-]{3,32}$/.test(body.username)) {
+      recordLoginFailure(key);
       return c.json({ error: "invalid_username", hint: "3-32 位字母/数字/-/_" }, 400);
     }
-    if (body.password.length < 8) return c.json({ error: "password_too_short_min_8" }, 400);
-    const clientKey = clientKeyOf(c);
-    const key = `register:${clientKey}`;
-    if (loginRateLimited(key)) {
-      store.audit("auth.rate_limited", "注册被限速", clientKey);
-      return c.json({ error: "rate_limited" }, 429);
+    if (body.password.length < 8) {
+      recordLoginFailure(key);
+      return c.json({ error: "password_too_short_min_8" }, 400);
+    }
+    if (!passwordWithinLimit(body.password)) {
+      recordLoginFailure(key);
+      return c.json({ error: "password_too_long", hint: "密码最多 256 字节" }, 400);
     }
     if (registry.findUserByUsername(body.username)) {
+      recordLoginFailure(key);
       return c.json({ error: "username_taken" }, 409);
     }
     const { hash } = await hashPassword(body.password);
@@ -221,6 +232,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
     );
     userDbs.dbFor(user.id); // 注册即建数据文件（openDb 内含同版迁移）
     const created = registry.createToken(user.id, body.label ?? "signup");
+    clearLoginFailures(key);
     store.audit("user.registered", `注册账号 ${user.username}`, clientKey);
     return c.json(
       { token: created.token, tokenId: created.tokenId, username: user.username, displayName: user.display_name },

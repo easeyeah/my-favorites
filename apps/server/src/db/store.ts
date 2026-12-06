@@ -1120,6 +1120,42 @@ export class Store {
   }
 
   /**
+   * D127：手工批量移动 = 一次事务 + 一条可整批撤销的 organize_version。
+   * 逐条 no-op/不存在跳过；目标目录必须存在且非系统收纳盒。
+   */
+  batchMoveBookmarks(ids: string[], toFolderId: string): { moved: number; versionId: string | null } {
+    const target = this.getFolder(toFolderId);
+    if (!target || target.is_system_inbox === 1) throw new Error("invalid_target_folder");
+    const actions: unknown[] = [];
+    this.db.exec("SAVEPOINT mf_batch_move");
+    try {
+      for (const id of [...new Set(ids)]) {
+        const before = this.getBookmark(id);
+        if (!before || before.folder_id === toFolderId || before.archived_into) continue;
+        this.storeMoveWithinBatch(id, toFolderId);
+        actions.push({
+          type: "move",
+          bookmarkId: id,
+          fromFolderId: before.folder_id,
+          toFolderId,
+          revisionAfter: this.getBookmark(id)?.content_revision ?? 1,
+        });
+      }
+      const versionId = actions.length > 0 ? this.saveVersion(null, actions, { label: `批量移动 ${actions.length} 条` }) : null;
+      this.db.exec("RELEASE mf_batch_move");
+      return { moved: actions.length, versionId };
+    } catch (err) {
+      this.db.exec("ROLLBACK TO mf_batch_move");
+      this.db.exec("RELEASE mf_batch_move");
+      throw err;
+    }
+  }
+
+  private storeMoveWithinBatch(id: string, toFolderId: string): void {
+    this.moveBookmark(id, toFolderId);
+  }
+
+  /**
    * 关键词搜索。DEV-02：默认排除私密与软归档（所有读入口一致边界）；
    * includePrivate 仅限已鉴权管理面的显式开关（X-MF-Private），公开入口永不传入。
    */

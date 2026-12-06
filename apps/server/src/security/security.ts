@@ -68,6 +68,11 @@ export function clearLoginFailures(key: string): void {
   attempts.delete(key);
 }
 
+/** 测试隔离：清空进程内限速滑窗（生产代码不调用）。 */
+export function resetRateLimits(): void {
+  attempts.clear();
+}
+
 // ---------- DEV-05 首启引导凭据 ----------
 const BOOTSTRAP_KEY = "setup_bootstrap_token";
 
@@ -182,17 +187,17 @@ export async function adminSetup(
 }
 
 /** DB hash 模式登录（限速；key 由调用方前缀区分模式） */
-export function loginWithDbHash(
+export async function loginWithDbHash(
   registry: Registry,
   password: string,
   label: string,
   clientKey: string,
-): { token: string; tokenId: string } | { error: string; status: number } {
+): Promise<{ token: string; tokenId: string } | { error: string; status: number }> {
   if (loginRateLimited(clientKey)) {
     return { error: "rate_limited", status: 429 };
   }
   const hash = registry.getSetting("admin_password_hash");
-  if (!hash || !verifyPasswordHash(password, hash)) {
+  if (!hash || !(await verifyPasswordHash(password, hash))) {
     recordLoginFailure(clientKey);
     return { error: "invalid_password", status: 401 };
   }

@@ -2,19 +2,22 @@
   "name": "my-favorites",
   "private": true,
   "packageManager": "pnpm@12.18.0",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
-    "test": "turbo run test",
-    "lint": "turbo run lint",
+    "test": "turbo run test --filter=!@mf/e2e",
+    "lint": "node scripts/lint.mjs",
     "typecheck": "turbo run typecheck",
     "changeset": "changeset",
     "changeset:status": "changeset status --since=origin/main",
     "check:changeset": "node scripts/check-changeset.mjs",
     "version": "changeset version",
     "seed": "pnpm --filter @mf/shared seed",
-    "prepare": "husky || true"
+    "prepare": "husky || true",
+    "test:e2e": "pnpm --filter @mf/extension build && pnpm --filter @mf/server build && pnpm --filter @mf/web build && pnpm --filter @mf/e2e test"
   },
   "devDependencies": {
     "@changesets/cli": "^2.29.0",

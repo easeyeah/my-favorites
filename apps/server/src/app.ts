@@ -5,6 +5,7 @@
  */
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { bodyLimit } from "hono/body-limit";
 import type { LlmClient } from "@mf/ai/llm-client";
 import { SERVER_VERSION } from "./version";
 import type { Store } from "./db/store";
@@ -19,6 +20,7 @@ import type { LinkCheckTaskService } from "./services/maintenance/links-task";
 import { isProductionLike, mountSecurity } from "./security/security";
 import type { FetchGuardConfig } from "./security/fetch-guard";
 import { createRouteContext } from "./routes/context";
+import type { MiddlewareHandler } from "hono";
 import { mountAdmin } from "./routes/admin";
 import { mountImportExport } from "./routes/import-export";
 import { mountBookmarks } from "./routes/bookmarks";
@@ -62,6 +64,25 @@ export interface AppDeps {
   /** 网络守卫配置（favicon 等出站抓取用）；缺省按环境变量推断，测试可注入回环放行 */
   guardConfig?: FetchGuardConfig;
 }
+
+/**
+ * D127：基线安全响应头。管理台/API/公开导航站同源；CSP 允许内联样式与脚本
+ * （导航站模板与快照查看器含内联样式），但禁止外部脚本与 frame 嵌入。
+ */
+const baselineHeaders: MiddlewareHandler = async (c, next) => {
+  await next();
+  c.header("x-content-type-options", "nosniff");
+  c.header("x-frame-options", "SAMEORIGIN");
+  c.header("referrer-policy", "strict-origin-when-cross-origin");
+  c.header("permissions-policy", "camera=(), microphone=(), geolocation=()");
+  // 路由自己设置的严格 CSP（如快照净化视图 default-src 'none'）优先，全局只补缺省。
+  if (!c.req.path.startsWith("/s/") && !c.res.headers.get("content-security-policy")) {
+    c.header(
+      "content-security-policy",
+      "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    );
+  }
+};
 
 export function buildApp(deps: AppDeps): Hono {
   const ctx = createRouteContext(deps);
@@ -109,12 +130,43 @@ export function buildApp(deps: AppDeps): Hono {
       "X-MF-Device",
     ],
   });
+  api.use("*", baselineHeaders);
   api.use("*", sharedCors);
+  // D127：全局请求体上限（JSON 导入最大 32MB）；认证端点单独收紧到 64KB，先于鉴权执行。
+  api.use(
+    "*",
+    bodyLimit({
+      maxSize: 32 * 1024 * 1024,
+      onError: (c) => c.json({ error: "payload_too_large", hint: "请求体超过 32MB 上限" }, 413),
+    }),
+  );
+  api.use(
+    "/auth/*",
+    bodyLimit({
+      maxSize: 64 * 1024,
+      onError: (c) => c.json({ error: "payload_too_large", hint: "认证请求超过 64KB 上限" }, 413),
+    }),
+  );
 
   // ---------- 鉴权（F6.2 + A4-1 + DEV-05 + D68 统一） ----------
   // 注册/用户名登录对一切部署形态开放（root 级公开路由）；令牌即请求上下文。
   // setup 门槛仅在「生产语义 + 无管理员 + 无任何注册用户」时拦截（首部署可 setup 或 register 二选一）。
   mountSecurity(api, registry, adminPassword);
+  // D127：服务端感知能力模块开关（随账号 prefs 落库）。关闭只拒绝该能力入口，数据与公开页保留。
+  api.use("*", async (c, next) => {
+    const mods = (ctx.store.getPref("modules") as { navsite?: boolean; ai?: boolean } | null) ?? null;
+    const path = c.req.path;
+    if (mods?.navsite === false && path.startsWith("/api/v1/nav/")) {
+      return c.json({ error: "module_disabled", module: "navsite" }, 404);
+    }
+    if (
+      mods?.ai === false &&
+      (path.startsWith("/api/v1/organize/") || path === "/api/v1/bookmarks/suggest")
+    ) {
+      return c.json({ error: "module_disabled", module: "ai" }, 404);
+    }
+    return next();
+  });
 
   // ---------- 业务路由（实现见 ./routes/；挂载顺序不影响匹配——各资源前缀互不遮蔽，
   // 同前缀内静态段先于 :id 段由各模块内部保证） ----------
@@ -138,7 +190,15 @@ export function buildApp(deps: AppDeps): Hono {
 
   // ---------- 根级路由：健康检查 / 登录注册 / 管理台静态托管 / 公开导航站 ----------
   const root = new Hono();
+  root.use("*", baselineHeaders);
   root.use("*", sharedCors);
+  root.use(
+    "/auth/*",
+    bodyLimit({
+      maxSize: 64 * 1024,
+      onError: (c) => c.json({ error: "payload_too_large", hint: "认证请求超过 64KB 上限" }, 413),
+    }),
+  );
   root.get("/healthz", (c) =>
     c.json({
       ok: true,

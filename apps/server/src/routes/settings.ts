@@ -130,6 +130,8 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       organizeCategoryCount:
         Number.isFinite(storedCount) && storedCount > 0 ? storedCount : ORGANIZE_CATEGORY_COUNT_DEFAULT,
       organizeTaxonomy: store.getPref("organize_library_taxonomy") ?? null,
+      // D127：能力模块开关随账号落库（此前只有 localStorage，服务端路由完全不感知）
+      modules: (store.getPref("modules") as { navsite?: boolean; ai?: boolean } | null) ?? { navsite: true, ai: true },
       // 原型 12：整理偏好记忆（用户可查看/删除的规则，如「同一文档多版本共存时不合并」）
       organizeRules: store.getOrganizeRules(),
     });
@@ -144,6 +146,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       preferExistingDirs?: unknown;
       organizeCategoryCount?: unknown;
       organizeTaxonomy?: unknown;
+      modules?: unknown;
     };
     if (body.notifyStyle !== undefined && !["toast", "silent"].includes(body.notifyStyle as string)) {
       return c.json({ error: "invalid_notify_style" }, 400);
@@ -171,6 +174,13 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       if (body.organizeTaxonomy !== null) return c.json({ error: "invalid_organize_taxonomy" }, 400);
       store.setPref("organize_library_taxonomy", null);
     }
+    if (body.modules !== undefined) {
+      const raw = body.modules as { navsite?: unknown; ai?: unknown } | null;
+      if (!raw || typeof raw !== "object" || typeof raw.navsite !== "boolean" || typeof raw.ai !== "boolean") {
+        return c.json({ error: "invalid_modules" }, 400);
+      }
+      store.setPref("modules", { navsite: raw.navsite, ai: raw.ai });
+    }
     if (body.organizeRules !== undefined) {
       if (!Array.isArray(body.organizeRules) || body.organizeRules.some((r) => typeof r !== "string")) {
         return c.json({ error: "invalid_organize_rules" }, 400);
@@ -186,6 +196,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       if (body.preferExistingDirs !== undefined) changed.push("已有目录优先");
       if (body.organizeCategoryCount !== undefined) changed.push("大类数量");
       if (body.organizeTaxonomy !== undefined) changed.push("重新设计大类");
+      if (body.modules !== undefined) changed.push("功能模块开关");
       if (changed.length > 0) store.audit("settings.changed", `更新偏好：${changed.join("、")}`, clientKeyOf(c));
     }
     return c.json({
@@ -196,31 +207,76 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
       materialBookmarkPolicy: store.getMaterialBookmarkPolicy(),
       organizeCategoryCount: Number(store.getPref("organize_category_count")) || ORGANIZE_CATEGORY_COUNT_DEFAULT,
       organizeTaxonomy: store.getPref("organize_library_taxonomy") ?? null,
+      modules: (store.getPref("modules") as { navsite?: boolean; ai?: boolean } | null) ?? { navsite: true, ai: true },
     });
   });
 
   // ---------- D33 集成 Hook（出站 Webhook：Key/Secret 落库、SSRF 防护、隐私前置） ----------
   api.get("/settings/webhooks", (c) => c.json({ webhooks: store.listHooks() }));
 
+  const hookLabel = (label: unknown, url: string): string => {
+    const raw = typeof label === "string" ? label.trim() : "";
+    if (raw) return raw.slice(0, 80);
+    try {
+      return new URL(url).hostname.slice(0, 80) || "Webhook";
+    } catch {
+      return "Webhook";
+    }
+  };
+  const validHookInput = (url: unknown, events: unknown): boolean =>
+    typeof url === "string" && /^https?:\/\//.test(url) && Array.isArray(events) && events.length > 0;
+
   api.post("/settings/webhooks", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       id?: string; label?: string; url?: string; events?: string[];
       granularity?: string; secret?: string | null; enabled?: boolean;
     };
-    if (!body.label || !body.url || !/^https?:\/\//.test(body.url) || !Array.isArray(body.events) || body.events.length === 0) {
-      return c.json({ error: "invalid_request" }, 400);
+    const url = body.url;
+    const events = body.events;
+    if (typeof url !== "string" || !Array.isArray(events) || events.length === 0 || !validHookInput(url, events)) {
+      return c.json({ error: "invalid_request", hint: "需要 http(s) 地址与至少一种事件" }, 400);
     }
+    // label 可省略：此前 web 只传 url/events，服务端强制 label 导致「添加必 400」（D127）。
+    const label = hookLabel(body.label, url);
     const { id } = store.saveHook({
       id: body.id,
-      label: body.label,
-      url: body.url,
-      events: body.events,
+      label,
+      url,
+      events,
       granularity: body.granularity === "full" ? "full" : "meta",
       secret: body.secret ?? undefined,
       enabled: body.enabled,
     });
-    store.audit("webhook.saved", `保存 Webhook「${body.label}」（${body.events.join("/")}）`, clientKeyOf(c));
-    return c.json({ ok: true, id }, 201);
+    store.audit("webhook.saved", `保存 Webhook「${label}」（${events.join("/")}）`, clientKeyOf(c));
+    return c.json({ ok: true, id }, body.id ? 200 : 201);
+  });
+
+  // D127：管理台的启停开关一直在 PATCH，但服务端此前只有 GET/POST/DELETE → 404。
+  api.patch("/settings/webhooks/:id", async (c) => {
+    const existing = store.getHook(c.req.param("id"));
+    if (!existing) return c.json({ error: "not_found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      label?: string; url?: string; events?: string[]; granularity?: string;
+      secret?: string | null; enabled?: boolean;
+    };
+    const url = body.url ?? existing.url;
+    const events = body.events ?? existing.events;
+    if (!validHookInput(url, events) || !Array.isArray(events)) {
+      return c.json({ error: "invalid_request", hint: "需要 http(s) 地址与至少一种事件" }, 400);
+    }
+    const label = hookLabel(body.label ?? existing.label, url);
+    store.saveHook({
+      id: existing.id,
+      label,
+      url,
+      events,
+      granularity: body.granularity === "full" ? "full" : existing.granularity,
+      // undefined = 保持原 secret；null = 显式清除
+      secret: body.secret === undefined ? undefined : body.secret,
+      enabled: body.enabled ?? existing.enabled === 1,
+    });
+    store.audit("webhook.saved", `更新 Webhook「${label}」`, clientKeyOf(c));
+    return c.json({ ok: true });
   });
 
   api.delete("/settings/webhooks/:id", (c) => {

@@ -7,7 +7,7 @@ import { ingestRequest, canonicalizeUrl, parseNetscapeBookmarks, exportNetscapeH
 import { newId, now } from "../db/connection";
 import { currentUserId } from "../db/tenancy";
 import { buildUserExport } from "../services/user-export";
-import { clientKeyOf, safeUser, type RouteContext } from "./context";
+import { clientKeyOf, privateVisible, safeUser, type RouteContext } from "./context";
 
 export function mountImportExport(api: Hono, ctx: RouteContext): void {
   const { store, registry, listVisibleBookmarks } = ctx;
@@ -114,7 +114,9 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
   // ---------- F1.6 导出 / M3 迁移回灌（F6.2 迁移工具） ----------
   api.get("/export/json", (c) => {
     const folders = store.listFolders();
-    const bookmarks = listVisibleBookmarks(c);
+    // D127：导出必须全量。此前走 listVisibleBookmarks（默认 LIMIT 1000），大库静默截断。
+    const all = store.listBookmarks({ limit: "all" });
+    const bookmarks = privateVisible(c) ? all : all.filter((b) => !b.is_private);
     return c.json({
       exported_at: new Date().toISOString(),
       folders,
@@ -179,7 +181,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
     const folders = store.listFolders();
     const folderName = (id: string) => folders.find((f) => f.id === id)?.name ?? "未整理";
     const items = store
-      .listBookmarks({ limit: 10000 })
+      .listBookmarks({ limit: "all" })
       .map((b) => ({
         url: b.url_raw,
         title: b.title,
