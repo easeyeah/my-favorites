@@ -1113,9 +1113,10 @@ export function Library() {
       }, [items])
 
       /** 背景刷新统一落列表：替换数据 + 清理已不在可操作范围的选中项（不因单页缺席判删） */
-      const applyRefreshedItems = (next: Bookmark[], more: boolean) => {
+      const applyRefreshedItems = (next: Bookmark[], more: boolean, total?: number) => {
           listGenRef.current++ // 作废同视图在途的旧初始/手动响应
           setItems(next)
+          if (total !== undefined) setTotal(total)
           const ids = new Set(next.map(b => b.id))
           setChecked(prev => {
               const n = new Set([...prev].filter(id => ids.has(id)))
@@ -1148,28 +1149,22 @@ export function Library() {
               applyRefreshedItems(next, false)
               return
           }
-          // 单目录普通列表：重取当前已加载窗口（不能只刷第一页）；遵守 API 单页上限 1000，必要时顺序分页
-          const windowStart = (s.page - 1) * PAGE
-          const windowSize = windowStart + PAGE
+          // 单目录普通列表：重取当前页；total 也随刷新校准（删除/新增后页头计数不能停在旧值）
           const folderId = s.selected === 'all' ? undefined : s.selected
-          const out: Bookmark[] = []
-          let offset = windowStart
-          let full = true
-          while (offset < windowSize) {
-              const lim = Math.min(1000, windowSize - offset)
-              const batch = await fetchers.bookmarks(cfg, {
-                  folderId,
-                  status: apiStatus(status),
-                  limit: lim,
-                  offset,
-              }, signal)
-              if (stale()) { pendingAnchorRef.current = null; return }
-              out.push(...batch)
-              offset += batch.length
-              full = batch.length === lim
-              if (!full) break
+          const r = await fetchers.bookmarksPage(cfg, {
+              folderId,
+              status: apiStatus(status),
+              limit: PAGE,
+              offset: (s.page - 1) * PAGE,
+          }, signal)
+          if (stale()) { pendingAnchorRef.current = null; return }
+          // 当前页因删除而越界 → 回退到最后一个合法页
+          if (r.items.length === 0 && r.total > 0 && s.page > 1) {
+              const last = Math.max(1, Math.ceil(r.total / PAGE))
+              void loadPage(s.selected, Math.min(last, s.page - 1), status)
+              return
           }
-          applyRefreshedItems(out, full && out.length >= windowSize)
+          applyRefreshedItems(r.items, r.items.length >= PAGE, r.total)
       }
 
       /** 一次刷新批次：树 → 选中回退 → 列表/搜索 → 失效标注 → 归位历史 → 详情存在性校验 */

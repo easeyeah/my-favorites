@@ -399,22 +399,22 @@ test("D82 视图校准：多页窗口+滚动锚点 / 搜索 / 联合视图 / 切
   );
   const admin = await openAdmin(ctx);
   await selectFolder(admin, "LIVE页");
-  await poll(() => rows(admin).count(), (n) => n === 100, 20_000, 150);
+  await poll(() => rows(admin).count(), (n) => n === 10, 20_000, 150);
 
-  // ① 已加载多页：加载更多 → 150；删除一条 → 不退回第一页、无骨架闪烁、锚点稳定
-  await admin.getByRole("button", { name: "加载更多" }).click();
-  await poll(() => rows(admin).count(), (n) => n === 150, 20_000, 150);
-  await admin.evaluate(() => window.scrollTo(0, 1500));
+  // ① 页码分页：第 2 页 10 条；删除页首一条 → 仍在第 2 页、无骨架闪烁、锚点位置稳定
+  await admin.getByRole("button", { name: "第 2 页" }).click();
+  await poll(() => rows(admin).count(), (n) => n === 10, 20_000, 150);
+  await admin.evaluate(() => window.scrollTo(0, 500));
   await admin.waitForTimeout(300);
   const anchor = await admin.evaluate(() => {
     const els = [...document.querySelectorAll<HTMLElement>("li[data-bid]")];
-    const first = els.find((el) => el.getBoundingClientRect().bottom > 130);
-    return first ? { id: first.dataset.bid!, top: first.getBoundingClientRect().top, url: first.querySelector("a")?.href ?? "" } : null;
+    const second = els[1];
+    return second ? { id: second.dataset.bid!, top: second.getBoundingClientRect().top, url: second.querySelector("a")?.href ?? "" } : null;
   });
   expect(anchor).not.toBeNull();
   const anchorNode = await bmFindByUrl(page, anchor!.url);
   expect(anchorNode).not.toBeNull();
-  // 删锚点上方的一条（列表首行 URL 对应节点），让窗口整体上移——锚点行应保持视口位置
+  // 删本页首行（锚点上方一条），窗口整体上移——锚点行仍在视口内
   const firstRowUrl = await admin.evaluate(() => document.querySelector<HTMLElement>("li[data-bid] a")?.href ?? "");
   const firstNode = await bmFindByUrl(page, firstRowUrl);
   let minRows = Infinity;
@@ -426,10 +426,10 @@ test("D82 视图校准：多页窗口+滚动锚点 / 搜索 / 联合视图 / 切
     async () => {
       const n = await rows(admin).count();
       minRows = Math.min(minRows, n);
-      return n === 149;
+      return (await subtitle(admin).textContent())?.includes("149 条") ?? false;
     },
   );
-  expect(minRows).toBeGreaterThanOrEqual(100); // 背景刷新不得闪骨架（0 行）或退回第一页（100 行以下）
+  expect(minRows).toBeGreaterThanOrEqual(10); // 背景刷新不得闪骨架（0 行）或退回第一页
   const anchorAfter = await admin.evaluate((id) => {
     const el = document.querySelector<HTMLElement>(`li[data-bid="${CSS.escape(id)}"]`);
     return el ? el.getBoundingClientRect().top : null;
@@ -465,7 +465,7 @@ test("D82 视图校准：多页窗口+滚动锚点 / 搜索 / 联合视图 / 切
 
   // ④ 切换目录后旧请求延迟返回：不得覆盖新目录内容（epoch 作废）
   const uaFolderId = await folderIdByName("LIVE联A");
-  const delayRe = new RegExp(`/api/v1/bookmarks\\?folderId=${uaFolderId}&`);
+  const delayRe = new RegExp(`/api/v1/bookmarks(?:/page)?\\?folderId=${uaFolderId}&`);
   await admin.route(delayRe, async (route) => {
     await new Promise((r) => setTimeout(r, 2500));
     await route.continue().catch(() => {}); // 视图切换后旧请求可能被取消
@@ -473,12 +473,12 @@ test("D82 视图校准：多页窗口+滚动锚点 / 搜索 / 联合视图 / 切
   await treeBtn(admin, "LIVE联A").click(); // 触发被延迟的请求
   await admin.waitForTimeout(200);
   await treeBtn(admin, "LIVE页").click(); // 立刻切走
-  // 切目录 = 新视图：重置回第一页（100 行，149 条总量带 + 号）——旧目录的延迟响应不得覆盖
-  await poll(() => rows(admin).count(), (n) => n === 100, 20_000, 150);
+  // 切目录 = 新视图：重置回第一页（10 行，149 条总量）——旧目录的延迟响应不得覆盖
+  await poll(() => rows(admin).count(), (n) => n === 10, 20_000, 150);
   await admin.waitForTimeout(3000); // 延迟响应此刻才返回——必须被丢弃
   await expect(subtitle(admin)).toContainText("LIVE页");
-  await expect(subtitle(admin)).toContainText("100+ 条");
-  expect(await rows(admin).count()).toBe(100);
+  await expect(subtitle(admin)).toContainText("149 条");
+  expect(await rows(admin).count()).toBe(10);
   await expect(rowByTitle(admin, "LIVE联A2")).toHaveCount(0);
   await admin.unroute(delayRe);
 
@@ -527,7 +527,7 @@ test("D82 连接恢复：SSE 断线重连补齐 / HTTP 失败保留旧列表 / �
   await poll(() => rowByTitle(admin, "LIVE连1").count(), (n) => n === 0, 25_000, 200);
 
   // ② HTTP 刷新失败：保留旧列表 + 安静失败提示，恢复后自动重试成功
-  const listRe = new RegExp(`/api/v1/bookmarks\\?folderId=${folderId}&`);
+  const listRe = new RegExp(`/api/v1/bookmarks(?:/page)?\\?folderId=${folderId}&`);
   await admin.route(listRe, (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"injected"}' }));
   const node2 = await bmFindByUrl(page, `https://live-conn.example/${stamp}-2`);
   await bmRemove(page, node2!);
