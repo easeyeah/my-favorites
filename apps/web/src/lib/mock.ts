@@ -111,6 +111,9 @@ interface MockDb {
   materialBookmarkPolicy: "remove" | "keep";
   /** D120 已有目录优先（演示态；默认关 = 全新分类） */
   preferExistingDirs: boolean;
+  /** D125 顶层大类数量与已应用骨架（演示态） */
+  organizeCategoryCount: number;
+  organizeTaxonomy: { version: number; categories: Array<{ name: string; description: string }>; appliedAt: string } | null;
   privacy: string[];
   /** D123 用户词表 + 体检忽略（演示态） */
   sensitiveWords: string[];
@@ -350,6 +353,8 @@ function seed(): MockDb {
     organizeRules: ["同一文档的多个版本共存时不合并"],
     materialBookmarkPolicy: "remove",
     preferExistingDirs: false,
+    organizeCategoryCount: 8,
+    organizeTaxonomy: null,
     privacy: ["*.12306.cn", "*.alipay.com", "*.icbc.com.cn", "*.gov.cn", "*.dianping.com", "*.bank-of-china.com"],
     sensitiveWords: [],
     sensitiveIgnores: [],
@@ -825,15 +830,44 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
   if (method === "GET" && path === "/settings/providers") return db.providers;
   // D28 通知偏好（管理台侧）：读 + 改（演示态存内存）
   if (method === "GET" && path === "/settings/prefs") {
-    return { topCategories: ["开发", "工具", "阅读清单"], adoption: {}, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy, preferExistingDirs: db.preferExistingDirs };
+    return {
+      topCategories: ["开发", "工具", "阅读清单"],
+      adoption: {},
+      notifyStyle: db.notifyStyle,
+      organizeRules: db.organizeRules,
+      materialBookmarkPolicy: db.materialBookmarkPolicy,
+      preferExistingDirs: db.preferExistingDirs,
+      organizeCategoryCount: db.organizeCategoryCount,
+      organizeTaxonomy: db.organizeTaxonomy,
+    };
   }
   if (method === "PATCH" && path === "/settings/prefs") {
-    const body = (ctx.body ?? {}) as { notifyStyle?: string; organizeRules?: string[]; materialBookmarkPolicy?: string; preferExistingDirs?: boolean };
+    const body = (ctx.body ?? {}) as {
+      notifyStyle?: string;
+      organizeRules?: string[];
+      materialBookmarkPolicy?: string;
+      preferExistingDirs?: boolean;
+      organizeCategoryCount?: number;
+      organizeTaxonomy?: null;
+    };
     if (body.notifyStyle === "toast" || body.notifyStyle === "silent") db.notifyStyle = body.notifyStyle;
     if (Array.isArray(body.organizeRules)) db.organizeRules = body.organizeRules;
     if (body.materialBookmarkPolicy === "remove" || body.materialBookmarkPolicy === "keep") db.materialBookmarkPolicy = body.materialBookmarkPolicy;
     if (typeof body.preferExistingDirs === "boolean") db.preferExistingDirs = body.preferExistingDirs;
-    return { ok: true, notifyStyle: db.notifyStyle, organizeRules: db.organizeRules, materialBookmarkPolicy: db.materialBookmarkPolicy, preferExistingDirs: db.preferExistingDirs };
+    if (typeof body.organizeCategoryCount === "number" && body.organizeCategoryCount >= 5 && body.organizeCategoryCount <= 15) {
+      db.organizeCategoryCount = Math.trunc(body.organizeCategoryCount);
+    }
+    // D125：只接受 null（清空骨架），与服务端同口径
+    if (body.organizeTaxonomy === null) db.organizeTaxonomy = null;
+    return {
+      ok: true,
+      notifyStyle: db.notifyStyle,
+      organizeRules: db.organizeRules,
+      materialBookmarkPolicy: db.materialBookmarkPolicy,
+      preferExistingDirs: db.preferExistingDirs,
+      organizeCategoryCount: db.organizeCategoryCount,
+      organizeTaxonomy: db.organizeTaxonomy,
+    };
   }
   // 在线模型列表（演示：模拟供应商 /models 响应）
   if (method === "GET" && seg[0] === "settings" && seg[1] === "providers" && seg[2] && seg[3] === "models") {

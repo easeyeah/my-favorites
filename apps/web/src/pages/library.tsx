@@ -963,6 +963,10 @@ export function Library() {
     const startPreviewLibrary = () => {
         setOrganizeTarget({ mode: 'start', scope: 'library', requestId: crypto.randomUUID(), preview: true })
     }
+    /** D125：预览里调整顶层大类数量 → 用新数量重新预览（主题走缓存，只重跑合并+大类+映射） */
+    const repreviewLibrary = (categoryCount: number) => {
+        setOrganizeTarget({ mode: 'start', scope: 'library', requestId: crypto.randomUUID(), preview: true, categoryCount })
+    }
     /** 直接整理的误触确认（§3.2）：同范围已有待评估预览时，第一次点击先要求确认 */
     const startLibraryOrganizeConfirmed = () => {
         if (reviewLibrary && confirmDirect !== 'library') {
@@ -1552,6 +1556,7 @@ export function Library() {
                     cfg={cfg}
                     taskId={previewTaskId}
                     onExit={exitPreview}
+                    onRepreview={repreviewLibrary}
                     onApplied={taskId => {
                         // 应用 = 走既有提交阶段：退出预览模式，打开任务对话框看进度（§3.8）
                         exitPreview()

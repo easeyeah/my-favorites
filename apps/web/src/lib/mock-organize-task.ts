@@ -93,6 +93,8 @@ interface MockTask extends OrganizeTask {
   sourceIds: string[];
   /** 整理预览（待评估）：预览标记 / 抽检种子 / 转资料分支开关 / 显式否决与改名（只改方案，零书签变更） */
   preview: boolean;
+  /** D125 期望顶层大类数量（0/缺省 = 未指定） */
+  categoryCount?: number;
   sampleSeed: number;
   skipConvert: boolean;
   verdictOk: number;
@@ -258,7 +260,7 @@ function view(t: MockTask): OrganizeTask {
     undo_status: t.undo_status, undo_restored: t.undo_restored, undo_kept: t.undo_kept, undo_categories: t.undo_categories,
     undo_folders: t.undo_folders, created_at: t.created_at, started_at: t.started_at, phase_at: t.phase_at,
     finished_at: t.finished_at, summary: summary(t, c, remaining),
-    preview: t.preview || undefined, review_ok: t.verdictOk, review_wrong: t.verdictWrong,
+    preview: t.preview || undefined, category_count: t.categoryCount ?? 0, review_ok: t.verdictOk, review_wrong: t.verdictWrong,
     skip_convert: t.skipConvert || undefined, ...(proposed ? { proposed } : {}),
   };
 }
@@ -847,8 +849,17 @@ export function mockOrganizeTask(
 
   // 创建即受理；同幂等键回同一任务；已有活动任务回它而不并行
   if (method === "POST" && seg.length === 2) {
-    const body = (ctx.body ?? {}) as { folderId?: string; scope?: string; requestId?: string; preview?: boolean };
+    const body = (ctx.body ?? {}) as {
+      folderId?: string;
+      scope?: string;
+      requestId?: string;
+      preview?: boolean;
+      categoryCount?: number;
+    };
     const scope = body.scope ?? "folder";
+    // D125：与服务端同口径（5–15；非法值忽略）——演示态主题量少，数量主要作为「用户选择」透传
+    const rawCount = body.categoryCount === undefined ? 0 : Math.trunc(Number(body.categoryCount));
+    const categoryCount = Number.isFinite(rawCount) && rawCount >= 5 && rawCount <= 15 ? rawCount : 0;
     if (scope !== "folder" && scope !== "library") return { error: "invalid_scope" };
     const db = env.db();
     // D110：整库范围没有来源目录；范围 = 全部有效书签，收纳盒与「私人收藏」及其后代不参与
@@ -972,7 +983,8 @@ export function mockOrganizeTask(
       undo_categories: 0, undo_folders: 0, created_at: ts, started_at: ts, phase_at: ts, finished_at: null,
       summary: null, items, nodes: keptNodes, cats: [...catSet].map((c) => ({ path: c, existedBefore: existingCats.has(c) })),
       versionId: null, sourceIds: [...ids],
-      preview, sampleSeed: Math.floor(Math.random() * 2_147_483_647) + 1, skipConvert: false,
+      preview, categoryCount: categoryCount || undefined,
+      sampleSeed: Math.floor(Math.random() * 2_147_483_647) + 1, skipConvert: false,
       verdictOk: 0, verdictWrong: 0, rejectedKeys: new Set<string>(), renames: new Map<string, string>(),
     };
     tasks.set(task.id, task);

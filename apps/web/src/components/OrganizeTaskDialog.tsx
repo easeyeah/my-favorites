@@ -68,8 +68,17 @@ import {
  * preview = 整理预览（《整理预览与准确率评估》v3）：规划完成后任务停在待评估，对话框自动移交预览模式。
  */
 export type OrganizeTaskTarget =
-  | { mode: "start"; scope: "folder"; folderId: string; folderName: string; requestId: string; preview?: boolean }
-  | { mode: "start"; scope: "library"; requestId: string; preview?: boolean }
+  | {
+      mode: "start";
+      scope: "folder";
+      folderId: string;
+      folderName: string;
+      requestId: string;
+      preview?: boolean;
+      /** D125 顶层大类数量（整库预览用；目录范围不传） */
+      categoryCount?: number;
+    }
+  | { mode: "start"; scope: "library"; requestId: string; preview?: boolean; categoryCount?: number }
   | { mode: "task"; taskId: string }
   | { mode: "list" }
   | null;
@@ -157,6 +166,7 @@ export function OrganizeTaskDialog({
         const folderId = target.scope === "folder" ? target.folderId : undefined;
         const r = await fetchers.organizeTaskCreate(cfg, { folderId, scope: target.scope }, requestId, {
           preview: target.preview === true,
+          ...(target.categoryCount !== undefined ? { categoryCount: target.categoryCount } : {}),
         });
         // 已有进行中的整理：服务端回它而不并行——如实说明，不假装新任务已开始
         setNotice(r.existing ? "已有进行中的整理，先为你打开它；等它结束或停止后再开始这次整理" : null);

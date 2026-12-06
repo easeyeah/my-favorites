@@ -655,6 +655,8 @@ export interface OrganizeTask {
   summary: string | null;
   /** 整理预览：preview = 预览任务（规划后停在待评估） */
   preview?: boolean;
+  /** D125 期望顶层大类数量（0 = 未指定，服务端按偏好/默认 8） */
+  category_count?: number;
   review_ok?: number;
   review_wrong?: number;
   skip_convert?: boolean;
@@ -1050,7 +1052,7 @@ export const fetchers = {
     cfg: AdminConfig,
     target: { folderId?: string; scope?: OrganizeTask["scope"] },
     requestId: string,
-    opts: { preview?: boolean } = {},
+    opts: { preview?: boolean; categoryCount?: number } = {},
   ) =>
     taskRequest<{ task: OrganizeTask; created: boolean; existing: boolean }>(cfg, "/organize/tasks", {
       method: "POST",
@@ -1059,6 +1061,7 @@ export const fetchers = {
         scope: target.scope ?? "folder",
         requestId,
         preview: opts.preview === true,
+        ...(opts.categoryCount !== undefined ? { categoryCount: opts.categoryCount } : {}),
       }),
     }),
   organizeTasks: (cfg: AdminConfig, offset = 0, signal?: AbortSignal) =>

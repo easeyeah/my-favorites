@@ -72,6 +72,7 @@ export function OrganizePreview({
   onExit,
   onApplied,
   onChanged,
+  onRepreview,
 }: {
   cfg: AdminConfig;
   taskId: string;
@@ -81,6 +82,8 @@ export function OrganizePreview({
   onApplied: (taskId: string) => void;
   /** 放弃 / 应用后刷新页面数据 */
   onChanged: () => void;
+  /** D125：用新的大类数量重新预览（仅整库范围；生成新预览任务，旧预览自动取代） */
+  onRepreview?: (count: number) => void;
 }) {
   const [data, setData] = useState<OrganizePreviewTree | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -93,6 +96,13 @@ export function OrganizePreview({
   const [spot, setSpot] = useState<{ items: OrganizePreviewItem[]; pool: number } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [onlyChanged, setOnlyChanged] = useState<boolean | null>(null); // null = 未初始化（按范围定默认）
+  /** D125 大类数量输入（library 范围；数据变化时与服务端回填值对齐） */
+  const [countDraft, setCountDraft] = useState<string>("");
+  useEffect(() => {
+    if (data?.task.scope !== "library") return;
+    const n = data.task.category_count && data.task.category_count >= 5 ? data.task.category_count : 8;
+    setCountDraft(String(n));
+  }, [data?.task.scope, data?.task.category_count]);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -302,6 +312,13 @@ export function OrganizePreview({
   const scopeLabel = data.task.scope === "library" ? "全部书签" : `「${data.task.folder_name}」`;
   const applicable = readiness?.applicable ?? data.summary.move + data.summary.convert;
   const canApply = applicable > 0 && !readiness?.rootMissing;
+  // D125：服务端回填的大类数量（0 = 未指定 → 默认 8）
+  const currentCount = data.task.category_count && data.task.category_count >= 5 ? data.task.category_count : 8;
+  const rerunCount = (): void => {
+    const n = Math.trunc(Number(countDraft));
+    if (!onRepreview || !Number.isFinite(n) || n < 5 || n > 15 || n === currentCount) return;
+    onRepreview(n);
+  };
 
   return (
     <div data-organize-preview data-preview-task={taskId}>
@@ -366,6 +383,41 @@ export function OrganizePreview({
         <p className="mt-1 text-xs tabular" data-preview-summary>
           拟移动 {data.summary.move} · 拟转资料 {data.summary.convert} · 保持 {data.summary.keep} · 拟新建 {data.summary.newFolders} 个目录 · 复用现有 {data.summary.reusedFolders} 个
         </p>
+        {data.task.scope === "library" && onRepreview && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1" data-preview-category-count>
+            <span className="text-muted-foreground text-xs">顶层大类</span>
+            {[6, 8, 12].map((n) => (
+              <Button
+                key={n}
+                variant={Number(countDraft) === n ? "default" : "outline"}
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setCountDraft(String(n));
+                  if (currentCount !== n) onRepreview(n);
+                }}
+                title={`按 ${n} 个顶层大类重新编排（主题已缓存，不会重跑归纳）`}
+              >
+                {n}
+              </Button>
+            ))}
+            <input
+              type="number"
+              min={5}
+              max={15}
+              value={countDraft}
+              disabled={busy}
+              onChange={(e) => setCountDraft(e.target.value)}
+              onBlur={rerunCount}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+              aria-label="顶层大类数量"
+              className="border-input bg-background h-8 w-16 rounded-md border px-2 text-xs tabular"
+            />
+            <span className="text-muted-foreground text-xs">个（5–15）· 调整后重新编排</span>
+          </div>
+        )}
         <p className="text-muted-foreground mt-0.5 text-xs tabular" data-preview-verdict>
           已评 {data.verdict.ok + data.verdict.wrong} · 认可 {data.verdict.ok} · 不对 {data.verdict.wrong}
           {rate ? (
