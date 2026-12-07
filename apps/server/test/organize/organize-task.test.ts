@@ -2264,6 +2264,36 @@ describe("D125 整理大类体系（顶层大类 > 子目录）", () => {
     expect(rows.find((f) => f.name === "前端框架" && f.parent_id === src.id)).toBeDefined();
   });
 
+  it("D128：全新分类精确复用现有顶级大类与同名子目录，不重复建树", async () => {
+    const { client } = scriptedLlm({
+      taxonomy: () => ({
+        categories: [{ name: "技术开发", description: "编程与博客", topics: ["博客"] }],
+      }),
+    });
+    env = makeEnv(client);
+    env.store.setPref("organize_prefer_existing_dirs", false);
+    const top = env.store.createFolder("技术开发", null, "user");
+    const blog = env.store.createFolder("博客", top.id, "user");
+    await ingest(
+      Array.from({ length: 12 }, (_, i) => ({
+        url: `https://example.com/d128/${i}`,
+        title: `[site:博客] 博客文章 ${i}`,
+        folderPath: ["来源128"],
+      })),
+    );
+    const res = await post("/organize/tasks", { scope: "library", requestId: `req-${Math.random()}` });
+    expect(res.status).toBe(202);
+    await waitIdle();
+    const taskId = ((await res.json()) as { task: { id: string } }).task.id;
+    const t = await view(taskId);
+    expect(t.status).toBe("completed");
+    expect(t.moved).toBe(12);
+    const rows = await folders();
+    expect(rows.filter((f) => f.name === "技术开发" && f.parent_id === null)).toHaveLength(1);
+    expect(env.store.getBookmark(byTitle(bookmarksSync(), "博客文章 0").id)?.folder_id).toBe(blog.id);
+    expect(rows.find((f) => f.name === "博客" && f.parent_id === top.id)?.id).toBe(blog.id);
+  });
+
   it("整库应用成功后大类骨架落 prefs；再次预览以固定大类复用", async () => {
     const { client, calls } = scriptedLlm({
       taxonomy: () => ({ categories: [{ name: "技术开发", description: "编程", topics: ["数据库"] }] }),

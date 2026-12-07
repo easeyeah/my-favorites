@@ -38,6 +38,14 @@ const input = process.argv[2] ?? process.env.SPOTCHECK_IN ?? "/tmp/taxonomy-deep
 const output = process.argv[3] ?? process.env.SPOTCHECK_OUT ?? "/tmp/taxonomy-spotcheck.html";
 const perCategory = Math.max(1, Math.trunc(Number(process.env.SPOTCHECK_PER_CATEGORY ?? 5)));
 const seed = Math.trunc(Number(process.env.SPOTCHECK_SEED ?? 20261206));
+/** 只复评指定 id（逗号分隔或 txt/json 文件），用于同一评估集的调优前后对比 */
+const onlyIds = (() => {
+  const raw = process.env.SPOTCHECK_IDS?.trim();
+  if (!raw) return null;
+  const text = /^[\w./-]+\.(txt|json)$/.test(raw) ? readFileSync(raw, "utf8") : raw;
+  const ids = text.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi) ?? text.split(/[,\s]+/);
+  return new Set(ids.map((x) => x.trim()).filter(Boolean));
+})();
 
 const report = JSON.parse(readFileSync(input, "utf8")) as Report;
 if (!Array.isArray(report.items) || report.items.length === 0) {
@@ -68,7 +76,8 @@ const items = report.items.filter(
     typeof it.title === "string" &&
     it.category &&
     /^https?:\/\//i.test(it.url ?? "") &&
-    !isSensitive(it),
+    !isSensitive(it) &&
+    (!onlyIds || onlyIds.has(it.id)),
 );
 const excludedSensitive = report.items.length - items.length;
 
@@ -103,9 +112,13 @@ const categories = [...byCategory.entries()]
   .sort((a, b) => b.total - a.total);
 
 const sample: ReportItem[] = [];
-for (const [name, list] of byCategory) {
-  const take = Math.min(perCategory, list.length);
-  for (const it of shuffle(list).slice(0, take)) sample.push({ ...it, category: name });
+if (onlyIds) {
+  for (const it of items) sample.push({ ...it });
+} else {
+  for (const [name, list] of byCategory) {
+    const take = Math.min(perCategory, list.length);
+    for (const it of shuffle(list).slice(0, take)) sample.push({ ...it, category: name });
+  }
 }
 // 按大类顺序排列，便于逐类看
 const order = new Map(categories.map((c, i) => [c.name, i] as const));

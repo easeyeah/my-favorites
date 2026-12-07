@@ -21,6 +21,7 @@ import {
   classifyByRules,
   classifyMaterialKind,
   matchFolderByCodePrefix,
+  matchFolderExact,
   stripFolderCodePrefix,
 } from "@mf/shared";
 import { JUDGE_CRITERIA } from "../materials/material-judge";
@@ -43,7 +44,7 @@ export const ORGANIZE_CATEGORY_COUNT_MAX = 15;
 /** D125 大类承接条数低于此值 → 并入最接近的大类，避免顶级碎片 */
 export const TAXONOMY_MIN_CATEGORY_ITEMS = 10;
 /** D125 大类骨架版本：提示词/语义变化时 +1，旧骨架自然失效 */
-export const TAXONOMY_VERSION = 1;
+export const TAXONOMY_VERSION = 2;
 /**
  * D126：模型漏答主题按词元重叠补全时，至少命中 2 个词元才认。
  * 防止「资源」「工具」这类泛词把无关主题误挂到大类；不满足则仍进未归类。
@@ -103,6 +104,39 @@ const VAGUE_TOPICS = new Set([
   "其他", "杂项", "未分类", "工具", "常用", "收藏", "书签", "分类", "暂定", "misc", "other", "unknown",
 ]);
 const VAGUE_CATEGORY = new Set(["文章", "资料", "其他", "未分类", "内容", "网页", "article", "other"]);
+
+/** D128：主题名的确定性同义归一（只并真正等义的说法；不做语义猜测） */
+const TOPIC_ALIASES: Record<string, string> = {
+  "web前端": "前端开发",
+  "web前端开发": "前端开发",
+  "前端": "前端开发",
+  "网络爬虫": "数据采集",
+  "爬虫": "数据采集",
+  "数据抓取": "数据采集",
+  "网页抓取": "数据采集",
+  "ui组件库": "组件库",
+  "ui组件": "组件库",
+  "在线工具与服务": "在线工具",
+  "设计软件": "设计工具",
+  "设计工具与服务": "设计工具",
+};
+
+/** D128：大类边界指南——不是硬编码目录，是给模型的领域覆盖清单与正反例 */
+const TAXONOMY_DOMAIN_GUIDE: Array<{ name: string; boundary: string }> = [
+  { name: "技术开发", boundary: "编程、框架、部署、开发工具、博客/文档/代码托管；图表归设计或数据可视化，不归前端开发" },
+  { name: "人工智能与数据", boundary: "AI 产品/模型、数据资源、数据接口、数据采集；纯硬件归硬件，纯图像处理归技术开发" },
+  { name: "设计与创作", boundary: "设计资源（素材/图标/模板/图库）与设计工具（生成器/转换器/编辑器）分开；工具不按资源归" },
+  { name: "电商", boundary: "购物、二手交易、电商推广、发卡/虚拟商品；企业服务与知识产权不算电商" },
+  { name: "商业服务", boundary: "企业服务、知识产权、行业解决方案、商业遥感/咨询；与电商交易分开" },
+  { name: "安全", boundary: "网络安全、攻防、漏洞、安全资讯/厂商/工具；不得归入社区与资讯" },
+  { name: "学习教育", boundary: "课程、考试、教材、知识百科、科普读物" },
+  { name: "云与网络", boundary: "云服务、云存储/图床、网络加速/代理、CDN、域名" },
+  { name: "资源与工具", boundary: "资源导航、网盘资源、在线问卷/翻译等通用工具；专业设计工具归设计与创作" },
+  { name: "娱乐休闲", boundary: "影视、音乐、游戏、趣味站点、社交娱乐" },
+  { name: "生活服务", boundary: "政务、医疗、出行、求职、生活缴费；政府数据查询归数据资源" },
+  { name: "社区与资讯", boundary: "论坛、新闻媒体、资讯聚合；安全内容必须归安全，不得用本类兜底" },
+  { name: "未归类", boundary: "确实无法判断时才使用；能判断却硬塞会降低可检索性" },
+];
 
 export interface FolderNode {
   /** 任务内稳定 key：t:<主题> / s:<主题>/<子主题> / e:<目录ID>（规则复用） */
@@ -339,6 +373,14 @@ function cleanTopic(raw: unknown): string {
   return s;
 }
 
+/** D128：主题/子主题同义归一；只做确定性别名映射，不改写未知名称 */
+export function canonicalTopicName(raw: unknown): string {
+  const s = cleanTopic(raw);
+  if (!s) return "";
+  const key = s.toLowerCase().replace(/\s+/g, "");
+  return TOPIC_ALIASES[key] ?? s;
+}
+
 /** 资料分类路径：1–2 级，每级 trim 后 ≤20 字且不含 "/"；含糊名称整条拒绝（不静默截断后误并语义） */
 function cleanCategory(raw: unknown): string | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > 2) return null;
@@ -389,13 +431,15 @@ function skip(it: OrganizeTaskItemRow, reason: string): ItemPlan {
 /** scopeName：被整理的范围——目录范围是「目录「开发」」，整库范围是「整个书签库」（D110） */
 function topicSystem(scopeName: string, known: string[], userRules: string[]): string {
   const knownNote =
-    known.length > 0 ? `此前批次已归纳出的主题：${JSON.stringify(known)}。语义相同必须使用完全相同的名称；确属新主题才新增。` : "";
+    known.length > 0
+      ? `此前批次已归纳出的主题：${JSON.stringify(known)}。这只是候选，不是必须复用：只有「内容对象/用途」相同才用同名。不要因为都涉及编程就把图表、博客、API、抓包工具塞进「前端开发」；更具体的主题（图表、设计工具、后端开发、知识产权）优先另立。`
+      : "";
   const rules = userRules.length > 0 ? `用户整理偏好（必须遵守）：${JSON.stringify(userRules)}。` : "";
   return (
     `你是书签整理助手。用户正在整理${scopeName}里的收藏。请根据每条收藏的标题、网址和已有摘要，按内容用途与主题归纳分类。\n` +
     "判断规则：\n" +
     "1. use：该页面主要价值是「反复访问的网站或工具入口」填 \"site\"；是有实质正文、值得保存下来阅读的文章、教程、文档、报告填 \"content\"；无法判断填 \"unsure\"。\n" +
-    `2. topic：按内容主题给一个简短、通用的分类名（不超过 ${TOPIC_NAME_MAX} 个字），例如「前端开发」「部署运维」「远程控制」「设计资源」。不要照抄某条收藏的长标题，不要用「其他」「杂项」「未分类」「工具」这类没有信息量的名称。\n` +
+    `2. topic：按「内容对象/用途」给一个简短、通用的分类名（不超过 ${TOPIC_NAME_MAX} 个字），不要按技术栈或网站名归类。例：图表库/可视化组件→「图表」；CSS/配色/图标生成器/格式转换器→「设计工具」；后端框架/接口教程→「后端开发」；专利/商标/企业查询→「知识产权」或「企业服务」；卫星/遥感/硬件公司→「科技与硬件」；投放/发卡/二手交易→「电商」。不要把所有技术相关都叫「前端开发」。\n` +
     `   粒度要粗：按「用户会怎么找这一类东西」分组，不要按品牌、型号或单个网站分。新建目录至少要有 ${MIN_NEW_FOLDER_ITEMS} 条同类才值得，所以只有一两条的小主题不要单独立名，请并入含义更宽的主题。\n` +
     `3. subtopic：仅当该主题下确实存在多个明显不同的子主题时给出更细的一级名称（不超过 ${TOPIC_NAME_MAX} 个字），否则填空字符串。不要为了细分而细分。\n` +
     "4. 同一主题必须始终使用相同名称，不要一会儿叫「前端」一会儿叫「前端开发」。" +
@@ -482,6 +526,62 @@ function nameTokens(s: string): Set<string> {
   for (let i = 0; i + 1 < cjk.length; i++) out.add(cjk.slice(i, i + 2));
   for (const word of s.toLowerCase().match(/[a-z0-9]+/g) ?? []) if (word.length >= 2) out.add(word);
   return out;
+}
+
+/** D128：全新分类只做「精确同名/编号前缀/包含关系唯一」的顶级目录复用，不做语义映射 */
+const GENERIC_TOP_MATCH = new Set(["工具", "资源", "服务", "平台", "其他", "软件", "数据", "技术", "生活", "网络"]);
+
+export function matchExistingChildFolder(
+  name: string,
+  parentId: string,
+  folders: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox?: number | null }>,
+): string | null {
+  const children = folders.filter((f) => f.parent_id === parentId && f.is_system_inbox !== 1);
+  const exact = matchFolderExact(children, name.trim());
+  if (exact) return exact.id;
+  const prefixed = matchFolderByCodePrefix(children, name.trim());
+  if (prefixed) return prefixed.id;
+  const target = stripFolderCodePrefix(name.trim()).replace(/\s+/g, "").toLowerCase();
+  if (target.length < 2) return null;
+  let bestId: string | null = null;
+  let tie = false;
+  for (const f of children) {
+    const n = stripFolderCodePrefix(f.name.trim()).replace(/\s+/g, "").toLowerCase();
+    if (n.length < 2) continue;
+    if (n.startsWith(target) || target.startsWith(n)) {
+      if (bestId) tie = true;
+      else bestId = f.id;
+    }
+  }
+  return bestId && !tie ? bestId : null;
+}
+
+export function matchExistingTopFolder(
+  name: string,
+  folders: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox?: number | null }>,
+): string | null {
+  const target = stripFolderCodePrefix(name.trim()).replace(/\s+/g, "").toLowerCase();
+  if (target.length < 2) return null;
+  let bestId: string | null = null;
+  let bestScore = 0;
+  let tie = false;
+  for (const f of folders) {
+    if (f.parent_id !== null || f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME) continue;
+    const n = stripFolderCodePrefix(f.name.trim()).replace(/\s+/g, "").toLowerCase();
+    if (n.length < 2 || GENERIC_TOP_MATCH.has(n)) continue;
+    let score = 0;
+    if (n === target) score = 100;
+    else if (n.startsWith(target) || n.endsWith(target)) score = 70;
+    else if (target.startsWith(n) || target.endsWith(n)) score = 60;
+    else if (n.includes(target) || target.includes(n)) score = 40;
+    if (score === 0) continue;
+    if (score > bestScore) {
+      bestId = f.id;
+      bestScore = score;
+      tie = false;
+    } else if (score === bestScore) tie = true;
+  }
+  return bestScore > 0 && !tie ? bestId : null;
 }
 
 function judgeSystem(): string {
@@ -636,17 +736,24 @@ export function clampCategoryCount(raw: unknown): number {
 }
 
 /** 已应用的大类骨架（prefs JSON）；版本不符 / 形状不对一律视为没有 */
-function readFixedTaxonomy(store: Pick<Store, "getPref">): string[] | null {
+function readFixedTaxonomy(store: Pick<Store, "getPref">): Array<{ name: string; description: string }> | null {
   const raw = store.getPref("organize_library_taxonomy") as
-    | { version?: unknown; categories?: Array<{ name?: unknown }> }
+    | { version?: unknown; categories?: Array<{ name?: unknown; description?: unknown }> }
     | null;
   if (!raw || typeof raw !== "object" || Number(raw.version) !== TAXONOMY_VERSION) return null;
   if (!Array.isArray(raw.categories)) return null;
-  const names = raw.categories.map((c) => cleanTopic(c?.name)).filter(Boolean);
-  return names.length > 0 ? names.slice(0, ORGANIZE_CATEGORY_COUNT_MAX) : null;
+  const categories = raw.categories
+    .map((c) => ({ name: cleanTopic(c?.name), description: String(c?.description ?? "").slice(0, 80) }))
+    .filter((c) => c.name);
+  return categories.length > 0 ? categories.slice(0, ORGANIZE_CATEGORY_COUNT_MAX) : null;
 }
 
-function taxonomySystem(scopeName: string, count: number, fixed: string[] | null): string {
+function taxonomySystem(
+  scopeName: string,
+  count: number,
+  fixed: Array<{ name: string; description: string }> | null,
+): string {
+  const guide = TAXONOMY_DOMAIN_GUIDE.map((d) => `- ${d.name}：${d.boundary}`).join("\n");
   const fixedNote =
     fixed && fixed.length > 0
       ? `必须使用下面这套固定大类，不得新增、删除或改名：${JSON.stringify(fixed)}。只把每个主题归入其中一个大类。\n`
@@ -655,12 +762,16 @@ function taxonomySystem(scopeName: string, count: number, fixed: string[] | null
     `你是书签分类体系设计助手。用户正在整理${scopeName}。下面是按内容归纳出的主题（含条数）。\n` +
     "目标：给用户一套稳定、少而清楚的大类体系，而不是把每个主题都摊成顶级目录。\n" +
     fixedNote +
+    "优先按下面的领域边界设计/归类（数量不够时按语义合并相邻领域，但不得把安全、电商、商业服务硬塞进更宽的大类）：\n" +
+    guide + "\n" +
     "规则：\n" +
-    "1. 每个主题恰好归入一个大类；大类之间语义不要重叠（例如「设计工具」与「设计资源」应归入同一大类）。\n" +
+    "1. 每个主题恰好归入一个大类；大类之间语义不要重叠。安全内容归安全，不得归社区与资讯；电商交易与商业服务分开。\n" +
     "2. 大类名 2–8 个字，按「用户会怎么找这一类东西」命名；不要用「其他」「杂项」「工具」「收藏」「分类」这类没有信息量的名称。\n" +
     "3. 同一大类内语义重复或高度相近的主题，在 merges 里给出合并（from 并入 name）；合并后仍保留主题名作为子目录名。\n" +
-    `4. 少于 ${MIN_NEW_FOLDER_ITEMS_FRESH} 条的主题不要单独成子目录——仍归入大类，系统会把条目直接放在大类下。\n` +
-    "5. 确实无法归类的主题放进「未归类」，不要硬塞进不相干的大类。\n" +
+    "4. 工具与资源按用途分：生成器/转换器/编辑器归「工具」，素材/模板/图标/图库归「资源」；图表/可视化库归「设计与创作」，不要因为用了前端技术就塞进「技术开发」。\n" +
+    `5. 少于 ${MIN_NEW_FOLDER_ITEMS_FRESH} 条的主题不要单独成子目录——仍归入大类，系统会把条目直接放在大类下。\n` +
+    "6. 确实无法归类的主题放进「未归类」，不要硬塞进不相干的大类；标题无意义的条目优先依据域名/路径判断。\n" +
+    "7. 行业查询（专利/商标/药监/集采）按行业归「商业服务」或「生活服务」，不要因为返回结构化数据就归「人工智能与数据」。\n" +
     '只返回 JSON：{"categories":[{"name":"技术开发","description":"编程、框架、部署","topics":["前端开发","后端开发"]}],"merges":[{"name":"K12辅导","mergeFrom":["K12教育"]}]}，必须覆盖全部主题。'
   );
 }
@@ -852,7 +963,7 @@ async function runTaxonomy(
   tree: Map<string, TopicAgg>,
   scopeName: string,
   count: number,
-  fixed: string[] | null,
+  fixed: Array<{ name: string; description: string }> | null,
 ): Promise<{ applied: TaxonomyApplied; meta: TaxonomyMeta } | null> {
   const input = [...tree].map(([name, agg]) => ({
     name,
@@ -962,10 +1073,15 @@ export async function planWithAi(
               content: JSON.stringify(
                 slice.map(({ bm }, i) => {
                   const cache = store.getCache(bm.id);
+                  const u = safeUrl(bm.url_canonical);
+                  const slash = u.indexOf("/");
                   return {
                     index: i,
                     title: bm.title.slice(0, 200),
-                    url: safeUrl(bm.url_canonical),
+                    url: u,
+                    // D128：标题无信息量时（Untitled/Home）给模型域名与路径作为补充证据
+                    site: slash >= 0 ? u.slice(0, slash) : u,
+                    urlPath: (slash >= 0 ? u.slice(slash) : "").slice(0, 120),
                     description: (bm.description ?? "").slice(0, 200),
                     summary: typeof cache?.l1_summary === "string" ? cache.l1_summary.slice(0, 200) : "",
                     ...(protoHintsFor(bm.id).length > 0 ? { protoCandidates: protoHintsFor(bm.id) } : {}),
@@ -1007,14 +1123,14 @@ export async function planWithAi(
     for (const [i, { bm, fp }] of missRows.entries()) {
       if (rejectedBefore.has(rejectFps[i]!)) continue;
       const raw = rawByBookmark.get(bm.id);
-      const topic = cleanTopic(raw?.topic);
+      const topic = canonicalTopicName(raw?.topic);
       const use = raw?.use === "site" || raw?.use === "content" ? raw.use : "";
       if (raw && use && topic) {
         pendingSaves.push({
           fingerprint: fp,
           use,
           topic,
-          subtopic: cleanTopic(raw.subtopic),
+          subtopic: canonicalTopicName(raw.subtopic),
           confidence: Number(raw.confidence) || 0,
           model: modelTag,
         });
@@ -1033,7 +1149,7 @@ export async function planWithAi(
             reason: "cache",
           }
         : rawByBookmark.get(bm.id)) as TopicResult | null | undefined;
-      const topic = cleanTopic(raw?.topic);
+      const topic = canonicalTopicName(raw?.topic);
       const use = raw?.use === "site" || raw?.use === "content" ? raw.use : "unsure";
       if (!raw || use === "unsure" || !topic) {
         // 已被负缓存 / 隔离 / 放弃路径写入结论的条目不覆盖（保留其「模型拒收」语义）
@@ -1043,7 +1159,7 @@ export async function planWithAi(
         }
         continue;
       }
-      const subtopic = cleanTopic(raw.subtopic);
+      const subtopic = canonicalTopicName(raw.subtopic);
       verdicts.set(it.bookmark_id, {
         use,
         topic,
@@ -1194,6 +1310,8 @@ export async function planWithAi(
     }
   }
   const reuse = new Map<string, string | null>();
+  /** D128：精确复用的顶级大类——允许在其下补建缺失子目录（仍不改旧子目录） */
+  const reusedCategoryKeys = new Set<string>();
   /** 一级主题不复用现有目录时建在哪里 */
   const placement = new Map<string, "inside" | "top" | "under">();
   /** D110：place = under 时，新目录建在这个现有目录之下 */
@@ -1221,13 +1339,27 @@ export async function planWithAi(
         : store.listFolders().find((f) => f.parent_id === root!.id && f.name === name);
       if (hit) reuse.set(node.key, hit.id);
     }
+    // D128：全新分类的「精确复用」——顶级大类名与现有顶级目录精确同名/编号前缀/唯一包含时才复用；
+    // 不做语义映射（那是已有目录优先模式），避免把旧结构整体拉回来。
+    if (library) {
+      const folders = store.listFolders();
+      for (const [name] of tree) {
+        const key = `t:${name}`;
+        if (reuse.get(key)) continue;
+        const hit = matchExistingTopFolder(name, folders);
+        if (hit) {
+          reuse.set(key, hit);
+          reusedCategoryKeys.add(key);
+        }
+      }
+    }
     for (const [skey, rid] of [...reuse.entries()]) {
       if (!skey.startsWith("t:") || !rid) continue;
       for (const node of toMap) {
         if (!node.key.startsWith("s:")) continue;
         const subName = node.key.slice(2).split("/").pop() ?? "";
-        const child = store.listFolders().find((f) => f.parent_id === rid && f.name === subName);
-        if (child) reuse.set(node.key, child.id);
+        const child = matchExistingChildFolder(subName, rid, store.listFolders());
+        if (child) reuse.set(node.key, child);
       }
     }
   } else if (toMap.length > 0) {
@@ -1363,7 +1495,7 @@ export async function planWithAi(
     nodeByKey.set(key, node);
     // 新的二级目录只挂在「新建的一级主题」或「被整理目录自身」之下——不在别处的现有目录里派生子目录
     // （整库范围没有被整理目录：只有新建的一级主题之下可以派生）
-    const canCreateSub = !reuseId || (!library && reuseId === root!.id);
+    const canCreateSub = !reuseId || reusedCategoryKeys.has(key) || (!library && reuseId === root!.id);
     for (const [sname, s] of agg.subs) {
       const sKey = `s:${name}/${sname}`;
       const sReuse = reuse.get(sKey) ?? null;
