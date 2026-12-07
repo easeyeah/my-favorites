@@ -9,47 +9,47 @@
  * 👍/👎、认可率（Wilson 95%）、分类筛选、只看未评、localStorage 持久化、导出 JSON。
  * 所有数据只写本地 HTML，不上传、不依赖网络。
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from 'node:fs'
 
 interface ReportItem {
-  id: string;
-  title: string;
-  url: string;
-  category: string;
-  subcategory: string;
-  path: string;
-  decision: string;
-  reason: string | null;
+    id: string
+    title: string
+    url: string
+    category: string
+    subcategory: string
+    path: string
+    decision: string
+    reason: string | null
 }
 interface Report {
-  source?: string;
-  model?: string;
-  auditModel?: string;
-  categoryCount?: number;
-  planned?: number;
-  topLevelCount?: number;
-  generatedAt?: string;
-  /** 现有目录路径清单（acceptance-taxonomy 新报告会带；旧报告缺失时从抽样条目回退） */
-  folders?: string[];
-  items?: ReportItem[];
+    source?: string
+    model?: string
+    auditModel?: string
+    categoryCount?: number
+    planned?: number
+    topLevelCount?: number
+    generatedAt?: string
+    /** 现有目录路径清单（acceptance-taxonomy 新报告会带；旧报告缺失时从抽样条目回退） */
+    folders?: string[]
+    items?: ReportItem[]
 }
 
-const input = process.argv[2] ?? process.env.SPOTCHECK_IN ?? "/tmp/taxonomy-deepseek-full-12-items.json";
-const output = process.argv[3] ?? process.env.SPOTCHECK_OUT ?? "/tmp/taxonomy-spotcheck.html";
-const perCategory = Math.max(1, Math.trunc(Number(process.env.SPOTCHECK_PER_CATEGORY ?? 5)));
-const seed = Math.trunc(Number(process.env.SPOTCHECK_SEED ?? 20261206));
+const input = process.argv[2] ?? process.env.SPOTCHECK_IN ?? '/tmp/taxonomy-deepseek-full-12-items.json'
+const output = process.argv[3] ?? process.env.SPOTCHECK_OUT ?? '/tmp/taxonomy-spotcheck.html'
+const perCategory = Math.max(1, Math.trunc(Number(process.env.SPOTCHECK_PER_CATEGORY ?? 5)))
+const seed = Math.trunc(Number(process.env.SPOTCHECK_SEED ?? 20261206))
 /** 只复评指定 id（逗号分隔或 txt/json 文件），用于同一评估集的调优前后对比 */
 const onlyIds = (() => {
-  const raw = process.env.SPOTCHECK_IDS?.trim();
-  if (!raw) return null;
-  const text = /^[\w./-]+\.(txt|json)$/.test(raw) ? readFileSync(raw, "utf8") : raw;
-  const ids = text.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi) ?? text.split(/[,\s]+/);
-  return new Set(ids.map((x) => x.trim()).filter(Boolean));
-})();
+    const raw = process.env.SPOTCHECK_IDS?.trim()
+    if (!raw) return null
+    const text = /^[\w./-]+\.(txt|json)$/.test(raw) ? readFileSync(raw, 'utf8') : raw
+    const ids = text.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi) ?? text.split(/[,\s]+/)
+    return new Set(ids.map(x => x.trim()).filter(Boolean))
+})()
 
-const report = JSON.parse(readFileSync(input, "utf8")) as Report;
+const report = JSON.parse(readFileSync(input, 'utf8')) as Report
 if (!Array.isArray(report.items) || report.items.length === 0) {
-  throw new Error("报告缺少 items——请用新版 acceptance-taxonomy.ts 重跑并导出逐条归属");
+    throw new Error('报告缺少 items——请用新版 acceptance-taxonomy.ts 重跑并导出逐条归属')
 }
 
 /**
@@ -57,100 +57,104 @@ if (!Array.isArray(report.items) || report.items.length === 0) {
  * 宁可多排除几条，也不要把成人内容放进人工评估清单（误伤一条普通书签的代价远小于展示成人内容）。
  */
 const SENSITIVE_RE =
-  /成人|色情|写真|福利|裸|约炮|一夜情|小姐|porn|xxx|tits|nsfw|hentai|\bjav\b|escort|adult|sex|nude|naked|onlyfans|fap|milf|hardcore|18\+/i;
+    /成人|色情|写真|福利|裸|约炮|一夜情|小姐|porn|xxx|tits|nsfw|hentai|\bjav\b|escort|adult|sex|nude|naked|onlyfans|fap|milf|hardcore|18\+/i
 const isSensitive = (it: ReportItem): boolean =>
-  [it.category, it.path, it.title, it.url].some((s) => SENSITIVE_RE.test(s ?? ""));
+    [it.category, it.path, it.title, it.url].some(s => SENSITIVE_RE.test(s ?? ''))
 
 const normPath = (s: unknown): string =>
-  String(s ?? "")
-    .split("/")
-    .map((x) => x.trim())
-    .filter(Boolean)
-    .join(" / ");
+    String(s ?? '')
+        .split('/')
+        .map(x => x.trim())
+        .filter(Boolean)
+        .join(' / ')
 const currentPathOf = (it: ReportItem): string =>
-  normPath(it.path) || [it.category, it.subcategory].map((x) => String(x ?? "").trim()).filter(Boolean).join(" / ");
+    normPath(it.path) ||
+    [it.category, it.subcategory]
+        .map(x => String(x ?? '').trim())
+        .filter(Boolean)
+        .join(' / ')
 const items = report.items.filter(
-  (it) =>
-    it &&
-    typeof it.id === "string" &&
-    typeof it.title === "string" &&
-    it.category &&
-    /^https?:\/\//i.test(it.url ?? "") &&
-    !isSensitive(it) &&
-    (!onlyIds || onlyIds.has(it.id)),
-);
-const excludedSensitive = report.items.length - items.length;
+    it =>
+        it &&
+        typeof it.id === 'string' &&
+        typeof it.title === 'string' &&
+        it.category &&
+        /^https?:\/\//i.test(it.url ?? '') &&
+        !isSensitive(it) &&
+        (!onlyIds || onlyIds.has(it.id)),
+)
+const excludedSensitive = report.items.length - items.length
 
 /** 确定性 PRNG（mulberry32）：同 seed 同抽样，便于复现 */
 function mulberry32(a: number): () => number {
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+    return () => {
+        a |= 0
+        a = (a + 0x6d2b79f5) | 0
+        let t = Math.imul(a ^ (a >>> 15), 1 | a)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
 }
-const rand = mulberry32(seed);
-const shuffle = <T,>(list: T[]): T[] => {
-  const out = [...list];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [out[i], out[j]] = [out[j]!, out[i]!];
-  }
-  return out;
-};
+const rand = mulberry32(seed)
+const shuffle = <T>(list: T[]): T[] => {
+    const out = [...list]
+    for (let i = out.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1))
+        ;[out[i], out[j]] = [out[j]!, out[i]!]
+    }
+    return out
+}
 
-const byCategory = new Map<string, ReportItem[]>();
+const byCategory = new Map<string, ReportItem[]>()
 for (const it of items) {
-  const arr = byCategory.get(it.category) ?? [];
-  arr.push(it);
-  byCategory.set(it.category, arr);
+    const arr = byCategory.get(it.category) ?? []
+    arr.push(it)
+    byCategory.set(it.category, arr)
 }
 const categories = [...byCategory.entries()]
-  .map(([name, list]) => ({ name, total: list.length, sampled: Math.min(perCategory, list.length) }))
-  .sort((a, b) => b.total - a.total);
+    .map(([name, list]) => ({ name, total: list.length, sampled: Math.min(perCategory, list.length) }))
+    .sort((a, b) => b.total - a.total)
 
-const sample: ReportItem[] = [];
+const sample: ReportItem[] = []
 if (onlyIds) {
-  for (const it of items) sample.push({ ...it });
+    for (const it of items) sample.push({ ...it })
 } else {
-  for (const [name, list] of byCategory) {
-    const take = Math.min(perCategory, list.length);
-    for (const it of shuffle(list).slice(0, take)) sample.push({ ...it, category: name });
-  }
+    for (const [name, list] of byCategory) {
+        const take = Math.min(perCategory, list.length)
+        for (const it of shuffle(list).slice(0, take)) sample.push({ ...it, category: name })
+    }
 }
 // 按大类顺序排列，便于逐类看
-const order = new Map(categories.map((c, i) => [c.name, i] as const));
-sample.sort((a, b) => (order.get(a.category) ?? 0) - (order.get(b.category) ?? 0));
+const order = new Map(categories.map((c, i) => [c.name, i] as const))
+sample.sort((a, b) => (order.get(a.category) ?? 0) - (order.get(b.category) ?? 0))
 
-const runId = `spotcheck-${(report.generatedAt ?? new Date().toISOString()).slice(0, 19)}-${seed}`;
+const runId = `spotcheck-${(report.generatedAt ?? new Date().toISOString()).slice(0, 19)}-${seed}`
 /** 期望落点候选：报告自带的全库目录 + 抽样条目的当前路径（旧报告没有 folders 时仍可用） */
 const folderCatalog = [...new Set([...(report.folders ?? []), ...items.map(currentPathOf)])]
-  .map(normPath)
-  .filter((p) => p.length > 0)
-  .sort((a, b) => a.localeCompare(b, "zh-CN"));
+    .map(normPath)
+    .filter(p => p.length > 0)
+    .sort((a, b) => a.localeCompare(b, 'zh-CN'))
 const payload = {
-  meta: {
-    source: report.source ?? "",
-    model: report.model ?? "",
-    auditModel: report.auditModel ?? "",
-    categoryCount: report.categoryCount ?? 0,
-    planned: report.planned ?? 0,
-    topLevelCount: report.topLevelCount ?? 0,
-    generatedAt: report.generatedAt ?? "",
-    perCategory,
-    seed,
-    runId,
-    excludedSensitive,
-    totalItems: report.items.length,
-    sampled: sample.length,
-  },
-  folders: folderCatalog,
-  categories,
-  items: sample,
-};
-const json = JSON.stringify(payload).replace(/</g, "\\u003c");
+    meta: {
+        source: report.source ?? '',
+        model: report.model ?? '',
+        auditModel: report.auditModel ?? '',
+        categoryCount: report.categoryCount ?? 0,
+        planned: report.planned ?? 0,
+        topLevelCount: report.topLevelCount ?? 0,
+        generatedAt: report.generatedAt ?? '',
+        perCategory,
+        seed,
+        runId,
+        excludedSensitive,
+        totalItems: report.items.length,
+        sampled: sample.length,
+    },
+    folders: folderCatalog,
+    categories,
+    items: sample,
+}
+const json = JSON.stringify(payload).replace(/</g, '\\u003c')
 
 const html = `<!doctype html>
 <html lang="zh-CN">
@@ -429,10 +433,10 @@ $("folder-options").innerHTML = (DATA.folders || []).map((p) => '<option value="
 renderMeta(); renderStats(); renderChips(); renderList();
 </script>
 </body>
-</html>`;
+</html>`
 
-writeFileSync(output, html);
+writeFileSync(output, html)
 console.log(
-  `[spotcheck] 写入 ${output} · 抽样 ${sample.length}/${items.length} 条（剔除敏感 ${excludedSensitive} 条） · ` +
-    `${categories.length} 个大类 · 每类 ${perCategory} 条 · seed=${seed}`,
-);
+    `[spotcheck] 写入 ${output} · 抽样 ${sample.length}/${items.length} 条（剔除敏感 ${excludedSensitive} 条） · ` +
+        `${categories.length} 个大类 · 每类 ${perCategory} 条 · seed=${seed}`,
+)
