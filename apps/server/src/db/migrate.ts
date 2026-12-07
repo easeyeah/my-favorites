@@ -7,17 +7,17 @@
  *    `VACUUM INTO 'file'` —— 在 WAL 活跃下产出一致性快照（写事务级一致，含 WAL 内容）。
  *  - 旧库升级路径：基线 schema（M1 一次性 migrate()）= 版本 1；此后每个变更一个版本。
  */
-import type { DatabaseSync } from "node:sqlite";
-import { mkdirSync, existsSync, copyFileSync, rmSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
-import path from "node:path";
-import { canonicalizeUrl } from "@mf/shared";
+import type { DatabaseSync } from 'node:sqlite'
+import { mkdirSync, existsSync, copyFileSync, rmSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { canonicalizeUrl } from '@mf/shared'
 
 /** 迁移步骤：version 单调递增；name 进日志；up 只前进 */
 export interface Migration {
-  version: number;
-  name: string;
-  up: (db: DatabaseSync) => void;
+    version: number
+    name: string
+    up: (db: DatabaseSync) => void
 }
 
 /**
@@ -26,10 +26,10 @@ export interface Migration {
  * 用 CREATE TABLE IF NOT EXISTS 幂等重放，不破坏现有数据。
  */
 export const BASELINE_MIGRATION: Migration = {
-  version: 1,
-  name: "baseline_m1_m2_m3",
-  up: (db) => {
-    db.exec(`
+    version: 1,
+    name: 'baseline_m1_m2_m3',
+    up: db => {
+        db.exec(`
       CREATE TABLE IF NOT EXISTS folders (
         id TEXT PRIMARY KEY, parent_id TEXT, name TEXT NOT NULL,
         sort INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'user',
@@ -91,24 +91,24 @@ export const BASELINE_MIGRATION: Migration = {
         purpose_models TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    `);
-    // 原增量列（对旧库幂等）
-    const addColumn = (table: string, column: string, decl: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-      }
-    };
-    addColumn("nav_site", "template", "TEXT NOT NULL DEFAULT 'grid'");
-    addColumn("nav_site", "password_hash", "TEXT");
-    addColumn("bookmarks", "is_private", "INTEGER NOT NULL DEFAULT 0");
-    addColumn("content_cache", "embedding", "TEXT");
-    // 内置隐私域名（幂等重放）
-    const builtin = ["*.bank", "*.local", "localhost", "127.0.0.1", "icloud.com", "alipay.com", "tenpay.com"];
-    const ins = db.prepare("INSERT OR IGNORE INTO privacy_domain (pattern, builtin) VALUES (?, 1)");
-    for (const p of builtin) ins.run(p);
-  },
-};
+    `)
+        // 原增量列（对旧库幂等）
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+            }
+        }
+        addColumn('nav_site', 'template', "TEXT NOT NULL DEFAULT 'grid'")
+        addColumn('nav_site', 'password_hash', 'TEXT')
+        addColumn('bookmarks', 'is_private', 'INTEGER NOT NULL DEFAULT 0')
+        addColumn('content_cache', 'embedding', 'TEXT')
+        // 内置隐私域名（幂等重放）
+        const builtin = ['*.bank', '*.local', 'localhost', '127.0.0.1', 'icloud.com', 'alipay.com', 'tenpay.com']
+        const ins = db.prepare('INSERT OR IGNORE INTO privacy_domain (pattern, builtin) VALUES (?, 1)')
+        for (const p of builtin) ins.run(p)
+    },
+}
 
 /**
  * 版本 2：A3-2/A3-5 整理提案与软归档支撑。
@@ -117,22 +117,22 @@ export const BASELINE_MIGRATION: Migration = {
  *  - bookmarks 增加 content_revision（A3-4 冲突检测：用户手改 bump）。
  */
 export const MIGRATION_V2_SOFT_ARCHIVE: Migration = {
-  version: 2,
-  name: "organize_revision_and_soft_archive",
-  up: (db) => {
-    const addColumn = (table: string, column: string, decl: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-      }
-    };
-    addColumn("bookmarks", "archived_into", "TEXT"); // 软归档指向保留方 bookmark id（NULL=正常）
-    addColumn("bookmarks", "content_revision", "INTEGER NOT NULL DEFAULT 1"); // 用户手改/内容变更计数
-    addColumn("organize_session", "base_state", "TEXT"); // 提案生成时各书签 {id: folder_id} 快照
-    addColumn("organize_session", "base_revisions", "TEXT"); // 提案生成时 {id: content_revision}
-    // 软归档书签不出现在常规列表/导航（部分索引，查询用 WHERE archived_into IS NULL）
-  },
-};
+    version: 2,
+    name: 'organize_revision_and_soft_archive',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+            }
+        }
+        addColumn('bookmarks', 'archived_into', 'TEXT') // 软归档指向保留方 bookmark id（NULL=正常）
+        addColumn('bookmarks', 'content_revision', 'INTEGER NOT NULL DEFAULT 1') // 用户手改/内容变更计数
+        addColumn('organize_session', 'base_state', 'TEXT') // 提案生成时各书签 {id: folder_id} 快照
+        addColumn('organize_session', 'base_revisions', 'TEXT') // 提案生成时 {id: content_revision}
+        // 软归档书签不出现在常规列表/导航（部分索引，查询用 WHERE archived_into IS NULL）
+    },
+}
 
 /**
  * 版本 3：A2 身份映射与持久化待执行操作。
@@ -140,10 +140,10 @@ export const MIGRATION_V2_SOFT_ARCHIVE: Migration = {
  *  - 浏览器待执行操作队列（pending_browser_ops：镜像模式 D20 的持久待执行记录）。
  */
 export const MIGRATION_V3_IDENTITY: Migration = {
-  version: 3,
-  name: "device_identity_and_pending_ops",
-  up: (db) => {
-    db.exec(`
+    version: 3,
+    name: 'device_identity_and_pending_ops',
+    up: db => {
+        db.exec(`
       CREATE TABLE IF NOT EXISTS device (
         device_id TEXT PRIMARY KEY,
         label TEXT,
@@ -172,9 +172,9 @@ export const MIGRATION_V3_IDENTITY: Migration = {
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_pending_status ON pending_browser_ops(status);
-    `);
-  },
-};
+    `)
+    },
+}
 
 /**
  * 版本 4：DEV-13 保守 URL 查重键（规则 v2）迁移。
@@ -182,65 +182,65 @@ export const MIGRATION_V3_IDENTITY: Migration = {
  *  - 用 raw URL 重算全部存量键；碰撞/无法解析的行保留旧键并出报告（不 DELETE/不覆盖）。
  */
 export const MIGRATION_V4_URL_KEYS: Migration = {
-  version: 4,
-  name: "conservative_url_keys",
-  up: (db) => {
-    const addColumn = (table: string, column: string, decl: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-      }
-    };
-    addColumn("bookmarks", "url_key_version", "INTEGER NOT NULL DEFAULT 1");
+    version: 4,
+    name: 'conservative_url_keys',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+            }
+        }
+        addColumn('bookmarks', 'url_key_version', 'INTEGER NOT NULL DEFAULT 1')
 
-    // {canonical URL} → 首个申请该键的书签 id；后续同键行视为碰撞
-    const claimed = new Map<string, string>();
-    const collisions: Array<{ id: string; url_raw: string; keptKey: string; newKey: string }> = [];
-    const invalid: Array<{ id: string; url_raw: string }> = [];
-    const rows = db
-      .prepare("SELECT id, url_raw, url_canonical FROM bookmarks ORDER BY created_at, id")
-      .all() as Array<{ id: string; url_raw: string; url_canonical: string }>;
-    const update = db.prepare("UPDATE bookmarks SET url_canonical = ?, url_key_version = 2 WHERE id = ?");
-    const report: Record<string, unknown> = { scanned: rows.length, recomputed: 0, collisions: [], invalid: [] };
-    for (const r of rows) {
-      let newKey: string | null = null;
-      try {
-        // 直接复用 @mf/shared canonicalizeUrl（同步纯函数，静态 import 即可）——
-        // 迁移产物必须与运行时入库键逐字节一致，内联复制曾与 v2 漂移（缺编码归一）导致静默重复。
-        newKey = canonicalizeUrl(r.url_raw)?.canonical ?? null;
-      } catch {
-        newKey = null;
-      }
-      if (!newKey) {
-        invalid.push({ id: r.id, url_raw: r.url_raw });
-        continue;
-      }
-      if (newKey === r.url_canonical) {
-        update.run(r.url_canonical, r.id); // 键未变，仅补版本标记
-        continue;
-      }
-      const owner = claimed.get(newKey);
-      if (owner !== undefined && owner !== r.id) {
-        // 碰撞：保留全部实体，后到者维持旧键（查重可能漏合并，绝不删除/覆盖）
-        collisions.push({ id: r.id, url_raw: r.url_raw, keptKey: r.url_canonical, newKey });
-        continue;
-      }
-      claimed.set(newKey, r.id);
-      update.run(newKey, r.id);
-      report.recomputed = ((report.recomputed as number) ?? 0) + 1;
-    }
-    report.collisions = collisions;
-    report.invalid = invalid;
-    if (collisions.length > 0 || invalid.length > 0) {
-      db.prepare("INSERT INTO maintenance_report (id, type, findings, created_at) VALUES (?,?,?,?)").run(
-        crypto.randomUUID(),
-        "url_key_migration",
-        JSON.stringify(report),
-        new Date().toISOString(),
-      );
-    }
-  },
-};
+        // {canonical URL} → 首个申请该键的书签 id；后续同键行视为碰撞
+        const claimed = new Map<string, string>()
+        const collisions: Array<{ id: string; url_raw: string; keptKey: string; newKey: string }> = []
+        const invalid: Array<{ id: string; url_raw: string }> = []
+        const rows = db
+            .prepare('SELECT id, url_raw, url_canonical FROM bookmarks ORDER BY created_at, id')
+            .all() as Array<{ id: string; url_raw: string; url_canonical: string }>
+        const update = db.prepare('UPDATE bookmarks SET url_canonical = ?, url_key_version = 2 WHERE id = ?')
+        const report: Record<string, unknown> = { scanned: rows.length, recomputed: 0, collisions: [], invalid: [] }
+        for (const r of rows) {
+            let newKey: string | null = null
+            try {
+                // 直接复用 @mf/shared canonicalizeUrl（同步纯函数，静态 import 即可）——
+                // 迁移产物必须与运行时入库键逐字节一致，内联复制曾与 v2 漂移（缺编码归一）导致静默重复。
+                newKey = canonicalizeUrl(r.url_raw)?.canonical ?? null
+            } catch {
+                newKey = null
+            }
+            if (!newKey) {
+                invalid.push({ id: r.id, url_raw: r.url_raw })
+                continue
+            }
+            if (newKey === r.url_canonical) {
+                update.run(r.url_canonical, r.id) // 键未变，仅补版本标记
+                continue
+            }
+            const owner = claimed.get(newKey)
+            if (owner !== undefined && owner !== r.id) {
+                // 碰撞：保留全部实体，后到者维持旧键（查重可能漏合并，绝不删除/覆盖）
+                collisions.push({ id: r.id, url_raw: r.url_raw, keptKey: r.url_canonical, newKey })
+                continue
+            }
+            claimed.set(newKey, r.id)
+            update.run(newKey, r.id)
+            report.recomputed = ((report.recomputed as number) ?? 0) + 1
+        }
+        report.collisions = collisions
+        report.invalid = invalid
+        if (collisions.length > 0 || invalid.length > 0) {
+            db.prepare('INSERT INTO maintenance_report (id, type, findings, created_at) VALUES (?,?,?,?)').run(
+                crypto.randomUUID(),
+                'url_key_migration',
+                JSON.stringify(report),
+                new Date().toISOString(),
+            )
+        }
+    },
+}
 
 /**
  * 版本 5：DEV-01 导航站显式发布集合。
@@ -248,28 +248,28 @@ export const MIGRATION_V4_URL_KEYS: Migration = {
  *  - 显式发布集合表（站点 × 目录 / 站点 × 书签），公开页只渲染集合内元数据。
  */
 export const MIGRATION_V5_NAV_PUBLICATION: Migration = {
-  version: 5,
-  name: "nav_site_publication_scope",
-  up: (db) => {
-    const addColumn = (table: string, column: string, decl: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-      }
-    };
-    addColumn("nav_site", "published", "INTEGER NOT NULL DEFAULT 0");
-    addColumn("nav_site", "revision", "INTEGER NOT NULL DEFAULT 1");
-    addColumn("nav_site", "updated_at", "TEXT");
-    db.exec(`
+    version: 5,
+    name: 'nav_site_publication_scope',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+            }
+        }
+        addColumn('nav_site', 'published', 'INTEGER NOT NULL DEFAULT 0')
+        addColumn('nav_site', 'revision', 'INTEGER NOT NULL DEFAULT 1')
+        addColumn('nav_site', 'updated_at', 'TEXT')
+        db.exec(`
       CREATE TABLE IF NOT EXISTS nav_site_folder (
         slug TEXT NOT NULL, folder_id TEXT NOT NULL, PRIMARY KEY (slug, folder_id)
       );
       CREATE TABLE IF NOT EXISTS nav_site_bookmark (
         slug TEXT NOT NULL, bookmark_id TEXT NOT NULL, PRIMARY KEY (slug, bookmark_id)
       );
-    `);
-  },
-};
+    `)
+    },
+}
 
 /**
  * 版本 6：DEV-05 令牌加固。
@@ -278,34 +278,32 @@ export const MIGRATION_V5_NAV_PUBLICATION: Migration = {
  *  - 存量明文 token 迁移为摘要（备份中不再存在可用 bearer 明文）。
  */
 export const MIGRATION_V6_TOKEN_HARDENING: Migration = {
-  version: 6,
-  name: "token_digest_and_lifecycle",
-  up: (db) => {
-    const addColumn = (table: string, column: string, decl: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-      }
-    };
-    addColumn("tokens", "token_id", "TEXT");
-    addColumn("tokens", "token_hash", "TEXT");
-    addColumn("tokens", "expires_at", "TEXT");
-    addColumn("tokens", "revoked_at", "TEXT");
-    addColumn("tokens", "last_used_at", "TEXT");
-    db.exec("CREATE INDEX IF NOT EXISTS idx_tokens_hash ON tokens(token_hash);");
-    db.exec("CREATE INDEX IF NOT EXISTS idx_tokens_id ON tokens(token_id);");
-    // 存量明文 → 摘要（不可逆；旧 bearer 立即失效，用户需重新登录——升级说明记录）
-    const rows = db
-      .prepare("SELECT token FROM tokens WHERE token_hash IS NULL")
-      .all() as Array<{ token: string }>;
-    const upd = db.prepare("UPDATE tokens SET token_id = ?, token_hash = ?, token = 'migrated' WHERE token = ?");
-    for (const r of rows) {
-      const id = crypto.randomUUID();
-      const digest = createHash("sha256").update(r.token).digest("hex");
-      upd.run(id, digest, r.token);
-    }
-  },
-};
+    version: 6,
+    name: 'token_digest_and_lifecycle',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+            }
+        }
+        addColumn('tokens', 'token_id', 'TEXT')
+        addColumn('tokens', 'token_hash', 'TEXT')
+        addColumn('tokens', 'expires_at', 'TEXT')
+        addColumn('tokens', 'revoked_at', 'TEXT')
+        addColumn('tokens', 'last_used_at', 'TEXT')
+        db.exec('CREATE INDEX IF NOT EXISTS idx_tokens_hash ON tokens(token_hash);')
+        db.exec('CREATE INDEX IF NOT EXISTS idx_tokens_id ON tokens(token_id);')
+        // 存量明文 → 摘要（不可逆；旧 bearer 立即失效，用户需重新登录——升级说明记录）
+        const rows = db.prepare('SELECT token FROM tokens WHERE token_hash IS NULL').all() as Array<{ token: string }>
+        const upd = db.prepare("UPDATE tokens SET token_id = ?, token_hash = ?, token = 'migrated' WHERE token = ?")
+        for (const r of rows) {
+            const id = crypto.randomUUID()
+            const digest = createHash('sha256').update(r.token).digest('hex')
+            upd.run(id, digest, r.token)
+        }
+    },
+}
 
 /**
  * 版本 7：DEV-08 撤销即新版本 + DEV-03 快照清理待办台账。
@@ -313,24 +311,24 @@ export const MIGRATION_V6_TOKEN_HARDENING: Migration = {
  *  - pending_snapshot_deletions：文件删除失败保留待清理记录（不"删索引即成功"）。
  */
 export const MIGRATION_V7_UNDO_AND_PURGE_LEDGER: Migration = {
-  version: 7,
-  name: "undo_version_and_purge_ledger",
-  up: (db) => {
-    const addColumn = (table: string, column: string, decl: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-      }
-    };
-    addColumn("organize_version", "reverts_version_id", "TEXT");
-    addColumn("organize_version", "kind", "TEXT NOT NULL DEFAULT 'apply'");
-    db.exec(`
+    version: 7,
+    name: 'undo_version_and_purge_ledger',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+            }
+        }
+        addColumn('organize_version', 'reverts_version_id', 'TEXT')
+        addColumn('organize_version', 'kind', "TEXT NOT NULL DEFAULT 'apply'")
+        db.exec(`
       CREATE TABLE IF NOT EXISTS pending_snapshot_deletions (
         id TEXT PRIMARY KEY, path TEXT NOT NULL, reason TEXT NOT NULL, attempted_at TEXT NOT NULL
       );
-    `);
-  },
-};
+    `)
+    },
+}
 
 /**
  * 版本 8：原型补齐底座（2026-11-20）。
@@ -342,20 +340,20 @@ export const MIGRATION_V7_UNDO_AND_PURGE_LEDGER: Migration = {
  *  - bookmark_click：应用内点击计数（D29 最常访问数据源）。
  */
 export const MIGRATION_V8_PROTO_BASE: Migration = {
-  version: 8,
-  name: "proto_feature_base",
-  up: (db) => {
-    const addColumn = (table: string, column: string, decl: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-      }
-    };
-    addColumn("bookmarks", "site_type", "TEXT");
-    addColumn("bookmarks", "suspect_streak", "INTEGER NOT NULL DEFAULT 0");
-    addColumn("bookmarks", "last_fail_reason", "TEXT");
-    addColumn("nav_site", "config", "TEXT");
-    db.exec(`
+    version: 8,
+    name: 'proto_feature_base',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+            }
+        }
+        addColumn('bookmarks', 'site_type', 'TEXT')
+        addColumn('bookmarks', 'suspect_streak', 'INTEGER NOT NULL DEFAULT 0')
+        addColumn('bookmarks', 'last_fail_reason', 'TEXT')
+        addColumn('nav_site', 'config', 'TEXT')
+        db.exec(`
       CREATE TABLE IF NOT EXISTS hook (
         id TEXT PRIMARY KEY, label TEXT NOT NULL, url TEXT NOT NULL,
         events TEXT NOT NULL DEFAULT '[]', secret TEXT, granularity TEXT NOT NULL DEFAULT 'meta',
@@ -371,9 +369,9 @@ export const MIGRATION_V8_PROTO_BASE: Migration = {
         bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks(id) ON DELETE CASCADE,
         clicks INTEGER NOT NULL DEFAULT 0, last_at TEXT NOT NULL
       );
-    `);
-  },
-};
+    `)
+    },
+}
 
 /**
  * 版本 9：操作审计日志（D58，2026-11-21）。
@@ -385,10 +383,10 @@ export const MIGRATION_V8_PROTO_BASE: Migration = {
  *  - 保留策略在 store.pruneRetention（每日 + 启动时裁剪，audit_log 保最近 1000 条）。
  */
 export const MIGRATION_V9_AUDIT_LOG: Migration = {
-  version: 9,
-  name: "audit_log",
-  up: (db) => {
-    db.exec(`
+    version: 9,
+    name: 'audit_log',
+    up: db => {
+        db.exec(`
       CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         kind TEXT NOT NULL,
@@ -396,9 +394,9 @@ export const MIGRATION_V9_AUDIT_LOG: Migration = {
         source TEXT,
         created_at TEXT NOT NULL
       );
-    `);
-  },
-};
+    `)
+    },
+}
 
 /**
  * 版本 10：资料库（D61，2026-11-21）。
@@ -410,30 +408,30 @@ export const MIGRATION_V9_AUDIT_LOG: Migration = {
  *  - 存量回灌：启动时一次性纯本地分类回灌（materials.ts backfillMaterials，零网络零封面）。
  */
 export const MIGRATION_V10_MATERIAL: Migration = {
-  version: 10,
-  name: "material_library",
-  up: (db) => {
-    // DDL 逐条以 prepared statement 执行（等价于一次性 exec；迁移框架 up 内不得拼接用户输入）
-    const statements = [
-      "CREATE TABLE IF NOT EXISTS material (",
-      "  id TEXT PRIMARY KEY,",
-      "  bookmark_id TEXT NOT NULL UNIQUE REFERENCES bookmarks(id) ON DELETE CASCADE,",
-      "  type TEXT NOT NULL,",
-      "  status TEXT NOT NULL DEFAULT 'active',",
-      "  cover_path TEXT,",
-      "  cover_mime TEXT,",
-      "  cover_size INTEGER,",
-      "  cover_url TEXT,",
-      "  meta TEXT NOT NULL DEFAULT '{}',",
-      "  signals TEXT NOT NULL DEFAULT '[]',",
-      "  created_at TEXT NOT NULL,",
-      "  updated_at TEXT NOT NULL",
-      ");",
-    ];
-    db.prepare(statements.join("\n")).run();
-    db.prepare("CREATE INDEX IF NOT EXISTS idx_material_type ON material(type, status)").run();
-  },
-};
+    version: 10,
+    name: 'material_library',
+    up: db => {
+        // DDL 逐条以 prepared statement 执行（等价于一次性 exec；迁移框架 up 内不得拼接用户输入）
+        const statements = [
+            'CREATE TABLE IF NOT EXISTS material (',
+            '  id TEXT PRIMARY KEY,',
+            '  bookmark_id TEXT NOT NULL UNIQUE REFERENCES bookmarks(id) ON DELETE CASCADE,',
+            '  type TEXT NOT NULL,',
+            "  status TEXT NOT NULL DEFAULT 'active',",
+            '  cover_path TEXT,',
+            '  cover_mime TEXT,',
+            '  cover_size INTEGER,',
+            '  cover_url TEXT,',
+            "  meta TEXT NOT NULL DEFAULT '{}',",
+            "  signals TEXT NOT NULL DEFAULT '[]',",
+            '  created_at TEXT NOT NULL,',
+            '  updated_at TEXT NOT NULL',
+            ');',
+        ]
+        db.prepare(statements.join('\n')).run()
+        db.prepare('CREATE INDEX IF NOT EXISTS idx_material_type ON material(type, status)').run()
+    },
+}
 
 /**
  * 版本 11：资料库自有 AI 分类体系（D65，2026-11-21）。
@@ -442,15 +440,15 @@ export const MIGRATION_V10_MATERIAL: Migration = {
  *  - 存量回灌：pipeline.backfillCategories 涓流分类（复用摘要 LLM 调用形态，≤5 条/轮）。
  */
 export const MIGRATION_V11_MATERIAL_CATEGORY: Migration = {
-  version: 11,
-  name: "material_category",
-  up: (db) => {
-    const cols = db.prepare("PRAGMA table_info(material)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "category")) {
-      db.prepare("ALTER TABLE material ADD COLUMN category TEXT").run();
-    }
-  },
-};
+    version: 11,
+    name: 'material_category',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(material)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'category')) {
+            db.prepare('ALTER TABLE material ADD COLUMN category TEXT').run()
+        }
+    },
+}
 
 /**
  * 版本 12：多形态账号内核（D67，2026-11-21）。
@@ -462,10 +460,10 @@ export const MIGRATION_V11_MATERIAL_CATEGORY: Migration = {
  *  主库承载 users/令牌/部署级设置/认证审计/公开索引——仓储层 SQL 零改写。
  */
 export const MIGRATION_V12_MULTIUSER: Migration = {
-  version: 12,
-  name: "multiuser_accounts",
-  up: (db) => {
-    db.exec(`
+    version: 12,
+    name: 'multiuser_accounts',
+    up: db => {
+        db.exec(`
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -478,17 +476,17 @@ export const MIGRATION_V12_MULTIUSER: Migration = {
         user_id TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
-    `);
-    const cols = db.prepare("PRAGMA table_info(tokens)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "user_id")) {
-      db.prepare("ALTER TABLE tokens ADD COLUMN user_id TEXT").run();
-    }
-    db.prepare("UPDATE tokens SET user_id = 'self' WHERE user_id IS NULL").run();
-    db.prepare(
-      "INSERT OR IGNORE INTO public_slugs (slug, user_id, updated_at) SELECT slug, 'self', ? FROM nav_site WHERE published = 1",
-    ).run(new Date().toISOString());
-  },
-};
+    `)
+        const cols = db.prepare('PRAGMA table_info(tokens)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'user_id')) {
+            db.prepare('ALTER TABLE tokens ADD COLUMN user_id TEXT').run()
+        }
+        db.prepare("UPDATE tokens SET user_id = 'self' WHERE user_id IS NULL").run()
+        db.prepare(
+            "INSERT OR IGNORE INTO public_slugs (slug, user_id, updated_at) SELECT slug, 'self', ? FROM nav_site WHERE published = 1",
+        ).run(new Date().toISOString())
+    },
+}
 
 /**
  * 版本 13：统一部署的系统管理（D73，2026-11-22）。
@@ -497,39 +495,39 @@ export const MIGRATION_V12_MULTIUSER: Migration = {
  *  既有纯注册部署若没有 owner，最早注册者提升为管理员，避免升级后无人能进系统管理。
  */
 export const MIGRATION_V13_SYSTEM_ADMIN: Migration = {
-  version: 13,
-  name: "system_admin_and_user_status",
-  up: (db) => {
-    const cols = db.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "role")) {
-      db.prepare("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'").run();
-    }
-    if (!cols.some((c) => c.name === "disabled_at")) {
-      db.prepare("ALTER TABLE users ADD COLUMN disabled_at TEXT").run();
-    }
-    db.prepare("UPDATE users SET role = 'admin' WHERE id = 'self'").run();
-    db.prepare(
-      `UPDATE users SET role = 'admin'
+    version: 13,
+    name: 'system_admin_and_user_status',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'role')) {
+            db.prepare("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'").run()
+        }
+        if (!cols.some(c => c.name === 'disabled_at')) {
+            db.prepare('ALTER TABLE users ADD COLUMN disabled_at TEXT').run()
+        }
+        db.prepare("UPDATE users SET role = 'admin' WHERE id = 'self'").run()
+        db.prepare(
+            `UPDATE users SET role = 'admin'
        WHERE id = (SELECT id FROM users ORDER BY created_at, id LIMIT 1)
          AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')`,
-    ).run();
-  },
-};
+        ).run()
+    },
+}
 
 /**
  * v14（D77 分类自检）：inbox_state.reviewed_at——自动归位条目的一次性复核标记。
  * 复核（kept/moved）即终结，防 LLM 非确定性来回振荡；NULL=待复核（ patrol 候选）。
  */
 export const MIGRATION_V14_PLACEMENT_REVIEW: Migration = {
-  version: 14,
-  name: "placement_review",
-  up: (db) => {
-    const cols = db.prepare("PRAGMA table_info(inbox_state)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "reviewed_at")) {
-      db.prepare("ALTER TABLE inbox_state ADD COLUMN reviewed_at TEXT").run();
-    }
-  },
-};
+    version: 14,
+    name: 'placement_review',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(inbox_state)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'reviewed_at')) {
+            db.prepare('ALTER TABLE inbox_state ADD COLUMN reviewed_at TEXT').run()
+        }
+    },
+}
 
 /**
  * v15（D81 同步协议整改，评审 §3-A/C/D）：
@@ -541,10 +539,10 @@ export const MIGRATION_V14_PLACEMENT_REVIEW: Migration = {
  *  - sync_meta.generation：库代际标识——DB 恢复/替换后游标失效判定（reset_required 协议）。
  */
 export const MIGRATION_V15_SYNC_PROTOCOL: Migration = {
-  version: 15,
-  name: "sync_protocol",
-  up: (db) => {
-    db.exec(`
+    version: 15,
+    name: 'sync_protocol',
+    up: db => {
+        db.exec(`
       CREATE TABLE IF NOT EXISTS folder_identity (
         device_id TEXT NOT NULL,
         browser_folder_id TEXT NOT NULL,
@@ -560,18 +558,18 @@ export const MIGRATION_V15_SYNC_PROTOCOL: Migration = {
         created_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    `);
-    const folderCols = db.prepare("PRAGMA table_info(folders)").all() as Array<{ name: string }>;
-    if (!folderCols.some((c) => c.name === "root")) {
-      db.prepare("ALTER TABLE folders ADD COLUMN root TEXT NOT NULL DEFAULT 'bar'").run();
-    }
-    const deviceCols = db.prepare("PRAGMA table_info(device)").all() as Array<{ name: string }>;
-    if (!deviceCols.some((c) => c.name === "sync_enabled")) {
-      db.prepare("ALTER TABLE device ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 0").run();
-    }
-    db.prepare("INSERT OR IGNORE INTO sync_meta (key, value) VALUES ('generation', ?)").run(randomUUID());
-  },
-};
+    `)
+        const folderCols = db.prepare('PRAGMA table_info(folders)').all() as Array<{ name: string }>
+        if (!folderCols.some(c => c.name === 'root')) {
+            db.prepare("ALTER TABLE folders ADD COLUMN root TEXT NOT NULL DEFAULT 'bar'").run()
+        }
+        const deviceCols = db.prepare('PRAGMA table_info(device)').all() as Array<{ name: string }>
+        if (!deviceCols.some(c => c.name === 'sync_enabled')) {
+            db.prepare('ALTER TABLE device ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 0').run()
+        }
+        db.prepare("INSERT OR IGNORE INTO sync_meta (key, value) VALUES ('generation', ?)").run(randomUUID())
+    },
+}
 
 /**
  * v16（D81 复核 SYNC-R04/R05）：folders.rev——目录修订号。
@@ -580,15 +578,15 @@ export const MIGRATION_V15_SYNC_PROTOCOL: Migration = {
  *  服务端据此检测「响应丢失后重放的过期操作」——不覆盖后续修改（不宣称后发生效）。
  */
 export const MIGRATION_V16_FOLDER_REVISION: Migration = {
-  version: 16,
-  name: "folder_revision",
-  up: (db) => {
-    const cols = db.prepare("PRAGMA table_info(folders)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "rev")) {
-      db.prepare("ALTER TABLE folders ADD COLUMN rev INTEGER NOT NULL DEFAULT 0").run();
-    }
-  },
-};
+    version: 16,
+    name: 'folder_revision',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(folders)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'rev')) {
+            db.prepare('ALTER TABLE folders ADD COLUMN rev INTEGER NOT NULL DEFAULT 0').run()
+        }
+    },
+}
 
 /**
  * v17（D91 收纳盒自动转资料）：
@@ -601,21 +599,21 @@ export const MIGRATION_V16_FOLDER_REVISION: Migration = {
  *  - inbox_state.convert_version_id：本条转资料所属版本（收纳盒去向行「撤销」直达转换版本）。
  */
 export const MIGRATION_V17_MATERIAL_CONVERT: Migration = {
-  version: 17,
-  name: "material_convert",
-  up: (db) => {
-    const bookmarkCols = db.prepare("PRAGMA table_info(bookmarks)").all() as Array<{ name: string }>;
-    for (const [column, declaration] of [
-      ["materialized_at", "TEXT"],
-      ["materialized_from_folder_id", "TEXT"],
-      ["materialized_generation", "INTEGER NOT NULL DEFAULT 0"],
-      ["materialized_version_id", "TEXT"],
-    ]) {
-      if (!bookmarkCols.some((c) => c.name === column)) {
-        db.prepare(`ALTER TABLE bookmarks ADD COLUMN ${column} ${declaration}`).run();
-      }
-    }
-    db.exec(`
+    version: 17,
+    name: 'material_convert',
+    up: db => {
+        const bookmarkCols = db.prepare('PRAGMA table_info(bookmarks)').all() as Array<{ name: string }>
+        for (const [column, declaration] of [
+            ['materialized_at', 'TEXT'],
+            ['materialized_from_folder_id', 'TEXT'],
+            ['materialized_generation', 'INTEGER NOT NULL DEFAULT 0'],
+            ['materialized_version_id', 'TEXT'],
+        ]) {
+            if (!bookmarkCols.some(c => c.name === column)) {
+                db.prepare(`ALTER TABLE bookmarks ADD COLUMN ${column} ${declaration}`).run()
+            }
+        }
+        db.exec(`
       CREATE TABLE IF NOT EXISTS material_conversion_candidate (
         bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks(id) ON DELETE CASCADE,
         entry_id TEXT NOT NULL,
@@ -632,17 +630,17 @@ export const MIGRATION_V17_MATERIAL_CONVERT: Migration = {
       );
       CREATE INDEX IF NOT EXISTS idx_conversion_candidate_pending
         ON material_conversion_candidate(state, next_attempt_at);
-    `);
-    const versionCols = db.prepare("PRAGMA table_info(organize_version)").all() as Array<{ name: string }>;
-    if (!versionCols.some((c) => c.name === "label")) {
-      db.prepare("ALTER TABLE organize_version ADD COLUMN label TEXT").run();
-    }
-    const inboxCols = db.prepare("PRAGMA table_info(inbox_state)").all() as Array<{ name: string }>;
-    if (!inboxCols.some((c) => c.name === "convert_version_id")) {
-      db.prepare("ALTER TABLE inbox_state ADD COLUMN convert_version_id TEXT").run();
-    }
-  },
-};
+    `)
+        const versionCols = db.prepare('PRAGMA table_info(organize_version)').all() as Array<{ name: string }>
+        if (!versionCols.some(c => c.name === 'label')) {
+            db.prepare('ALTER TABLE organize_version ADD COLUMN label TEXT').run()
+        }
+        const inboxCols = db.prepare('PRAGMA table_info(inbox_state)').all() as Array<{ name: string }>
+        if (!inboxCols.some(c => c.name === 'convert_version_id')) {
+            db.prepare('ALTER TABLE inbox_state ADD COLUMN convert_version_id TEXT').run()
+        }
+    },
+}
 
 /**
  * v18（D92 目录整理任务，《书签目录自动整理重设计》）：
@@ -655,10 +653,10 @@ export const MIGRATION_V17_MATERIAL_CONVERT: Migration = {
  *  - organize_version.task_id / task_batch：一次任务的多批版本可聚合展示与整次撤销。
  */
 export const MIGRATION_V18_ORGANIZE_TASK: Migration = {
-  version: 18,
-  name: "organize_task",
-  up: (db) => {
-    db.exec(`
+    version: 18,
+    name: 'organize_task',
+    up: db => {
+        db.exec(`
       CREATE TABLE IF NOT EXISTS organize_task (
         id TEXT PRIMARY KEY,
         request_id TEXT NOT NULL UNIQUE,
@@ -734,19 +732,19 @@ export const MIGRATION_V18_ORGANIZE_TASK: Migration = {
         UNIQUE(task_id, bookmark_id)
       );
       CREATE INDEX IF NOT EXISTS idx_organize_task_item_task ON organize_task_item(task_id, seq);
-    `);
-    const addColumn = (table: string, column: string, declaration: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`).run();
-      }
-    };
-    addColumn("material", "category_revision", "INTEGER NOT NULL DEFAULT 0");
-    addColumn("material", "category_source", "TEXT");
-    addColumn("organize_version", "task_id", "TEXT");
-    addColumn("organize_version", "task_batch", "INTEGER");
-  },
-};
+    `)
+        const addColumn = (table: string, column: string, declaration: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`).run()
+            }
+        }
+        addColumn('material', 'category_revision', 'INTEGER NOT NULL DEFAULT 0')
+        addColumn('material', 'category_source', 'TEXT')
+        addColumn('organize_version', 'task_id', 'TEXT')
+        addColumn('organize_version', 'task_batch', 'INTEGER')
+    },
+}
 
 /**
  * v19（资料判定落库）：
@@ -758,25 +756,25 @@ export const MIGRATION_V18_ORGANIZE_TASK: Migration = {
  *    page_kind_via 记录判定来源通道；正文变更（指纹不匹配）自动失效重新判定。
  */
 export const MIGRATION_V19_MATERIAL_PAGE_VERDICT: Migration = {
-  version: 19,
-  name: "material_page_verdict",
-  up: (db) => {
-    const addColumn = (table: string, column: string, declaration: string): void => {
-      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      if (!cols.some((c) => c.name === column)) {
-        db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`).run();
-      }
-    };
-    addColumn("content_cache", "page_kind", "TEXT");
-    addColumn("content_cache", "page_kind_fingerprint", "TEXT");
-    addColumn("content_cache", "page_kind_confidence", "REAL");
-    addColumn("content_cache", "page_kind_at", "TEXT");
-    addColumn("content_cache", "page_kind_via", "TEXT");
-    db.exec(
-      "CREATE INDEX IF NOT EXISTS idx_content_cache_page_kind ON content_cache(page_kind, page_kind_fingerprint)",
-    );
-  },
-};
+    version: 19,
+    name: 'material_page_verdict',
+    up: db => {
+        const addColumn = (table: string, column: string, declaration: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) {
+                db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`).run()
+            }
+        }
+        addColumn('content_cache', 'page_kind', 'TEXT')
+        addColumn('content_cache', 'page_kind_fingerprint', 'TEXT')
+        addColumn('content_cache', 'page_kind_confidence', 'REAL')
+        addColumn('content_cache', 'page_kind_at', 'TEXT')
+        addColumn('content_cache', 'page_kind_via', 'TEXT')
+        db.exec(
+            'CREATE INDEX IF NOT EXISTS idx_content_cache_page_kind ON content_cache(page_kind, page_kind_fingerprint)',
+        )
+    },
+}
 
 /**
  * v20（D97 智能分类分级路由·第一阶段）：
@@ -789,10 +787,10 @@ export const MIGRATION_V19_MATERIAL_PAGE_VERDICT: Migration = {
  *  - 消费口径：margin（top1−top2）≥ 阈值才直出；成员 <5 的小目录不参与直出。
  */
 export const MIGRATION_V20_EMBED_PROTOTYPE: Migration = {
-  version: 20,
-  name: "embedding_prototype",
-  up: (db) => {
-    db.exec(`
+    version: 20,
+    name: 'embedding_prototype',
+    up: db => {
+        db.exec(`
       CREATE TABLE IF NOT EXISTS bookmark_embedding (
         bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks(id) ON DELETE CASCADE,
         vec TEXT NOT NULL,
@@ -810,9 +808,9 @@ export const MIGRATION_V20_EMBED_PROTOTYPE: Migration = {
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_bookmark_embedding_fingerprint ON bookmark_embedding(input_fingerprint);
-    `);
-  },
-};
+    `)
+    },
+}
 
 /**
  * v21（D100 资料内容判定重写）：
@@ -822,12 +820,12 @@ export const MIGRATION_V20_EMBED_PROTOTYPE: Migration = {
  *  - 旧数据空值 = 旧口径未记理由，不回填；新判定覆写。
  */
 export const MIGRATION_V21_MATERIAL_JUDGE_REASON: Migration = {
-  version: 21,
-  name: "material_judge_reason",
-  up: (db) => {
-    db.exec("ALTER TABLE content_cache ADD COLUMN page_kind_reason TEXT");
-  },
-};
+    version: 21,
+    name: 'material_judge_reason',
+    up: db => {
+        db.exec('ALTER TABLE content_cache ADD COLUMN page_kind_reason TEXT')
+    },
+}
 
 /**
  * v22（D105 失效检测后台任务化）：
@@ -837,10 +835,10 @@ export const MIGRATION_V21_MATERIAL_JUDGE_REASON: Migration = {
  *    （逐条落库天然一致），进程重启后按同一判据续跑，无需任务明细表。
  */
 export const MIGRATION_V22_LINK_CHECK_TASK: Migration = {
-  version: 22,
-  name: "link_check_task",
-  up: (db) => {
-    db.exec(`
+    version: 22,
+    name: 'link_check_task',
+    up: db => {
+        db.exec(`
       CREATE TABLE IF NOT EXISTS link_check_task (
         id TEXT PRIMARY KEY,
         scope_folder_id TEXT,
@@ -857,9 +855,9 @@ export const MIGRATION_V22_LINK_CHECK_TASK: Migration = {
         started_at TEXT NOT NULL,
         finished_at TEXT
       );
-    `);
-  },
-};
+    `)
+    },
+}
 
 /**
  * v23（D110 整库整理任务）：
@@ -868,18 +866,18 @@ export const MIGRATION_V22_LINK_CHECK_TASK: Migration = {
  *  - organize_task.excluded_inbox：整库范围里留在收纳盒、由收纳盒流程处理的条数（目录范围恒为 0）。
  */
 export const MIGRATION_V23_ORGANIZE_TASK_SCOPE: Migration = {
-  version: 23,
-  name: "organize_task_scope",
-  up: (db) => {
-    const cols = db.prepare("PRAGMA table_info(organize_task)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "scope")) {
-      db.prepare("ALTER TABLE organize_task ADD COLUMN scope TEXT NOT NULL DEFAULT 'folder'").run();
-    }
-    if (!cols.some((c) => c.name === "excluded_inbox")) {
-      db.prepare("ALTER TABLE organize_task ADD COLUMN excluded_inbox INTEGER NOT NULL DEFAULT 0").run();
-    }
-  },
-};
+    version: 23,
+    name: 'organize_task_scope',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(organize_task)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'scope')) {
+            db.prepare("ALTER TABLE organize_task ADD COLUMN scope TEXT NOT NULL DEFAULT 'folder'").run()
+        }
+        if (!cols.some(c => c.name === 'excluded_inbox')) {
+            db.prepare('ALTER TABLE organize_task ADD COLUMN excluded_inbox INTEGER NOT NULL DEFAULT 0').run()
+        }
+    },
+}
 
 /**
  * v24（整理预览 · 待评估）：
@@ -890,42 +888,42 @@ export const MIGRATION_V23_ORGANIZE_TASK_SCOPE: Migration = {
  *    方案本体仍是 plan_json：拟新建目录的 rejected / 改名都写在 plan_json 节点上，不加列。
  */
 export const MIGRATION_V24_ORGANIZE_TASK_PREVIEW: Migration = {
-  version: 24,
-  name: "organize_task_preview",
-  up: (db) => {
-    const cols = db.prepare("PRAGMA table_info(organize_task)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "preview")) {
-      db.prepare("ALTER TABLE organize_task ADD COLUMN preview INTEGER NOT NULL DEFAULT 0").run();
-    }
-    if (!cols.some((c) => c.name === "sample_seed")) {
-      db.prepare("ALTER TABLE organize_task ADD COLUMN sample_seed INTEGER").run();
-    }
-    if (!cols.some((c) => c.name === "skip_convert")) {
-      db.prepare("ALTER TABLE organize_task ADD COLUMN skip_convert INTEGER NOT NULL DEFAULT 0").run();
-    }
-    if (!cols.some((c) => c.name === "review_ok")) {
-      db.prepare("ALTER TABLE organize_task ADD COLUMN review_ok INTEGER NOT NULL DEFAULT 0").run();
-    }
-    if (!cols.some((c) => c.name === "review_wrong")) {
-      db.prepare("ALTER TABLE organize_task ADD COLUMN review_wrong INTEGER NOT NULL DEFAULT 0").run();
-    }
-    const itemCols = db.prepare("PRAGMA table_info(organize_task_item)").all() as Array<{ name: string }>;
-    if (!itemCols.some((c) => c.name === "verdict")) {
-      db.prepare("ALTER TABLE organize_task_item ADD COLUMN verdict INTEGER").run();
-    }
-    if (!itemCols.some((c) => c.name === "verdict_at")) {
-      db.prepare("ALTER TABLE organize_task_item ADD COLUMN verdict_at TEXT").run();
-    }
-  },
-};
+    version: 24,
+    name: 'organize_task_preview',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(organize_task)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'preview')) {
+            db.prepare('ALTER TABLE organize_task ADD COLUMN preview INTEGER NOT NULL DEFAULT 0').run()
+        }
+        if (!cols.some(c => c.name === 'sample_seed')) {
+            db.prepare('ALTER TABLE organize_task ADD COLUMN sample_seed INTEGER').run()
+        }
+        if (!cols.some(c => c.name === 'skip_convert')) {
+            db.prepare('ALTER TABLE organize_task ADD COLUMN skip_convert INTEGER NOT NULL DEFAULT 0').run()
+        }
+        if (!cols.some(c => c.name === 'review_ok')) {
+            db.prepare('ALTER TABLE organize_task ADD COLUMN review_ok INTEGER NOT NULL DEFAULT 0').run()
+        }
+        if (!cols.some(c => c.name === 'review_wrong')) {
+            db.prepare('ALTER TABLE organize_task ADD COLUMN review_wrong INTEGER NOT NULL DEFAULT 0').run()
+        }
+        const itemCols = db.prepare('PRAGMA table_info(organize_task_item)').all() as Array<{ name: string }>
+        if (!itemCols.some(c => c.name === 'verdict')) {
+            db.prepare('ALTER TABLE organize_task_item ADD COLUMN verdict INTEGER').run()
+        }
+        if (!itemCols.some(c => c.name === 'verdict_at')) {
+            db.prepare('ALTER TABLE organize_task_item ADD COLUMN verdict_at TEXT').run()
+        }
+    },
+}
 
 export const MIGRATION_V25_TOPIC_CACHE: Migration = {
-  version: 25,
-  name: "topic_verdict_cache",
-  up: (db) => {
-    // D121 主题结论缓存：同指纹（缓存版本+标题+URL+模型）直接复用归纳结论——
-    // 重跑 / 继续 / 引擎修复后的重新生成不再对已判条目重复计费
-    db.exec(`CREATE TABLE IF NOT EXISTS topic_verdict_cache (
+    version: 25,
+    name: 'topic_verdict_cache',
+    up: db => {
+        // D121 主题结论缓存：同指纹（缓存版本+标题+URL+模型）直接复用归纳结论——
+        // 重跑 / 继续 / 引擎修复后的重新生成不再对已判条目重复计费
+        db.exec(`CREATE TABLE IF NOT EXISTS topic_verdict_cache (
       fingerprint TEXT PRIMARY KEY,
       use TEXT NOT NULL,
       topic TEXT NOT NULL,
@@ -933,34 +931,34 @@ export const MIGRATION_V25_TOPIC_CACHE: Migration = {
       confidence REAL NOT NULL DEFAULT 0,
       model TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
-    )`);
-  },
-};
+    )`)
+    },
+}
 
 export const MIGRATION_V26_SENSITIVE_GOVERNANCE: Migration = {
-  version: 26,
-  name: "sensitive_governance",
-  up: (db) => {
-    // D123 用户词表：内置常量之外用户自己增删的词素（host 片段或中文标题词）
-    db.exec(`CREATE TABLE IF NOT EXISTS sensitive_word (
+    version: 26,
+    name: 'sensitive_governance',
+    up: db => {
+        // D123 用户词表：内置常量之外用户自己增删的词素（host 片段或中文标题词）
+        db.exec(`CREATE TABLE IF NOT EXISTS sensitive_word (
       id TEXT PRIMARY KEY,
       pattern TEXT NOT NULL UNIQUE,
       created_at TEXT NOT NULL
-    )`);
-    // D123 拒收负缓存：二分隔离定位到的肇因条目按指纹落库——下次整理不再重发、不再付费
-    db.exec(`CREATE TABLE IF NOT EXISTS llm_reject_cache (
+    )`)
+        // D123 拒收负缓存：二分隔离定位到的肇因条目按指纹落库——下次整理不再重发、不再付费
+        db.exec(`CREATE TABLE IF NOT EXISTS llm_reject_cache (
       fingerprint TEXT PRIMARY KEY,
       model TEXT NOT NULL DEFAULT '',
       reason TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
-    )`);
-    // D123 体检忽略：用户判定「不是敏感内容」的条目，体检不再列出（数据层，本期无列表 UI）
-    db.exec(`CREATE TABLE IF NOT EXISTS sensitive_ignore (
+    )`)
+        // D123 体检忽略：用户判定「不是敏感内容」的条目，体检不再列出（数据层，本期无列表 UI）
+        db.exec(`CREATE TABLE IF NOT EXISTS sensitive_ignore (
       bookmark_id TEXT PRIMARY KEY,
       created_at TEXT NOT NULL
-    )`);
-  },
-};
+    )`)
+    },
+}
 
 /**
  * v27（整理大类体系）：
@@ -969,60 +967,114 @@ export const MIGRATION_V26_SENSITIVE_GOVERNANCE: Migration = {
  *  - 大类骨架本身落 prefs（organize_library_taxonomy），不加表：它是用户级偏好，不是任务数据。
  */
 export const MIGRATION_V27_ORGANIZE_TAXONOMY: Migration = {
-  version: 27,
-  name: "organize_taxonomy",
-  up: (db) => {
-    const cols = db.prepare("PRAGMA table_info(organize_task)").all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "category_count")) {
-      db.prepare("ALTER TABLE organize_task ADD COLUMN category_count INTEGER NOT NULL DEFAULT 0").run();
-    }
-  },
-};
+    version: 27,
+    name: 'organize_taxonomy',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(organize_task)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'category_count')) {
+            db.prepare('ALTER TABLE organize_task ADD COLUMN category_count INTEGER NOT NULL DEFAULT 0').run()
+        }
+    },
+}
+
+/**
+ * v28（用户私有分类模型与自动学习，D129）：
+ *  - classification_signal：只记录用户直接动作与用户接受的整理方案，模型预测不回写为标签。
+ *  - classification_model：每用户最近几个轻量模型版本；active 指针由晋级/回退切换。
+ *  - taxonomy_candidate：聚类候选，建目录仍必须人工确认。
+ */
+export const MIGRATION_V28_USER_CLASSIFICATION: Migration = {
+    version: 28,
+    name: 'user_classification_learning',
+    up: db => {
+        db.exec(`CREATE TABLE IF NOT EXISTS classification_signal (
+      id TEXT PRIMARY KEY,
+      bookmark_id TEXT NOT NULL REFERENCES bookmarks(id) ON DELETE CASCADE,
+      from_folder_id TEXT,
+      from_path TEXT,
+      to_folder_id TEXT,
+      to_path TEXT,
+      kind TEXT NOT NULL,
+      weight REAL NOT NULL,
+      source TEXT NOT NULL,
+      model_version INTEGER,
+      created_at TEXT NOT NULL,
+      reverted_at TEXT
+    )`)
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_signal_bookmark ON classification_signal(bookmark_id, created_at DESC)`)
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_signal_target ON classification_signal(to_folder_id, created_at DESC)`)
+
+        db.exec(`CREATE TABLE IF NOT EXISTS classification_model (
+      version INTEGER PRIMARY KEY,
+      feature_model TEXT NOT NULL,
+      embedding_dim INTEGER NOT NULL,
+      top_classes TEXT NOT NULL,
+      weights TEXT NOT NULL,
+      metrics TEXT NOT NULL,
+      trained_at TEXT NOT NULL,
+      sample_count INTEGER NOT NULL,
+      active INTEGER NOT NULL DEFAULT 0
+    )`)
+
+        db.exec(`CREATE TABLE IF NOT EXISTS taxonomy_candidate (
+      id TEXT PRIMARY KEY,
+      parent_folder_id TEXT,
+      label TEXT NOT NULL,
+      sample_ids TEXT NOT NULL,
+      count INTEGER NOT NULL,
+      cohesion REAL NOT NULL,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`)
+    },
+}
 
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
-  BASELINE_MIGRATION,
-  MIGRATION_V2_SOFT_ARCHIVE,
-  MIGRATION_V3_IDENTITY,
-  MIGRATION_V4_URL_KEYS,
-  MIGRATION_V5_NAV_PUBLICATION,
-  MIGRATION_V6_TOKEN_HARDENING,
-  MIGRATION_V7_UNDO_AND_PURGE_LEDGER,
-  MIGRATION_V8_PROTO_BASE,
-  MIGRATION_V9_AUDIT_LOG,
-  MIGRATION_V10_MATERIAL,
-  MIGRATION_V11_MATERIAL_CATEGORY,
-  MIGRATION_V12_MULTIUSER,
-  MIGRATION_V13_SYSTEM_ADMIN,
-  MIGRATION_V14_PLACEMENT_REVIEW,
-  MIGRATION_V15_SYNC_PROTOCOL,
-  MIGRATION_V16_FOLDER_REVISION,
-  MIGRATION_V17_MATERIAL_CONVERT,
-  MIGRATION_V18_ORGANIZE_TASK,
-  MIGRATION_V19_MATERIAL_PAGE_VERDICT,
-  MIGRATION_V20_EMBED_PROTOTYPE,
-  MIGRATION_V21_MATERIAL_JUDGE_REASON,
-  MIGRATION_V22_LINK_CHECK_TASK,
-  MIGRATION_V23_ORGANIZE_TASK_SCOPE,
-  MIGRATION_V24_ORGANIZE_TASK_PREVIEW,
-  MIGRATION_V25_TOPIC_CACHE,
-  MIGRATION_V26_SENSITIVE_GOVERNANCE,
-  MIGRATION_V27_ORGANIZE_TAXONOMY,
-];
+    BASELINE_MIGRATION,
+    MIGRATION_V2_SOFT_ARCHIVE,
+    MIGRATION_V3_IDENTITY,
+    MIGRATION_V4_URL_KEYS,
+    MIGRATION_V5_NAV_PUBLICATION,
+    MIGRATION_V6_TOKEN_HARDENING,
+    MIGRATION_V7_UNDO_AND_PURGE_LEDGER,
+    MIGRATION_V8_PROTO_BASE,
+    MIGRATION_V9_AUDIT_LOG,
+    MIGRATION_V10_MATERIAL,
+    MIGRATION_V11_MATERIAL_CATEGORY,
+    MIGRATION_V12_MULTIUSER,
+    MIGRATION_V13_SYSTEM_ADMIN,
+    MIGRATION_V14_PLACEMENT_REVIEW,
+    MIGRATION_V15_SYNC_PROTOCOL,
+    MIGRATION_V16_FOLDER_REVISION,
+    MIGRATION_V17_MATERIAL_CONVERT,
+    MIGRATION_V18_ORGANIZE_TASK,
+    MIGRATION_V19_MATERIAL_PAGE_VERDICT,
+    MIGRATION_V20_EMBED_PROTOTYPE,
+    MIGRATION_V21_MATERIAL_JUDGE_REASON,
+    MIGRATION_V22_LINK_CHECK_TASK,
+    MIGRATION_V23_ORGANIZE_TASK_SCOPE,
+    MIGRATION_V24_ORGANIZE_TASK_PREVIEW,
+    MIGRATION_V25_TOPIC_CACHE,
+    MIGRATION_V26_SENSITIVE_GOVERNANCE,
+    MIGRATION_V27_ORGANIZE_TAXONOMY,
+    MIGRATION_V28_USER_CLASSIFICATION,
+]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {
-  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL
-  )`);
-  const rows = db.prepare("SELECT version FROM schema_migrations").all() as Array<{ version: number }>;
-  return new Set(rows.map((r) => r.version));
+  )`)
+    const rows = db.prepare('SELECT version FROM schema_migrations').all() as Array<{ version: number }>
+    return new Set(rows.map(r => r.version))
 }
 
 export interface MigrateResult {
-  applied: Array<{ version: number; name: string }>;
-  fromVersion: number;
-  toVersion: number;
-  backupPath: string | null;
+    applied: Array<{ version: number; name: string }>
+    fromVersion: number
+    toVersion: number
+    backupPath: string | null
 }
 
 /**
@@ -1032,42 +1084,48 @@ export interface MigrateResult {
  * - 任何一步失败：抛错且不留半套（单版本事务回滚）。
  */
 export function migrateWithBackup(db: DatabaseSync, dataDir: string): MigrateResult {
-  mkdirSync(path.join(dataDir, "backups"), { recursive: true });
-  const current = appliedVersions(db);
-  const pending = MIGRATIONS.filter((m) => !current.has(m.version)).sort((a, b) => a.version - b.version);
-  const dbFile = path.join(dataDir, "my-favorites.db");
-  const fromVersion = Math.max(0, ...current);
+    mkdirSync(path.join(dataDir, 'backups'), { recursive: true })
+    const current = appliedVersions(db)
+    const pending = MIGRATIONS.filter(m => !current.has(m.version)).sort((a, b) => a.version - b.version)
+    const dbFile = path.join(dataDir, 'my-favorites.db')
+    const fromVersion = Math.max(0, ...current)
 
-  if (pending.length === 0) {
-    return { applied: [], fromVersion, toVersion: fromVersion, backupPath: null };
-  }
-
-  // 迁移前备份（WAL 活跃下一致性快照：VACUUM INTO 等效在线备份）
-  let backupPath: string | null = null;
-  if (existsSync(dbFile)) {
-    backupPath = backupDb(db, dbFile, path.join(dataDir, "backups", `pre-migrate-v${pending[0]!.version}-${Date.now()}.db`));
-  }
-
-  for (const m of pending) {
-    db.exec("BEGIN");
-    try {
-      m.up(db);
-      db
-        .prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?,?,?)")
-        .run(m.version, m.name, new Date().toISOString());
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      // 失败时清理本次备份？保留——失败现场对排查有价值，且占用极小
-      throw new Error(`migration v${m.version} (${m.name}) failed: ${String(err)}`);
+    if (pending.length === 0) {
+        return { applied: [], fromVersion, toVersion: fromVersion, backupPath: null }
     }
-  }
-  return {
-    applied: pending.map((m) => ({ version: m.version, name: m.name })),
-    fromVersion,
-    toVersion: Math.max(...pending.map((m) => m.version)),
-    backupPath,
-  };
+
+    // 迁移前备份（WAL 活跃下一致性快照：VACUUM INTO 等效在线备份）
+    let backupPath: string | null = null
+    if (existsSync(dbFile)) {
+        backupPath = backupDb(
+            db,
+            dbFile,
+            path.join(dataDir, 'backups', `pre-migrate-v${pending[0]!.version}-${Date.now()}.db`),
+        )
+    }
+
+    for (const m of pending) {
+        db.exec('BEGIN')
+        try {
+            m.up(db)
+            db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?,?,?)').run(
+                m.version,
+                m.name,
+                new Date().toISOString(),
+            )
+            db.exec('COMMIT')
+        } catch (err) {
+            db.exec('ROLLBACK')
+            // 失败时清理本次备份？保留——失败现场对排查有价值，且占用极小
+            throw new Error(`migration v${m.version} (${m.name}) failed: ${String(err)}`)
+        }
+    }
+    return {
+        applied: pending.map(m => ({ version: m.version, name: m.name })),
+        fromVersion,
+        toVersion: Math.max(...pending.map(m => m.version)),
+        backupPath,
+    }
 }
 
 /**
@@ -1076,14 +1134,14 @@ export function migrateWithBackup(db: DatabaseSync, dataDir: string): MigrateRes
  * 优于直接复制主文件（会丢 WAL / 撕裂）。兜底：checkpoint 后复制源文件。
  */
 export function backupDb(db: DatabaseSync, sourceDbFile: string, targetPath: string): string {
-  mkdirSync(path.dirname(targetPath), { recursive: true });
-  try {
-    db.prepare("VACUUM INTO ?").run(targetPath);
-    return targetPath;
-  } catch {
-    // 兜底：强制 checkpoint 落盘后复制主文件（VACUUM INTO 不可用时）
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    copyFileSync(sourceDbFile, targetPath);
-    return targetPath;
-  }
+    mkdirSync(path.dirname(targetPath), { recursive: true })
+    try {
+        db.prepare('VACUUM INTO ?').run(targetPath)
+        return targetPath
+    } catch {
+        // 兜底：强制 checkpoint 落盘后复制主文件（VACUUM INTO 不可用时）
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        copyFileSync(sourceDbFile, targetPath)
+        return targetPath
+    }
 }
