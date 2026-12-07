@@ -84,6 +84,9 @@ import {
 import { cn } from '@/lib/utils'
 import { scanReasonLabel, convertFailText } from '@/lib/material-labels'
 import { AddBookmarkDialog, MaterialScanDialog } from '@/components/library-dialogs'
+import { InlineInput, MobileChip, MoveButton, FolderMoveDialog, FolderMoveIcon } from '@/components/library-controls'
+import { BookmarkContextMenu, FolderContextMenu, type MenuAction } from '@/components/library-menus'
+import { InboxPlacedHistory } from '@/components/library-inbox-history'
 
 const PAGE = 10
 /** 状态筛选 → API status 参数。「失效」页用服务端合并视图 invalid（确认失效在前、疑似在后，可翻页，D108） */
@@ -103,12 +106,7 @@ const dedupeById = (rows: Bookmark[]): Bookmark[] => {
 
 type StatusFilter = 'all' | 'dead' | 'normal' | 'archived' | 'duplicate'
 /** 右键菜单动作项（书签行/目录树共用形状） */
-interface MenuAction {
-    label: string
-    icon: React.ReactNode
-    run: () => void
-    disabled?: boolean
-}
+
 // 「正常」不设筛选：全部 vs 正常 只差那几条坏链接，而坏链接正是需要看见的（有圆点标记 + 自动化动态播报），
 // 藏起来是负价值；要清理走「失效」。normal 保留在类型里（API 兼容），仅不出现筛选入口。
 const STATUS_CHIPS: Array<[StatusFilter, string]> = [
@@ -2769,88 +2767,18 @@ export function Library() {
                                 !searching &&
                                 placedRows &&
                                 (placedRows.length > 0 || placedError) && (
-                                    <div className="bg-muted/40 mx-2 mt-3 rounded-xl px-4 py-2.5" data-marquee-skip>
-                                        <h3 className="text-muted-foreground mb-1 text-[11px] font-medium">
-                                            最近自动归位
-                                        </h3>
-                                        {placedError && (
-                                            <p className="text-muted-foreground mb-2 text-xs" role="status">
-                                                {placedError}
-                                            </p>
-                                        )}
-                                        <ul aria-busy={placedLoading}>
-                                            {placedRows.map((p, index) => (
-                                                <Fragment key={p.bookmark_id}>
-                                                    <li className="data-row flex items-center gap-2.5 rounded-lg px-1 py-1.5 text-[13px]">
-                                                        <a
-                                                            href={p.url_canonical}
-                                                            target="_blank"
-                                                            rel="noreferrer"
-                                                            className="min-w-0 flex-1 truncate underline-offset-2 hover:text-primary hover:underline"
-                                                        >
-                                                            {p.title}
-                                                        </a>
-                                                        {/* D91：转资料条目去向显示「资料库」；普通归位显示目录名 */}
-                                                        {p.materialized === 1 ? (
-                                                            <span className="shrink-0 text-xs">
-                                                                →「<span className="font-medium">资料库</span>」
-                                                            </span>
-                                                        ) : (
-                                                            p.folder_name && (
-                                                                <span className="shrink-0 text-xs">
-                                                                    →「
-                                                                    <span className="font-medium">{p.folder_name}</span>
-                                                                    」
-                                                                </span>
-                                                            )
-                                                        )}
-                                                        {p.materialized !== 1 && p.reason && (
-                                                            <span className="text-muted-foreground shrink-0 text-[11px]">
-                                                                {p.reason}
-                                                            </span>
-                                                        )}
-                                                        {p.materialized === 1 && p.convert_version_id ? (
-                                                            <Button
-                                                                variant="ghost"
-                                                                size="xs"
-                                                                disabled={undoingConvert}
-                                                                aria-label={`撤销自动转资料：${p.title}`}
-                                                                title="恢复为书签（资料保留；启用同步的设备会重建节点）"
-                                                                onClick={() => void undoConvert(p.convert_version_id!)}
-                                                            >
-                                                                撤销
-                                                            </Button>
-                                                        ) : p.version_id ? (
-                                                            <Button
-                                                                variant="ghost"
-                                                                size="xs"
-                                                                disabled={undoingConvert}
-                                                                aria-label={`撤销…（${p.title}）`}
-                                                                title="归位记入版本历史，可精确撤销这一次"
-                                                                onClick={activateHistory}
-                                                            >
-                                                                撤销…
-                                                            </Button>
-                                                        ) : null}
-                                                    </li>
-                                                    {index < placedRows.length - 1 && (
-                                                        <li
-                                                            aria-hidden="true"
-                                                            className="border-border/40 mx-1 border-t"
-                                                        />
-                                                    )}
-                                                </Fragment>
-                                            ))}
-                                        </ul>
-                                        <NumberedPagination
-                                            label="收纳盒归位记录分页"
-                                            page={placedPage}
-                                            pageSize={PLACED_PAGE_SIZE}
-                                            total={placedTotal}
-                                            disabled={placedLoading || undoingConvert}
-                                            onPageChange={setPlacedPage}
-                                        />
-                                    </div>
+                                    <InboxPlacedHistory
+                                        rows={placedRows}
+                                        error={placedError}
+                                        loading={placedLoading}
+                                        undoing={undoingConvert}
+                                        page={placedPage}
+                                        total={placedTotal}
+                                        pageSize={PLACED_PAGE_SIZE}
+                                        onUndoConvert={v => void undoConvert(v)}
+                                        onActivateHistory={activateHistory}
+                                        onPageChange={setPlacedPage}
+                                    />
                                 )}
                         </>
                     )}
@@ -2860,112 +2788,22 @@ export function Library() {
             {/* 详情抽屉 */}
             {/* D52 行右键菜单：轻量浮层（shadow 分层，动作全部复用现有 handler） */}
             {ctxMenu && (
-                <div
-                    role="menu"
-                    aria-label="书签操作"
-                    className="bg-popover text-popover-foreground shadow-lg z-50 fixed min-w-[172px] rounded-xl border p-1"
-                    style={{
-                        left: Math.min(ctxMenu.x, window.innerWidth - 190),
-                        top: Math.min(ctxMenu.y, window.innerHeight - 260),
-                    }}
-                    onMouseDown={e => {
-                        // 阻止冒泡到 window 的关闭监听：否则菜单先卸载，menuitem 的 click 落在脱离节点上永不触发
-                        e.preventDefault()
-                        e.stopPropagation()
-                    }}
-                    onContextMenu={e => e.preventDefault()}
-                >
-                    <button
-                        role="menuitem"
-                        className="hover:bg-accent flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
-                        onClick={() => {
-                            window.open(ctxMenu.b.url_canonical, '_blank', 'noreferrer')
-                            setCtxMenu(null)
-                        }}
-                    >
-                        <ChevronRight className="text-muted-foreground size-3.5" /> 打开原页
-                    </button>
-                    {ctxActions(ctxMenu.b).map(a => (
-                        <button
-                            key={a.label}
-                            role="menuitem"
-                            className="hover:bg-accent flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
-                            onClick={() => {
-                                setCtxMenu(null)
-                                a.run()
-                            }}
-                        >
-                            <span className="text-muted-foreground">{a.icon}</span> {a.label}
-                        </button>
-                    ))}
-                    <div className="border-border/50 my-1 border-t" />
-                    <button
-                        role="menuitem"
-                        className="text-destructive hover:bg-destructive/10 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
-                        onClick={() => {
-                            setCtxMenu(null)
-                            setPendingDelete(ctxMenu.b)
-                        }}
-                    >
-                        <Trash2 className="size-3.5" /> 删除…
-                    </button>
-                </div>
+                <BookmarkContextMenu
+                    menu={ctxMenu}
+                    actions={ctxActions(ctxMenu.b)}
+                    onClose={() => setCtxMenu(null)}
+                    onDelete={b => setPendingDelete(b)}
+                />
             )}
 
             {/* D89 目录右键菜单：与书签行同款轻量浮层；收纳盒行仅「打开 / AI 归位」 */}
             {folderCtx && (
-                <div
-                    role="menu"
-                    aria-label="目录操作"
-                    className="bg-popover text-popover-foreground shadow-lg z-50 fixed min-w-[184px] rounded-xl border p-1"
-                    style={{
-                        left: Math.min(folderCtx.x, window.innerWidth - 202),
-                        top: Math.min(
-                            folderCtx.y,
-                            window.innerHeight - (folderCtx.folder.is_system_inbox === 1 ? 130 : 320),
-                        ),
-                    }}
-                    onMouseDown={e => {
-                        // 同 D52：阻止冒泡到 window 的关闭监听，否则菜单先卸载、点击落空
-                        e.preventDefault()
-                        e.stopPropagation()
-                    }}
-                    onContextMenu={e => e.preventDefault()}
-                >
-                    {folderCtxActions(folderCtx.folder).map(a => (
-                        <button
-                            key={a.label}
-                            role="menuitem"
-                            disabled={a.disabled}
-                            className={cn(
-                                'hover:bg-accent flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors',
-                                a.disabled && 'pointer-events-none opacity-40',
-                            )}
-                            onClick={() => {
-                                setFolderCtx(null)
-                                a.run()
-                            }}
-                        >
-                            <span className="text-muted-foreground">{a.icon}</span> {a.label}
-                        </button>
-                    ))}
-                    {folderCtx.folder.is_system_inbox !== 1 && (
-                        <>
-                            <div className="border-border/50 my-1 border-t" />
-                            <button
-                                role="menuitem"
-                                className="text-destructive hover:bg-destructive/10 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
-                                onClick={() => {
-                                    const target = folderCtx.folder
-                                    setFolderCtx(null)
-                                    setFolderDeleteTarget(target)
-                                }}
-                            >
-                                <Trash2 className="size-3.5" /> 删除目录…
-                            </button>
-                        </>
-                    )}
-                </div>
+                <FolderContextMenu
+                    menu={folderCtx}
+                    actions={folderCtxActions(folderCtx.folder)}
+                    onClose={() => setFolderCtx(null)}
+                    onDelete={f => setFolderDeleteTarget(f)}
+                />
             )}
 
             {/* 删除确认（不可逆操作显式二次确认；删除只由用户手动发起） */}
@@ -3188,243 +3026,4 @@ export function Library() {
     )
 }
 
-/** 目录行内输入（新建 / 重命名共用）：Enter 提交、Esc 取消、失焦提交 */
-function InlineInput({
-    initial = '',
-    depth,
-    onCommit,
-    onCancel,
-}: {
-    initial?: string
-    depth: number
-    onCommit: (name: string) => void
-    onCancel: () => void
-}) {
-    const [v, setV] = useState(initial)
-    const commit = () => (v.trim() ? onCommit(v.trim()) : onCancel())
-    return (
-        <input
-            autoFocus
-            value={v}
-            onChange={e => setV(e.target.value)}
-            onKeyDown={e => {
-                if (e.key === 'Enter') commit()
-                if (e.key === 'Escape') onCancel()
-            }}
-            onBlur={commit}
-            className="border-border bg-card focus:ring-ring/30 my-0.5 w-full rounded-md border px-2 py-1 text-[13px] outline-none focus:ring-2"
-            style={{ marginLeft: depth * 12 }}
-            placeholder="目录名，回车确认"
-        />
-    )
-}
 
-/** 移动端目录 chip（桌面端用左侧树） */
-function MobileChip({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
-    return (
-        <button
-            onClick={onClick}
-            className={cn(
-                'rounded-full px-2.5 py-1 text-xs transition-colors',
-                active
-                    ? 'bg-primary font-medium text-primary-foreground'
-                    : 'bg-muted/70 text-muted-foreground hover:text-foreground',
-            )}
-        >
-            {label}
-        </button>
-    )
-}
-
-/** 移动到…（目录下拉 + 确认）；onOpenChange 上报开合供页面阻塞判定（D82） */
-function MoveButton({
-    tree,
-    current,
-    onMove,
-    onOpenChange,
-}: {
-    tree: FolderTreeNode[]
-    current: string
-    onMove: (folderId: string) => void
-    onOpenChange?: (open: boolean) => void
-}) {
-    const [open, setOpenState] = useState(false)
-    const setOpen = (v: boolean) => {
-        setOpenState(v)
-        onOpenChange?.(v)
-    }
-    const [target, setTarget] = useState<string>(current)
-    const flat = useMemo(() => {
-        const out: Array<{ id: string; path: string }> = []
-        const byParent = new Map(tree.map(f => [f.id, f]))
-        const pathOf = (f: FolderTreeNode): string => {
-            const parts: string[] = [f.name]
-            let p = f.parent_id ? byParent.get(f.parent_id) : undefined
-            while (p) {
-                parts.unshift(p.name)
-                p = p.parent_id ? byParent.get(p.parent_id) : undefined
-            }
-            return parts.join(' / ')
-        }
-        for (const f of tree) {
-            if (f.id !== current) out.push({ id: f.id, path: pathOf(f) })
-        }
-        return out
-    }, [tree, current])
-    return (
-        <>
-            <Btn onClick={() => setOpen(true)}>
-                <FolderInput /> 移动到…
-            </Btn>
-            <Dialog open={open} onOpenChange={setOpen}>
-                <DialogContent className="sm:max-w-sm">
-                    <DialogHeader>
-                        <DialogTitle>移动到…</DialogTitle>
-                        <DialogDescription>移动直接生效，并记入整理版本历史（可回滚）。</DialogDescription>
-                    </DialogHeader>
-                    <Select value={target} onValueChange={setTarget}>
-                        <SelectTrigger className="w-full">
-                            <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent className="max-h-72">
-                            {flat.map(f => (
-                                <SelectItem key={f.id} value={f.id}>
-                                    {f.path}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-                    <DialogFooter>
-                        <DialogClose asChild>
-                            <Btn>取消</Btn>
-                        </DialogClose>
-                        <Btn
-                            primary
-                            onClick={() => {
-                                setOpen(false)
-                                onMove(target)
-                            }}
-                        >
-                            <ChevronRight /> 移动
-                        </Btn>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
-        </>
-    )
-}
-
-/** D81 §3-A / D89：目录搬家弹窗（右键菜单与树行 hover 图标共用）。目标排除自身与子孙（防成环 UI 前置） */
-function FolderMoveDialog({
-    tree,
-    folder,
-    open,
-    onOpenChange,
-    onMove,
-}: {
-    tree: FolderTreeNode[]
-    folder: FolderTreeNode | null
-    open: boolean
-    onOpenChange: (open: boolean) => void
-    onMove: (parentId: string | null) => void
-}) {
-    const [target, setTarget] = useState<string>('__root__')
-    useEffect(() => {
-        if (open && folder) setTarget(folder.parent_id ?? '__root__')
-    }, [open, folder])
-    const flat = useMemo(() => {
-        if (!folder) return []
-        const banned = new Set<string>([folder.id])
-        let grew = true
-        while (grew) {
-            grew = false
-            for (const f of tree) {
-                if (f.parent_id && banned.has(f.parent_id) && !banned.has(f.id)) {
-                    banned.add(f.id)
-                    grew = true
-                }
-            }
-        }
-        const byId = new Map(tree.map(f => [f.id, f]))
-        const pathOf = (f: FolderTreeNode): string => {
-            const parts: string[] = [f.name]
-            let p = f.parent_id ? byId.get(f.parent_id) : undefined
-            while (p) {
-                parts.unshift(p.name)
-                p = p.parent_id ? byId.get(p.parent_id) : undefined
-            }
-            return parts.join(' / ')
-        }
-        return tree.filter(f => !banned.has(f.id) && f.is_system_inbox !== 1).map(f => ({ id: f.id, path: pathOf(f) }))
-    }, [tree, folder])
-    return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-sm">
-                <DialogHeader>
-                    <DialogTitle>移动目录「{folder?.name ?? ''}」</DialogTitle>
-                    <DialogDescription>目录搬家直接生效，并同步到浏览器收藏夹。</DialogDescription>
-                </DialogHeader>
-                <Select value={target} onValueChange={setTarget}>
-                    <SelectTrigger className="w-full">
-                        <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-72">
-                        <SelectItem value="__root__">根级（顶层）</SelectItem>
-                        {flat.map(f => (
-                            <SelectItem key={f.id} value={f.id}>
-                                {f.path}
-                            </SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
-                <DialogFooter>
-                    <DialogClose asChild>
-                        <Btn>取消</Btn>
-                    </DialogClose>
-                    <Btn
-                        primary
-                        onClick={() => {
-                            onOpenChange(false)
-                            onMove(target === '__root__' ? null : target)
-                        }}
-                    >
-                        <ChevronRight /> 移动
-                    </Btn>
-                </DialogFooter>
-            </DialogContent>
-        </Dialog>
-    )
-}
-
-/** 树行 hover 的目录搬家入口（图标 + 共用弹窗）；onOpenChange 上报开合供页面阻塞判定（D82） */
-function FolderMoveIcon({
-    tree,
-    folder,
-    onMove,
-    onOpenChange,
-}: {
-    tree: FolderTreeNode[]
-    folder: FolderTreeNode
-    onMove: (parentId: string | null) => void
-    onOpenChange?: (open: boolean) => void
-}) {
-    const [open, setOpenState] = useState(false)
-    const setOpen = (v: boolean) => {
-        setOpenState(v)
-        onOpenChange?.(v)
-    }
-    return (
-        <>
-            <button
-                className="text-muted-foreground hover:text-foreground rounded p-0.5"
-                title="移动到…（目录搬家，同步到浏览器）"
-                onClick={() => setOpen(true)}
-            >
-                <FolderInput className="size-3" />
-            </button>
-            <FolderMoveDialog tree={tree} folder={folder} open={open} onOpenChange={setOpen} onMove={onMove} />
-        </>
-    )
-}
-
-/** D89 目录资料扫描的单条失败项（建议丢弃清单来源） */
