@@ -1,0 +1,125 @@
+import type { Bookmark, MaterialDetail, MaterialRow } from '../../api'
+import { type MockMaterial, type DemoBookmark, db, type MockCtx } from '../db'
+import { privateVisibleIn } from '../helpers'
+
+    // ---------- D61 资料库 ----------
+const materialRow = (m: MockMaterial, detail: boolean): MaterialRow | MaterialDetail | null => {
+    const b = db.bookmarks.find(x => x.id === m.bookmark_id)
+    if (!b) return null
+    const cache = (b as Bookmark & { cache?: { l1_summary?: string | null; l1_tags?: string[] } }).cache
+    const folder = db.folders.find(f => f.id === b.folder_id)
+    const base: MaterialRow = {
+        id: m.id,
+        bookmark_id: b.id,
+        type: m.type,
+        category: m.category,
+        title: b.title,
+        url_canonical: b.url_canonical,
+        url_raw: b.url_raw,
+        favicon_url: b.favicon_url,
+        folder_id: b.folder_id,
+        folder_name: folder?.name ?? null,
+        added_at: b.added_at,
+        l1_summary: cache?.l1_summary ?? null,
+        l1_tags: cache?.l1_tags ?? [],
+        l2_len: m.textLen,
+        snapshot_count: 0,
+        cover_url: null,
+        cover_mime: m.cover ? 'image/svg+xml' : null,
+        has_cover: m.cover,
+        signals: m.signals,
+        meta: {},
+        created_at: m.created_at,
+        // 书签 mock 仍用 boolean；列表/详情 DTO 只暴露 numeric 0/1，兼容旧 HMR 材料字段。
+        materialized: ((b as DemoBookmark).materialized ?? m.materialized) ? 1 : 0,
+    }
+    if (!detail) return base
+    // 演示正文：文章给生成段；视频/图片仅元数据（与服务端语义一致）
+    const body =
+        m.type === 'article' && m.textLen > 0
+            ? `${cache?.l1_summary ?? b.title}。\n\n这是一段演示正文：资料库条目引用内容缓存，不在条目内复制全文。真机上此处展示扩展就地捕获（或服务端补漏抓取）的正文文本，上限 2 万字。`.repeat(
+                  3,
+              )
+            : null
+    return { ...base, is_private: b.is_private, l2_text: body }
+}
+
+export function handleMaterials(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
+    if (method === 'GET' && path === '/materials') {
+        const type = ctx.query.get('type') ?? ''
+        const q = (ctx.query.get('q') ?? '').trim().toLowerCase()
+        const all = db.materials
+            .map(m => materialRow(m, false))
+            .filter((r): r is MaterialRow => r !== null)
+            .filter(r => {
+                const b = db.bookmarks.find(x => x.id === r.bookmark_id)
+                return privateVisibleIn(ctx) || b?.is_private !== 1
+            })
+        const counts = {
+            total: all.length,
+            article: all.filter(r => r.type === 'article').length,
+            video: all.filter(r => r.type === 'video').length,
+            image: all.filter(r => r.type === 'image').length,
+        }
+        const filtered = all
+            .filter(r => (type ? r.type === type : true))
+            .filter(r => {
+                if (ctx.query.get('uncategorized') === '1') return r.category === null
+                const category = ctx.query.get('category') ?? ''
+                if (!category) return true
+                return r.category === category || (r.category ?? '').startsWith(`${category}/`)
+            })
+            .filter(r => (q ? `${r.title} ${r.url_canonical} ${r.l1_summary ?? ''}`.toLowerCase().includes(q) : true))
+            .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+        const limit = Math.min(200, Math.max(1, Math.trunc(Number(ctx.query.get('limit')) || 10)))
+        const offset = Math.max(0, Math.trunc(Number(ctx.query.get('offset')) || 0))
+        return { items: filtered.slice(offset, offset + limit), counts, total: filtered.length }
+    }
+
+    if (method === 'GET' && path === '/materials/facets') {
+        // 分面统计（演示态）：AI 分类树计数 + AI 标签频次榜，从 mock 材料实时聚合
+        const catMap = new Map<string, number>()
+        const tagMap = new Map<string, number>()
+        for (const m of db.materials) {
+            if (m.category) catMap.set(m.category, (catMap.get(m.category) ?? 0) + 1)
+            const b = db.bookmarks.find(x => x.id === m.bookmark_id)
+            const tags = (b as Bookmark & { cache?: { l1_tags?: string[] } })?.cache?.l1_tags ?? []
+            for (const t of tags) tagMap.set(t, (tagMap.get(t) ?? 0) + 1)
+        }
+        return {
+            categories: [...catMap.entries()]
+                .map(([category, count]) => ({ category, count }))
+                .sort((a, b) => b.count - a.count),
+            tags: [...tagMap.entries()].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count),
+        }
+    }
+
+    if (method === 'GET' && seg[0] === 'materials' && seg.length === 2) {
+        const m = db.materials.find(x => x.id === seg[1])
+        const row = m ? materialRow(m, true) : null
+        return row ?? undefined
+    }
+
+    if (method === 'DELETE' && seg[0] === 'materials' && seg.length === 2) {
+        const idx = db.materials.findIndex(x => x.id === seg[1])
+        const m = db.materials[idx]
+        if (!m) return { error: 'not_found' }
+        // 与真实路由同口径：必须先恢复为书签，不能无动作却返回 ok。
+        if (materialRow(m, false)?.materialized === 1) return { error: 'restore_first' }
+        db.materials.splice(idx, 1)
+        return { ok: true }
+    }
+
+    // D91：恢复只改变书签可见性，资料保留；用户直接操作不改批次版本的撤销状态。
+    if (method === 'POST' && seg[0] === 'materials' && seg.length === 3 && seg[2] === 'restore') {
+        const m = db.materials.find(x => x.id === seg[1])
+        if (!m) return { error: 'not_found' }
+        const b = db.bookmarks.find(x => x.id === m.bookmark_id) as DemoBookmark | undefined
+        if (!b || (b.is_private === 1 && !privateVisibleIn(ctx))) return { error: 'not_found' }
+        if (materialRow(m, false)?.materialized !== 1) return { error: 'already_bookmark' }
+        b.materialized = false
+        m.materialized = 0
+        return { ok: true }
+    }
+    return undefined
+}

@@ -1,0 +1,70 @@
+import type { HealthReport, Stats } from '../../api'
+import { type DemoBookmark, d, demoFavicon, db, nid, type MockCtx } from '../db'
+import { dupSuggestions } from '../helpers'
+
+export function handleMisc(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
+    // ---------- GET ----------
+    if (method === 'GET' && path === '/stats') {
+        const s: Stats = {
+            total: db.bookmarks.filter(b => !(b as DemoBookmark).materialized).length,
+            dead: db.bookmarks.filter(b => b.status === 'dead').length,
+            suspect: db.bookmarks.filter(b => b.status === 'suspect').length,
+            folders: db.folders.filter(f => f.is_system_inbox !== 1).length,
+            navSites: db.sites.filter(x => x.published === 1).length,
+        }
+        return s
+    }
+
+    if (method === 'GET' && path === '/health-report') {
+        const r: HealthReport = {
+            dead: db.bookmarks.filter(b => b.status === 'dead').length,
+            suspect: db.bookmarks.filter(b => b.status === 'suspect').length,
+            duplicates: dupSuggestions().length,
+            stale: 12,
+            oldestBookmark: d(2400),
+            snapshotUsageMb: 86,
+        }
+        return r
+    }
+
+    if (method === 'GET' && path === '/favicon') {
+        // 演示模式不出网：按域名生成确定性品牌色字母图标，模拟服务端"抓取原始 favicon 并入库"
+        const url = ctx.query.get('url') ?? ''
+        let host = ''
+        try {
+            host = new URL(url).hostname
+        } catch {
+            return { favicon_url: null }
+        }
+        if (db.privacy.some(p => host.endsWith(p.replace(/^\*/, '.')))) return { favicon_url: null }
+        const bm = db.bookmarks.find(b => b.url_canonical === url)
+        if (bm?.favicon_url) return { favicon_url: bm.favicon_url }
+        const icon = demoFavicon(host)
+        if (bm) bm.favicon_url = icon
+        return { favicon_url: icon }
+    }
+
+    if (method === 'GET' && path === '/stats/storage') {
+        const marks = db.bookmarks.length
+        const sqliteMb = +(0.4 + marks * 0.02).toFixed(1)
+        const snapshotsMb = +(db.bookmarks.filter(b => b.status !== 'archived').length * 0.35).toFixed(1)
+        const iconsMb = +(marks * 0.015).toFixed(2)
+        const backupsMb = 12.5
+        const totalMb = +(sqliteMb + snapshotsMb + iconsMb + backupsMb).toFixed(1)
+        return { sqliteMb, snapshotsMb, iconsMb, backupsMb, totalMb }
+    }
+
+    if (method === 'GET' && path === '/snapshots' && ctx.query.get('bookmarkId')) {
+        return {
+            snapshots: [
+                {
+                    id: nid('snap'),
+                    created_at: new Date().toISOString(),
+                    size: 2.1 * 1024 * 1024,
+                    via: 'extension_capture',
+                },
+            ],
+        }
+    }
+    return undefined
+}
