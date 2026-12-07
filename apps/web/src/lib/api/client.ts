@@ -1,0 +1,99 @@
+import { isMock, mockBlob, mockRequestAsync } from '../mock'
+import { loadPrivateVisible } from './config'
+import type { AdminConfig } from './types'
+
+export class ApiError extends Error {
+    constructor(
+        public status: number,
+        public path: string,
+        message: string,
+    ) {
+        super(message)
+        this.name = 'ApiError'
+    }
+}
+
+export function apiUrl(cfg: AdminConfig, path: string): string {
+    return `${cfg.serverUrl.replace(/\/$/, '')}${path}`
+}
+
+export function privateHeaders(): Record<string, string> {
+    return loadPrivateVisible() ? { 'X-MF-Private': '1' } : {}
+}
+
+export async function api<T>(
+    cfg: AdminConfig,
+    path: string,
+    init?: RequestInit,
+    timeoutMs = 10 * 60_000,
+): Promise<T> {
+    if (isMock()) {
+        const bodyStr = typeof init?.body === 'string' ? init.body : undefined
+        const data = await mockRequestAsync(init?.method ?? 'GET', path, {
+            query: new URLSearchParams(path.split('?')[1] ?? ''),
+            body: bodyStr ? (JSON.parse(bodyStr) as unknown) : undefined,
+            headers: init?.headers as Record<string, string> | undefined,
+        })
+        if (data === undefined) throw new ApiError(404, path, '演示模式未覆盖该接口')
+        return data as T
+    }
+    let res: Response
+    try {
+        const timeout = AbortSignal.timeout(timeoutMs)
+        res = await fetch(apiUrl(cfg, `/api/v1${path}`), {
+            ...init,
+            signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+            headers: {
+                'content-type': 'application/json',
+                ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}),
+                ...(init?.headers as Record<string, string> | undefined),
+            },
+        })
+    } catch (err) {
+        if (init?.signal?.aborted) throw err
+        throw new ApiError(0, path, err instanceof Error ? err.message : String(err))
+    }
+    if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string; hint?: string }
+        throw new ApiError(res.status, path, body.hint ?? body.error ?? `HTTP ${res.status}`)
+    }
+    return (await res.json()) as T
+}
+
+export async function apiDownload(cfg: AdminConfig, path: string): Promise<Blob> {
+    if (isMock()) {
+        await new Promise(resolve => setTimeout(resolve, 300))
+        return mockBlob(path)
+    }
+    const res = await fetch(apiUrl(cfg, `/api/v1${path}`), {
+        signal: AbortSignal.timeout(2 * 60_000),
+        headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {},
+    })
+    if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string; hint?: string }
+        throw new ApiError(res.status, path, err.hint ?? err.error ?? `HTTP ${res.status}`)
+    }
+    return res.blob()
+}
+
+export async function apiRawText(cfg: AdminConfig, path: string, body: string): Promise<unknown> {
+    if (isMock()) {
+        const data = await mockRequestAsync('POST', path, { query: new URLSearchParams(), html: body })
+        if (data === undefined) throw new ApiError(404, path, '演示模式未覆盖该接口')
+        return data
+    }
+    const res = await fetch(apiUrl(cfg, `/api/v1${path}`), {
+        method: 'POST',
+        signal: AbortSignal.timeout(2 * 60_000),
+        headers: {
+            'content-type': 'text/html',
+            ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}),
+        },
+        body,
+    })
+    if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string }
+        throw new ApiError(res.status, path, json.error ?? `HTTP ${res.status}`)
+    }
+    return res.json()
+}
