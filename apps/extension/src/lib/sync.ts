@@ -58,29 +58,18 @@ import {
     type Snapshot,
     type Walked,
 } from './sync-plan'
+import {
+    SNAPSHOT_KEY, BOOKMARK_MAP_KEY, FOLDER_MAP_KEY, INFO_KEY, RETRY_QUEUE_KEY,
+    PENDING_DELETES_KEY, PENDING_BROWSER_DELETES_KEY, LEGACY_RECOVER_PENDING_KEY,
+    REVISIONS_KEY, GENERATION_KEY, OUTBOX_KEY, REJECTED_KEY,
+    readObj, setStorage,
+    readRetryQueue, writeRetryQueue, enqueueRetry,
+    readPendingDeletes, writePendingDeletes, readBrowserPlan, writeBrowserPlan,
+    readOutbox, writeOutbox, readRejected, writeRejected, markSyncError,
+    type PullItem, type RetryEntry, type PendingDeletes,
+} from './sync-storage'
+export { getSyncInfo, markSyncError } from './sync-storage'
 
-const SNAPSHOT_KEY = 'mfSyncSnapshot'
-const BOOKMARK_MAP_KEY = 'mfSyncBookmarkMap'
-const FOLDER_MAP_KEY = 'mfSyncFolderMap'
-const INFO_KEY = 'mfSyncLastInfo'
-/** pull 单条失败持久重试队列——事件「应用成功或已持久化入队」后才允许推进游标 */
-const RETRY_QUEUE_KEY = 'mfSyncRetryQueue'
-/** 保险丝挂起的库侧删除事件持久队列——确认放行后重放，游标越过也不丢 */
-const PENDING_DELETES_KEY = 'mfSyncPendingDeletes'
-/** 保险丝挂起的浏览器侧删除计划（叶子 + 目录树 = 一个确认单元） */
-const PENDING_BROWSER_DELETES_KEY = 'mfSyncPendingBrowserDeletes'
-/** 旧版键（仅存 bookmark.delete 载荷）：读取时迁移到删除计划 */
-const LEGACY_RECOVER_PENDING_KEY = 'mfSyncRecoverPending'
-/** 库侧修订缓存（appId → content_revision），操作生成时绑定 baseRevision 的依据 */
-const REVISIONS_KEY = 'mfSyncRevisions'
-/** 库代际标识（与服务端 sync_meta.generation 比对，DB 替换判定） */
-const GENERATION_KEY = 'mfSyncGeneration'
-/** 出站操作队列：发送前落盘，成功 / 终态回执才出队 */
-const OUTBOX_KEY = 'mfSyncOutbox'
-/** 终态拒绝记录（同指纹操作不无限重试） */
-const REJECTED_KEY = 'mfSyncRejected'
-/** 出站操作最长保留：服务端回执保留 7 天，超期丢弃并按当前状态重新推导 */
-const OUTBOX_MAX_AGE_MS = 6 * 86400_000
 
 const PATH_SEP = '\u0000'
 const MUT_BATCH = 400
@@ -119,26 +108,6 @@ export interface SyncInfo {
     alignMs?: number
 }
 
-/** pull 变更事件原始形态（重试队列按原样持久化，重放走同一应用器） */
-interface PullItem {
-    id?: number
-    entity: string
-    entity_id: string
-    op: string
-    payload: unknown
-}
-interface RetryEntry {
-    item: PullItem
-    attempts: number
-    lastError: string
-    createdAt: number
-}
-/** 库侧挂起删除（库 → 浏览器方向的删除事件） */
-interface PendingDeletes {
-    bookmarks: Array<{ id: string; url: string }>
-    folders: Array<{ id: string; name: string }>
-    at: number
-}
 
 interface LibBookmark {
     id: string
@@ -214,96 +183,6 @@ function pruneSubtree(base: Snapshot, rootFid: string): void {
     for (const [lid, leaf] of Object.entries(base.leaves)) if (sub.has(leaf.p)) delete base.leaves[lid]
 }
 
-// ---------- storage ----------
-async function readObj<T>(k: string, fallback: T): Promise<T> {
-    return ((await browser.storage.local.get(k))[k] as T | undefined) ?? fallback
-}
-export async function getSyncInfo(): Promise<SyncInfo | undefined> {
-    return (await browser.storage.local.get(INFO_KEY))[INFO_KEY] as SyncInfo | undefined
-}
-async function setStorage(obj: Record<string, unknown>): Promise<void> {
-    try {
-        await browser.storage.local.set(obj)
-    } catch {
-        /* 存储写入失败不抛到引擎主路径（状态行另有 mfSyncLastError 记录） */
-    }
-}
-
-/** 整轮失败可观测（D62③）——触发层兜底把错误写进 SyncInfo，options 不再停留陈旧 "ok" */
-export async function markSyncError(err: unknown): Promise<void> {
-    const info: SyncInfo = {
-        at: Date.now(),
-        phase: 'tick',
-        ok: false,
-        state: 'error',
-        error: String(err).slice(0, 200),
-    }
-    await browser.storage.local.set({ [INFO_KEY]: info, mfSyncLastError: info.error ?? null }).catch(() => undefined)
-}
-
-// ---------- 持久队列 ----------
-async function readRetryQueue(): Promise<RetryEntry[]> {
-    return await readObj<RetryEntry[]>(RETRY_QUEUE_KEY, [])
-}
-async function writeRetryQueue(q: RetryEntry[]): Promise<void> {
-    await setStorage({ [RETRY_QUEUE_KEY]: q })
-}
-/** 失败事件入队（幂等：同 change id 不重复；无 id 的合成事件按 entity+entity_id+op 去重） */
-async function enqueueRetry(item: PullItem, reason: string): Promise<void> {
-    const q = await readRetryQueue()
-    const dup = q.some(e =>
-        item.id !== undefined
-            ? e.item.id === item.id
-            : e.item.entity === item.entity && e.item.entity_id === item.entity_id && e.item.op === item.op,
-    )
-    if (!dup) q.push({ item, attempts: 1, lastError: reason.slice(0, 200), createdAt: Date.now() })
-    await writeRetryQueue(q)
-}
-async function readPendingDeletes(): Promise<PendingDeletes> {
-    return await readObj<PendingDeletes>(PENDING_DELETES_KEY, { bookmarks: [], folders: [], at: 0 })
-}
-async function writePendingDeletes(p: PendingDeletes): Promise<void> {
-    await setStorage({ [PENDING_DELETES_KEY]: p })
-}
-async function readBrowserPlan(): Promise<BrowserDeletePlan> {
-    const plan = await readObj<BrowserDeletePlan | null>(PENDING_BROWSER_DELETES_KEY, null)
-    if (plan && Array.isArray(plan.leaves) && Array.isArray(plan.folders)) return plan
-    // 旧键迁移：D81 首版 recover 挂起队列只有 bookmark.delete 载荷
-    const legacy = await readObj<Array<{ browserId?: string }>>(LEGACY_RECOVER_PENDING_KEY, [])
-    if (Array.isArray(legacy) && legacy.length > 0) {
-        const migrated: BrowserDeletePlan = {
-            leaves: legacy.filter(m => m.browserId).map(m => ({ browserId: m.browserId!, appId: '', url: '' })),
-            folders: [],
-            at: Date.now(),
-        }
-        await setStorage({ [PENDING_BROWSER_DELETES_KEY]: migrated, [LEGACY_RECOVER_PENDING_KEY]: null })
-        return migrated
-    }
-    return emptyBrowserDeletePlan()
-}
-async function writeBrowserPlan(p: BrowserDeletePlan): Promise<void> {
-    await setStorage({ [PENDING_BROWSER_DELETES_KEY]: p })
-}
-async function readOutbox(): Promise<OutOp[]> {
-    const raw = await readObj<OutOp[]>(OUTBOX_KEY, [])
-    if (!Array.isArray(raw)) return []
-    const cutoff = Date.now() - OUTBOX_MAX_AGE_MS
-    // 回执保留期之后的恢复方式：超期未决操作丢弃，按当前状态重新推导——其回执可能已被服务端裁剪，
-    // 重放不再幂等；已确认基线未推进，下一轮 diff 会按现状重新生成（带新的 baseRevision）
-    return raw.filter(
-        o => o && typeof o.opId === 'string' && typeof o.createdAt === 'number' && o.createdAt >= cutoff && o.mut,
-    )
-}
-async function writeOutbox(q: OutOp[]): Promise<void> {
-    // 出站操作必须确认落盘后才可发送；配额/存储失败不能被当成 fire-and-forget。
-    await browser.storage.local.set({ [OUTBOX_KEY]: q })
-}
-async function readRejected(): Promise<Record<string, RejectedRecord>> {
-    return await readObj<Record<string, RejectedRecord>>(REJECTED_KEY, {})
-}
-async function writeRejected(r: Record<string, RejectedRecord>): Promise<void> {
-    await setStorage({ [REJECTED_KEY]: r })
-}
 
 // ---------- 浏览器树 ----------
 interface BmNode {
