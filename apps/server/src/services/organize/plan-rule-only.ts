@@ -1,0 +1,122 @@
+import { PRIVATE_FOLDER_NAME, canonicalizeUrl, classifyByRules, matchFolderByCodePrefix } from '@mf/shared'
+import { type OrganizeTaskItemRow, type OrganizeTaskRow } from '../../db/store'
+import { type FolderNode, type ItemPlan, type PlanOutcome, type PlanHost } from './plan-contract'
+import { fail, keep } from './plan-helpers'
+
+// ==================== 规则降级（未配置模型） ====================
+
+/**
+ * 无模型：只把域名规则命中、且「库内恰有一个同名目录」的条目归到该目录（按稳定 ID）。
+ * D94：目标是库内任意目录——同名目录优先取来源目录内的那个，来源内没有时取全库唯一的那个，仍歧义则保留。
+ * 不凭固定域名映射造一棵号称智能的新树，也不做任何资料转换；其余保留并说明规则未命中。
+ * D110：整库范围没有「来源目录内」这一层——直接看全库是否唯一。
+ */
+export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: OrganizeTaskItemRow[]): PlanOutcome {
+    const { store } = host
+    const library = task.scope === 'library'
+    const subtree = new Set(library ? [] : store.folderSubtreeIds(task.folder_id))
+    const insideRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = []
+    const everywhereRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = []
+    for (const f of store.listFolders()) {
+        if (f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME) continue
+        everywhereRows.push(f)
+        if (subtree.has(f.id)) insideRows.push(f)
+    }
+    const nodes = new Map<string, FolderNode>()
+    const out: ItemPlan[] = []
+    for (const it of items) {
+        const bm = store.getBookmark(it.bookmark_id)
+        if (!bm) {
+            out.push(fail(it, 'bookmark_unavailable', 0))
+            continue
+        }
+        const parsed = canonicalizeUrl(bm.url_canonical)
+        const rule = parsed ? classifyByRules(parsed.registrableDomain, bm.title) : null
+        if (!rule || rule.source !== 'domain_map') {
+            // D97 二阶段：规则未命中 → 原型 margin 直出（负例降级在 classify 内），否则保持原位
+            const verdict = host.protoClassify?.(it.bookmark_id)
+            if (verdict?.direct && verdict.top[0] && bm.folder_id !== verdict.top[0].folderId) {
+                const targetId = verdict.top[0].folderId
+                const key = `e:${targetId}`
+                if (!nodes.has(key)) {
+                    nodes.set(key, { key, name: verdict.top[0].name, parentKey: null, reuseId: targetId, id: targetId })
+                }
+                out.push({
+                    itemId: it.id,
+                    bookmarkId: it.bookmark_id,
+                    decision: 'move',
+                    targetKey: key,
+                    category: null,
+                    materialType: null,
+                    reason: 'proto_margin',
+                    retryable: 0,
+                    kind: 'bookmark',
+                    evidenceRef: null,
+                })
+                continue
+            }
+            out.push(keep(it, verdict?.warning ? 'proto_rejected_memory' : 'rule_unmatched'))
+            continue
+        }
+        // D99：统一复用梯子——精确名（子树内优先于全库，多命中=歧义保留不猜）→
+        // 编号前缀归一化唯一匹配（子树内任意深度优先，其次全库顶级，与 pipeline 全库口径一致）。
+        let targetId: string | null = null
+        let ambiguous = false
+        const inExact = insideRows.filter(f => f.name === rule.category)
+        const allExact = everywhereRows.filter(f => f.name === rule.category)
+        if (inExact.length > 1 || (inExact.length === 0 && allExact.length > 1)) {
+            ambiguous = true
+        } else if (inExact.length === 1) {
+            targetId = inExact[0]!.id
+        } else if (allExact.length === 1) {
+            targetId = allExact[0]!.id
+        } else {
+            targetId =
+                matchFolderByCodePrefix(insideRows, rule.category)?.id ??
+                matchFolderByCodePrefix(
+                    everywhereRows.filter(f => f.parent_id === null),
+                    rule.category,
+                )?.id ??
+                null
+        }
+        if (ambiguous) {
+            out.push(keep(it, 'ambiguous_target'))
+            continue
+        }
+        if (targetId === null) {
+            out.push(keep(it, 'rule_target_not_found'))
+            continue
+        }
+        if (bm.folder_id === targetId) {
+            out.push(keep(it, 'already_placed'))
+            continue
+        }
+        const key = `e:${targetId}`
+        if (!nodes.has(key)) {
+            nodes.set(key, { key, name: rule.category, parentKey: null, reuseId: targetId, id: targetId })
+        }
+        out.push({
+            itemId: it.id,
+            bookmarkId: it.bookmark_id,
+            decision: 'move',
+            targetKey: key,
+            category: null,
+            materialType: null,
+            reason: 'domain_rule',
+            retryable: 0,
+            kind: 'bookmark',
+            evidenceRef: null,
+        })
+    }
+    return {
+        plan: {
+            version: 1,
+            scope: task.scope,
+            rootFolderId: library ? '' : task.folder_id,
+            folderNodes: [...nodes.values()],
+            categories: [],
+            topics: [],
+        },
+        items: out,
+    }
+}
