@@ -1,31 +1,31 @@
 {
-  "name": "@mf/extension",
-  "version": "0.2.0",
-  "type": "module",
-  "scripts": {
-    "dev": "wxt",
-    "build": "wxt build",
-    "zip": "wxt zip",
-    "compile": "tsc --noEmit",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "lint": "node ../../scripts/lint.mjs"
-  },
-  "dependencies": {
-    "@mf/shared": "workspace:*",
-    "@mozilla/readability": "^0.6.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
-  },
-  "devDependencies": {
-    "@types/react": "^19.1.0",
-    "@types/react-dom": "^19.1.0",
-    "@wxt-dev/module-react": "^1.2.0",
-    "typescript": "^5.8.0",
-    "wxt": "^0.20.0",
-    "tailwindcss": "^4.1.0",
-    "@tailwindcss/vite": "^4.1.0",
-    "@types/chrome": "^0.1.0",
-    "vitest": "^3.2.0"
-  }
+    "name": "@mf/extension",
+    "version": "0.2.0",
+    "type": "module",
+    "scripts": {
+        "dev": "wxt",
+        "build": "wxt build",
+        "zip": "wxt zip",
+        "compile": "tsc --noEmit",
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run",
+        "lint": "node ../../scripts/lint.mjs"
+    },
+    "dependencies": {
+        "@mf/shared": "workspace:*",
+        "@mozilla/readability": "^0.6.0",
+        "react": "^19.1.0",
+        "react-dom": "^19.1.0"
+    },
+    "devDependencies": {
+        "@types/react": "^19.1.0",
+        "@types/react-dom": "^19.1.0",
+        "@wxt-dev/module-react": "^1.2.0",
+        "typescript": "^5.8.0",
+        "wxt": "^0.20.0",
+        "tailwindcss": "^4.1.0",
+        "@tailwindcss/vite": "^4.1.0",
+        "@types/chrome": "^0.1.0",
+        "vitest": "^3.2.0"
+    }
 }

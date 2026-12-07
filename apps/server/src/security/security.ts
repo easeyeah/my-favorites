@@ -8,25 +8,25 @@
  * D73：管理员凭据/引导凭据是「部署级」状态 → 主库 registry 承载；
  *      所有部署共用注册/登录；生产首启在无管理员且无用户时才要求 setup。
  */
-import { writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-import path from "node:path";
-import type { Hono } from "hono";
-import type { Registry } from "../db/registry";
-import { runAsUser, SELF_USER_ID } from "../db/tenancy";
-import { authEnabled, safeEqual } from "./auth";
-import { hashPassword, verifyPasswordHash } from "./password";
+import { writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import path from 'node:path'
+import type { Hono } from 'hono'
+import type { Registry } from '../db/registry'
+import { runAsUser, SELF_USER_ID } from '../db/tenancy'
+import { authEnabled, safeEqual } from './auth'
+import { hashPassword, verifyPasswordHash } from './password'
 
 /** 非开发部署判定：MF_ENV 显式 dev/test = 开发；production 或 docker 默认 = 生产语义 */
 export function isProductionLike(): boolean {
-  const env = process.env.MF_ENV ?? "";
-  if (env === "dev" || env === "test" || env === "development") return false;
-  return true; // 未设置时：Docker 部署按生产语义处理（本地开发显式 MF_ENV=dev）
+    const env = process.env.MF_ENV ?? ''
+    if (env === 'dev' || env === 'test' || env === 'development') return false
+    return true // 未设置时：Docker 部署按生产语义处理（本地开发显式 MF_ENV=dev）
 }
 
 /** 管理员凭据是否已初始化（registry 部署级 settings.admin_password_hash 存在） */
 export function adminInitialized(registry: Registry): boolean {
-  return registry.getSetting("admin_password_hash") !== null;
+    return registry.getSetting('admin_password_hash') !== null
 }
 
 /**
@@ -34,47 +34,47 @@ export function adminInitialized(registry: Registry): boolean {
  * 只要存在注册用户（或已设管理员），门槛即解除；首次部署也可走 /auth/register 建号替代 setup）
  */
 export function setupRequired(registry: Registry): boolean {
-  return isProductionLike() && !adminInitialized(registry) && registry.countUsers() === 0;
+    return isProductionLike() && !adminInitialized(registry) && registry.countUsers() === 0
 }
 
 // ---------- 登录速率限制（内存滑窗，单实例足够；key 由调用方按场景前缀区分） ----------
-const attempts = new Map<string, number[]>();
-const WINDOW_MS = 60_000;
-const MAX_ATTEMPTS = 5;
+const attempts = new Map<string, number[]>()
+const WINDOW_MS = 60_000
+const MAX_ATTEMPTS = 5
 /** 上限保护 + 过期清理：防无界内存增长 */
-const MAX_KEYS = 10_000;
+const MAX_KEYS = 10_000
 
 export function loginRateLimited(key: string): boolean {
-  const nowTs = Date.now();
-  const list = (attempts.get(key) ?? []).filter((t) => nowTs - t < WINDOW_MS);
-  if (attempts.size > MAX_KEYS) {
-    for (const [k, v] of attempts) {
-      if (v.every((t) => nowTs - t >= WINDOW_MS)) attempts.delete(k);
-      if (attempts.size <= MAX_KEYS / 2) break;
+    const nowTs = Date.now()
+    const list = (attempts.get(key) ?? []).filter(t => nowTs - t < WINDOW_MS)
+    if (attempts.size > MAX_KEYS) {
+        for (const [k, v] of attempts) {
+            if (v.every(t => nowTs - t >= WINDOW_MS)) attempts.delete(k)
+            if (attempts.size <= MAX_KEYS / 2) break
+        }
     }
-  }
-  attempts.set(key, list);
-  return list.length >= MAX_ATTEMPTS;
+    attempts.set(key, list)
+    return list.length >= MAX_ATTEMPTS
 }
 
 export function recordLoginFailure(key: string): void {
-  const nowTs = Date.now();
-  const list = (attempts.get(key) ?? []).filter((t) => nowTs - t < WINDOW_MS);
-  list.push(nowTs);
-  attempts.set(key, list);
+    const nowTs = Date.now()
+    const list = (attempts.get(key) ?? []).filter(t => nowTs - t < WINDOW_MS)
+    list.push(nowTs)
+    attempts.set(key, list)
 }
 
 export function clearLoginFailures(key: string): void {
-  attempts.delete(key);
+    attempts.delete(key)
 }
 
 /** 测试隔离：清空进程内限速滑窗（生产代码不调用）。 */
 export function resetRateLimits(): void {
-  attempts.clear();
+    attempts.clear()
 }
 
 // ---------- DEV-05 首启引导凭据 ----------
-const BOOTSTRAP_KEY = "setup_bootstrap_token";
+const BOOTSTRAP_KEY = 'setup_bootstrap_token'
 
 /**
  * 引导凭据来源优先级：
@@ -85,76 +85,81 @@ const BOOTSTRAP_KEY = "setup_bootstrap_token";
  * 仅生产语义（isProductionLike）调用；dev/test 保持免凭据（本地开发体验）。
  */
 export function ensureBootstrapToken(registry: Registry, dataDir: string): string {
-  const envToken = process.env.MF_SETUP_TOKEN;
-  if (envToken && envToken.length > 0) return envToken;
-  const existing = registry.getSetting(BOOTSTRAP_KEY);
-  if (existing) return existing;
-  const generated = randomBytes(24).toString("base64url");
-  registry.setSetting(BOOTSTRAP_KEY, generated);
-  try {
-    const file = path.join(dataDir, "bootstrap-token.txt");
-    writeFileSync(file, generated + "\n", { mode: 0o600 });
-    console.log(`[security] 首启引导凭据已写入 ${file}（setup 时以 x-mf-setup-token 头携带；设置密码后自动失效）`);
-  } catch {
-    console.log("[security] 引导凭据已生成但写入文件失败，可从数据库 settings 表读取（MF_SETUP_TOKEN 亦可显式注入）");
-  }
-  return generated;
+    const envToken = process.env.MF_SETUP_TOKEN
+    if (envToken && envToken.length > 0) return envToken
+    const existing = registry.getSetting(BOOTSTRAP_KEY)
+    if (existing) return existing
+    const generated = randomBytes(24).toString('base64url')
+    registry.setSetting(BOOTSTRAP_KEY, generated)
+    try {
+        const file = path.join(dataDir, 'bootstrap-token.txt')
+        writeFileSync(file, generated + '\n', { mode: 0o600 })
+        console.log(`[security] 首启引导凭据已写入 ${file}（setup 时以 x-mf-setup-token 头携带；设置密码后自动失效）`)
+    } catch {
+        console.log(
+            '[security] 引导凭据已生成但写入文件失败，可从数据库 settings 表读取（MF_SETUP_TOKEN 亦可显式注入）',
+        )
+    }
+    return generated
 }
 
 /**
  * A4-1 挂载（D68 统一）：env 密码/生产语义 → 令牌门槛；dev 开放模式 → 有令牌建上下文、无令牌匿名（self 主库）。
  */
 export function mountSecurity(app: Hono, registry: Registry, adminPassword: string | undefined): void {
-  // 场景一：环境变量密码（开发/既有部署兼容）→ 严格令牌门槛
-  if (authEnabled(adminPassword)) return mountTokenAuth(app, registry);
+    // 场景一：环境变量密码（开发/既有部署兼容）→ 严格令牌门槛
+    if (authEnabled(adminPassword)) return mountTokenAuth(app, registry)
 
-  // 场景二：仅生产语义（MF_ENV 非 dev/test）启用强制门槛。
-  // 开发模式（MF_ENV=dev/test/development 或显式本地）：不设密码不拦 API（保持本地开发体验），
-  // 但携带令牌时仍建立用户上下文（D68 多用户：注册用户的请求必须落到自己的数据文件）。
-  if (!isProductionLike()) {
-    app.use("*", async (c, next) => {
-      const header = c.req.header("authorization") ?? "";
-      const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-      const resolved = token ? registry.resolveToken(token) : undefined;
-      // 开放开发模式只豁免「未携带凭据」的本机请求；坏令牌/停用令牌绝不能降级成 owner。
-      if (token && !resolved) return c.json({ error: "unauthorized" }, 401);
-      if (resolved) return runAsUser(resolved.userId, () => next());
-      await next();
-    });
-    return;
-  }
-  app.use("*", async (c, next) => {
-    const pathName = c.req.path;
-    // setup 通道永远放行到路由层（路由自己校验引导凭据/拒绝重复初始化/弱密码）
-    if (pathName.startsWith("/api/v1/admin/setup") || pathName.startsWith("/healthz")) {
-      return next();
+    // 场景二：仅生产语义（MF_ENV 非 dev/test）启用强制门槛。
+    // 开发模式（MF_ENV=dev/test/development 或显式本地）：不设密码不拦 API（保持本地开发体验），
+    // 但携带令牌时仍建立用户上下文（D68 多用户：注册用户的请求必须落到自己的数据文件）。
+    if (!isProductionLike()) {
+        app.use('*', async (c, next) => {
+            const header = c.req.header('authorization') ?? ''
+            const token = header.startsWith('Bearer ') ? header.slice(7) : ''
+            const resolved = token ? registry.resolveToken(token) : undefined
+            // 开放开发模式只豁免「未携带凭据」的本机请求；坏令牌/停用令牌绝不能降级成 owner。
+            if (token && !resolved) return c.json({ error: 'unauthorized' }, 401)
+            if (resolved) return runAsUser(resolved.userId, () => next())
+            await next()
+        })
+        return
     }
-    if (setupRequired(registry)) {
-      return c.json({ error: "admin_setup_required", setup: "/api/v1/admin/setup" }, 503);
-    }
-    return requireToken(c, registry, next);
-  });
+    app.use('*', async (c, next) => {
+        const pathName = c.req.path
+        // setup 通道永远放行到路由层（路由自己校验引导凭据/拒绝重复初始化/弱密码）
+        if (pathName.startsWith('/api/v1/admin/setup') || pathName.startsWith('/healthz')) {
+            return next()
+        }
+        if (setupRequired(registry)) {
+            return c.json({ error: 'admin_setup_required', setup: '/api/v1/admin/setup' }, 503)
+        }
+        return requireToken(c, registry, next)
+    })
 }
 
 /** D67 统一令牌门槛：摘要校验 + 以令牌归属用户建立请求上下文（Store.db 据此取数据文件） */
 export function mountTokenAuth(app: Hono, registry: Registry): void {
-  app.use("*", async (c, next) => {
-    return requireToken(c, registry, next);
-  });
+    app.use('*', async (c, next) => {
+        return requireToken(c, registry, next)
+    })
 }
 
 async function requireToken(
-  c: { json: (body: { error: string }, status: number) => Response; req: { header: (n: string) => string | undefined } },
-  registry: Registry,
-  next: () => Promise<void>,
+    c: {
+        json: (body: { error: string }, status: number) => Response
+        req: { header: (n: string) => string | undefined }
+    },
+    registry: Registry,
+    next: () => Promise<void>,
 ): Promise<Response | void> {
-  const header = c.req.header("authorization") ?? "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-  const resolved = token ? registry.resolveToken(token) : undefined;
-  if (!resolved) {
-    return c.json({ error: "unauthorized" }, 401);
-  }
-  await runAsUser(resolved.userId, () => next());
+    const header = c.req.header('authorization') ?? ''
+    const token = header.startsWith('Bearer ') ? header.slice(7) : ''
+    const resolved = token ? registry.resolveToken(token) : undefined
+    if (!resolved) {
+        return c.json({ error: 'unauthorized' }, 401)
+    }
+    await runAsUser(resolved.userId, () => next())
 }
 
 /**
@@ -162,50 +167,50 @@ async function requireToken(
  * DEV-05：生产语义要求引导凭据（header x-mf-setup-token）；并发 setup 至多一个成功。
  */
 export async function adminSetup(
-  registry: Registry,
-  password: string,
-  bootstrapToken: string,
-  dataDir: string,
+    registry: Registry,
+    password: string,
+    bootstrapToken: string,
+    dataDir: string,
 ): Promise<{ ok: true } | { error: string }> {
-  if (adminInitialized(registry)) return { error: "already_initialized" };
-  if (password.length < 8) return { error: "password_too_short_min_8" };
-  if (isProductionLike()) {
-    const expected = ensureBootstrapToken(registry, dataDir);
-    if (!bootstrapToken || !safeEqual(bootstrapToken, expected)) {
-      return { error: "setup_token_required" };
+    if (adminInitialized(registry)) return { error: 'already_initialized' }
+    if (password.length < 8) return { error: 'password_too_short_min_8' }
+    if (isProductionLike()) {
+        const expected = ensureBootstrapToken(registry, dataDir)
+        if (!bootstrapToken || !safeEqual(bootstrapToken, expected)) {
+            return { error: 'setup_token_required' }
+        }
     }
-  }
-  const { hash } = await hashPassword(password);
-  // 原子初始化：settings 主键冲突 = 已被并发请求抢先完成 → 拒绝（不覆盖）
-  if (!registry.setSettingOnce("admin_password_hash", hash)) {
-    return { error: "already_initialized" };
-  }
-  // 一次性：设置成功后引导凭据立即失效；同时补齐 owner 用户名账号，统一登录无需等重启。
-  registry.deleteSetting(BOOTSTRAP_KEY);
-  registry.ensureOwnerAccount();
-  return { ok: true };
+    const { hash } = await hashPassword(password)
+    // 原子初始化：settings 主键冲突 = 已被并发请求抢先完成 → 拒绝（不覆盖）
+    if (!registry.setSettingOnce('admin_password_hash', hash)) {
+        return { error: 'already_initialized' }
+    }
+    // 一次性：设置成功后引导凭据立即失效；同时补齐 owner 用户名账号，统一登录无需等重启。
+    registry.deleteSetting(BOOTSTRAP_KEY)
+    registry.ensureOwnerAccount()
+    return { ok: true }
 }
 
 /** DB hash 模式登录（限速；key 由调用方前缀区分模式） */
 export async function loginWithDbHash(
-  registry: Registry,
-  password: string,
-  label: string,
-  clientKey: string,
+    registry: Registry,
+    password: string,
+    label: string,
+    clientKey: string,
 ): Promise<{ token: string; tokenId: string } | { error: string; status: number }> {
-  if (loginRateLimited(clientKey)) {
-    return { error: "rate_limited", status: 429 };
-  }
-  const hash = registry.getSetting("admin_password_hash");
-  if (!hash || !(await verifyPasswordHash(password, hash))) {
-    recordLoginFailure(clientKey);
-    return { error: "invalid_password", status: 401 };
-  }
-  clearLoginFailures(clientKey);
-  const created = registry.createToken(SELF_USER_ID, label);
-  return { token: created.token, tokenId: created.tokenId };
+    if (loginRateLimited(clientKey)) {
+        return { error: 'rate_limited', status: 429 }
+    }
+    const hash = registry.getSetting('admin_password_hash')
+    if (!hash || !(await verifyPasswordHash(password, hash))) {
+        recordLoginFailure(clientKey)
+        return { error: 'invalid_password', status: 401 }
+    }
+    clearLoginFailures(clientKey)
+    const created = registry.createToken(SELF_USER_ID, label)
+    return { token: created.token, tokenId: created.tokenId }
 }
 
 // 重导出保持既有 import 兼容（原 auth.ts 的 login 已迁至 registry 口径）
-export { safeEqual };
-void safeEqual;
+export { safeEqual }
+void safeEqual

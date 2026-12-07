@@ -11,59 +11,59 @@
  * 消费方：MaintenanceService（调度涓流）与 LinkCheckTaskService（管理台后台任务）
  * 共用同一份 probeBookmark——两条路径的判定与落库必须一致（D105 收口）。
  */
-import type { Store, BookmarkRow } from "../../db/store";
+import type { Store, BookmarkRow } from '../../db/store'
 import {
-  fetchGuardConfigFromEnv,
-  guardedFetch,
-  ipCoveredByAllowlist,
-  type FetchGuardConfig,
-} from "../../security/fetch-guard";
-import { checkPrivacy } from "@mf/shared";
+    fetchGuardConfigFromEnv,
+    guardedFetch,
+    ipCoveredByAllowlist,
+    type FetchGuardConfig,
+} from '../../security/fetch-guard'
+import { checkPrivacy } from '@mf/shared'
 
 export interface LinkCheckResult {
-  id: string;
-  url: string;
-  /** 书签标题（报告快照：书签删除后仍可见当时标题） */
-  title?: string;
-  verdict: "normal" | "suspect" | "dead";
-  detail: string;
-  /** 原型 14 报告明细：📸 有快照 → 直接回看入口（失效≠丢失） */
-  hasSnapshot?: boolean;
-  folderName?: string | null;
-  added_at?: string;
+    id: string
+    url: string
+    /** 书签标题（报告快照：书签删除后仍可见当时标题） */
+    title?: string
+    verdict: 'normal' | 'suspect' | 'dead'
+    detail: string
+    /** 原型 14 报告明细：📸 有快照 → 直接回看入口（失效≠丢失） */
+    hasSnapshot?: boolean
+    folderName?: string | null
+    added_at?: string
 }
 
 /** 单跳探测结果：HTTP 状态码或失败类别（可解释原因，用于报告明细） */
-type ProbeOutcome = { kind: "http"; status: number } | { kind: "timeout" | "unreachable" | "blocked" };
+type ProbeOutcome = { kind: 'http'; status: number } | { kind: 'timeout' | 'unreachable' | 'blocked' }
 
 async function probe(
-  url: string,
-  method: "HEAD" | "GET",
-  guardConfig: FetchGuardConfig,
-  timeoutMs = 8000,
+    url: string,
+    method: 'HEAD' | 'GET',
+    guardConfig: FetchGuardConfig,
+    timeoutMs = 8000,
 ): Promise<ProbeOutcome> {
-  try {
-    const res = await guardedFetch(
-      url,
-      guardConfig,
-      {
-        method,
-        headers: { "user-agent": "my-favorites-bot/0.2 (+https://github.com/easeyeah/my-favorites)" },
-      },
-      { timeoutMs, maxRedirects: 5, totalTimeoutMs: timeoutMs * 2 },
-    );
-    const status = res.status;
-    res.dispose(); // 只取状态码，立即释放连接（HEAD/GET 不需要内容时尽快回收）
-    return { kind: "http", status };
-  } catch (err) {
-    const name = (err as Error).name;
-    const msg = String(err);
-    if (name === "GuardError" || msg.includes("fetch blocked")) return { kind: "blocked" };
-    if (msg.includes("ENOTFOUND") || msg.includes("EAI_AGAIN") || msg.includes("ECONNREFUSED")) {
-      return { kind: "unreachable" };
+    try {
+        const res = await guardedFetch(
+            url,
+            guardConfig,
+            {
+                method,
+                headers: { 'user-agent': 'my-favorites-bot/0.2 (+https://github.com/easeyeah/my-favorites)' },
+            },
+            { timeoutMs, maxRedirects: 5, totalTimeoutMs: timeoutMs * 2 },
+        )
+        const status = res.status
+        res.dispose() // 只取状态码，立即释放连接（HEAD/GET 不需要内容时尽快回收）
+        return { kind: 'http', status }
+    } catch (err) {
+        const name = (err as Error).name
+        const msg = String(err)
+        if (name === 'GuardError' || msg.includes('fetch blocked')) return { kind: 'blocked' }
+        if (msg.includes('ENOTFOUND') || msg.includes('EAI_AGAIN') || msg.includes('ECONNREFUSED')) {
+            return { kind: 'unreachable' }
+        }
+        return { kind: 'timeout' }
     }
-    return { kind: "timeout" };
-  }
 }
 
 /**
@@ -72,38 +72,39 @@ async function probe(
  * DEV-20 保守判定：DNS 暂态与超时归 suspect（不批量判死）；404/410 才判 dead。
  */
 export async function checkLink(
-  url: string,
-  guardConfig: FetchGuardConfig = fetchGuardConfigFromEnv(),
-): Promise<{ verdict: LinkCheckResult["verdict"]; detail: string }> {
-  const head = await probe(url, "HEAD", guardConfig);
-  if (head.kind === "http" && head.status >= 200 && head.status < 400) {
-    return { verdict: "normal", detail: `HTTP ${head.status}` };
-  }
+    url: string,
+    guardConfig: FetchGuardConfig = fetchGuardConfigFromEnv(),
+): Promise<{ verdict: LinkCheckResult['verdict']; detail: string }> {
+    const head = await probe(url, 'HEAD', guardConfig)
+    if (head.kind === 'http' && head.status >= 200 && head.status < 400) {
+        return { verdict: 'normal', detail: `HTTP ${head.status}` }
+    }
 
-  const get = await probe(url, "GET", guardConfig);
-  if (get.kind === "http") {
-    if (get.status >= 200 && get.status < 400) return { verdict: "normal", detail: `HTTP ${get.status}` };
-    if (get.status === 404 || get.status === 410) return { verdict: "dead", detail: `HTTP ${get.status} 页面不存在` };
-    return { verdict: "suspect", detail: `HTTP ${get.status}（疑似反爬/限流/需登录，不代表失效）` };
-  }
-  if (get.kind === "blocked") {
-    // 目标命中内网禁段等网络策略：不判死（探测被拒 ≠ 页面失效），标 suspect 留人工确认
-    return { verdict: "suspect", detail: "网络策略拦截（内网/保留地址，无法自动探测）" };
-  }
-  if (get.kind === "unreachable") return { verdict: "dead", detail: "DNS 解析失败或连接被拒" };
-  return { verdict: "suspect", detail: "超时（8s 无响应，可能被墙或限流）" };
+    const get = await probe(url, 'GET', guardConfig)
+    if (get.kind === 'http') {
+        if (get.status >= 200 && get.status < 400) return { verdict: 'normal', detail: `HTTP ${get.status}` }
+        if (get.status === 404 || get.status === 410)
+            return { verdict: 'dead', detail: `HTTP ${get.status} 页面不存在` }
+        return { verdict: 'suspect', detail: `HTTP ${get.status}（疑似反爬/限流/需登录，不代表失效）` }
+    }
+    if (get.kind === 'blocked') {
+        // 目标命中内网禁段等网络策略：不判死（探测被拒 ≠ 页面失效），标 suspect 留人工确认
+        return { verdict: 'suspect', detail: '网络策略拦截（内网/保留地址，无法自动探测）' }
+    }
+    if (get.kind === 'unreachable') return { verdict: 'dead', detail: 'DNS 解析失败或连接被拒' }
+    return { verdict: 'suspect', detail: '超时（8s 无响应，可能被墙或限流）' }
 }
 
 export interface LinkCheckProgressItem {
-  /** 序号（1 起） */
-  i: number;
-  id: string;
-  title: string;
-  /** 域名级展示（不外泄完整 URL 到前端日志面） */
-  host: string;
-  verdict: LinkCheckResult["verdict"];
-  /** 为什么打不开：HTTP 状态 / DNS / 连接 / 超时 */
-  detail: string;
+    /** 序号（1 起） */
+    i: number
+    id: string
+    title: string
+    /** 域名级展示（不外泄完整 URL 到前端日志面） */
+    host: string
+    verdict: LinkCheckResult['verdict']
+    /** 为什么打不开：HTTP 状态 / DNS / 连接 / 超时 */
+    detail: string
 }
 
 /**
@@ -114,69 +115,69 @@ export interface LinkCheckProgressItem {
  * 天然排除它们（否则批查询永远取回同一批 → 空转）。
  */
 export async function probeBookmark(
-  store: Store,
-  bm: BookmarkRow,
-  guardConfig: FetchGuardConfig,
+    store: Store,
+    bm: BookmarkRow,
+    guardConfig: FetchGuardConfig,
 ): Promise<LinkCheckResult & { skipped: boolean }> {
-  const rules = store.privacyRules();
-  // 隐私红线：隐私域书签不自动探测（探测即向第三方发送"该域名在册"信号）。
-  // 例外：部署显式 allowlist 且目标为字面内网 IP（如自建 NAS 服务）时放行——
-  // 网络层守卫仍逐跳校验；域名主机不预放行（由守卫的 GuardError 归 suspect）。
-  const privacy = checkPrivacy("server_fetch", bm.url_raw, rules, {
-    isPrivateBookmark: bm.is_private === 1,
-  });
-  let explicitlyAllowed = false;
-  if (!privacy.allowed) {
-    try {
-      explicitlyAllowed = ipCoveredByAllowlist(new URL(bm.url_raw).hostname.toLowerCase(), guardConfig);
-    } catch {
-      explicitlyAllowed = false;
+    const rules = store.privacyRules()
+    // 隐私红线：隐私域书签不自动探测（探测即向第三方发送"该域名在册"信号）。
+    // 例外：部署显式 allowlist 且目标为字面内网 IP（如自建 NAS 服务）时放行——
+    // 网络层守卫仍逐跳校验；域名主机不预放行（由守卫的 GuardError 归 suspect）。
+    const privacy = checkPrivacy('server_fetch', bm.url_raw, rules, {
+        isPrivateBookmark: bm.is_private === 1,
+    })
+    let explicitlyAllowed = false
+    if (!privacy.allowed) {
+        try {
+            explicitlyAllowed = ipCoveredByAllowlist(new URL(bm.url_raw).hostname.toLowerCase(), guardConfig)
+        } catch {
+            explicitlyAllowed = false
+        }
     }
-  }
-  if (!privacy.allowed && !explicitlyAllowed) {
-    const detail = `隐私策略拦截（${privacy.reason}）：不自动探测，保留人工检查`;
-    store.updateBookmark(bm.id, { last_checked_at: new Date().toISOString(), last_fail_reason: detail });
+    if (!privacy.allowed && !explicitlyAllowed) {
+        const detail = `隐私策略拦截（${privacy.reason}）：不自动探测，保留人工检查`
+        store.updateBookmark(bm.id, { last_checked_at: new Date().toISOString(), last_fail_reason: detail })
+        return {
+            id: bm.id,
+            url: bm.url_raw,
+            title: bm.title,
+            verdict: 'suspect',
+            detail,
+            hasSnapshot: store.hasSnapshot(bm.id),
+            folderName: store.getFolder(bm.folder_id)?.name ?? null,
+            added_at: bm.added_at,
+            skipped: true,
+        }
+    }
+    const { verdict, detail } = await checkLink(bm.url_raw, guardConfig)
+    // 原型 14：疑似失效连续周期（连续 2 周期 → 确认候选）+ 可解释失败原因落库 + 复活检测
+    let streak = bm.suspect_streak ?? 0
+    let finalDetail = detail
+    if (verdict === 'suspect') {
+        streak += 1
+        if (streak >= 2) finalDetail = `${detail} · 连续 ${streak} 个周期拦截（确认候选，持续观察）`
+    }
+    if (verdict === 'normal' && bm.status === 'dead') {
+        finalDetail = `${detail} · 复活检测：原页已恢复`
+    }
+    store.updateBookmark(bm.id, {
+        status: verdict,
+        last_checked_at: new Date().toISOString(),
+        ...(verdict === 'suspect'
+            ? { suspect_streak: streak, last_fail_reason: detail }
+            : verdict === 'dead'
+              ? { suspect_streak: 0, last_fail_reason: detail }
+              : { suspect_streak: 0, last_fail_reason: null }),
+    })
     return {
-      id: bm.id,
-      url: bm.url_raw,
-      title: bm.title,
-      verdict: "suspect",
-      detail,
-      hasSnapshot: store.hasSnapshot(bm.id),
-      folderName: store.getFolder(bm.folder_id)?.name ?? null,
-      added_at: bm.added_at,
-      skipped: true,
-    };
-  }
-  const { verdict, detail } = await checkLink(bm.url_raw, guardConfig);
-  // 原型 14：疑似失效连续周期（连续 2 周期 → 确认候选）+ 可解释失败原因落库 + 复活检测
-  let streak = bm.suspect_streak ?? 0;
-  let finalDetail = detail;
-  if (verdict === "suspect") {
-    streak += 1;
-    if (streak >= 2) finalDetail = `${detail} · 连续 ${streak} 个周期拦截（确认候选，持续观察）`;
-  }
-  if (verdict === "normal" && bm.status === "dead") {
-    finalDetail = `${detail} · 复活检测：原页已恢复`;
-  }
-  store.updateBookmark(bm.id, {
-    status: verdict,
-    last_checked_at: new Date().toISOString(),
-    ...(verdict === "suspect"
-      ? { suspect_streak: streak, last_fail_reason: detail }
-      : verdict === "dead"
-        ? { suspect_streak: 0, last_fail_reason: detail }
-        : { suspect_streak: 0, last_fail_reason: null }),
-  });
-  return {
-    id: bm.id,
-    url: bm.url_raw,
-    title: bm.title,
-    verdict,
-    detail: finalDetail,
-    hasSnapshot: store.hasSnapshot(bm.id),
-    folderName: store.getFolder(bm.folder_id)?.name ?? null,
-    added_at: bm.added_at,
-    skipped: false,
-  };
+        id: bm.id,
+        url: bm.url_raw,
+        title: bm.title,
+        verdict,
+        detail: finalDetail,
+        hasSnapshot: store.hasSnapshot(bm.id),
+        folderName: store.getFolder(bm.folder_id)?.name ?? null,
+        added_at: bm.added_at,
+        skipped: false,
+    }
 }

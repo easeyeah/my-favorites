@@ -19,79 +19,79 @@
  */
 
 /** 直出余量阈值：沿用 D97 在真实库验证过的 0.05（margin ≥ 0.05 时 93% 精度） */
-export const SEMANTIC_MARGIN_THRESHOLD = 0.05;
+export const SEMANTIC_MARGIN_THRESHOLD = 0.05
 
 /**
  * 绝对相似度下限：两个质心都离得很远时，margin 的正数只是噪声。
  * bge-m3 的典型余弦区间在 0.5–0.8（D97 实测 0.6–0.74），取 0.5 作为「至少在同一个话题域」的门槛。
  */
-export const SEMANTIC_MIN_SIM = 0.5;
+export const SEMANTIC_MIN_SIM = 0.5
 
 /** 原型最小成员数：D97 验证 2–4 条成员学不出稳定质心（准确率 13%），与目录原型同口径 */
-export const SEMANTIC_MIN_MEMBERS = 5;
+export const SEMANTIC_MIN_MEMBERS = 5
 
 /**
  * 原型采样行数：只抽一部分已嵌入条目算质心（全库 2000+ 行 × 1024 维 JSON 解析太重）。
  * 400 行按 10% 命中率约 40 条敏感种子，足够过 MIN_MEMBERS 门槛；抽样按 id 稳定排序，同一库结果可复现。
  */
-export const SEMANTIC_SAMPLE_ROWS = 400;
+export const SEMANTIC_SAMPLE_ROWS = 400
 
 export interface SemanticPrototypes {
-  /** 敏感原型质心（已归一化）；成员不足时为 null */
-  sensitive: number[] | null;
-  /** 普通原型质心（已归一化）；成员不足时为 null */
-  normal: number[] | null;
-  sensitiveCount: number;
-  normalCount: number;
+    /** 敏感原型质心（已归一化）；成员不足时为 null */
+    sensitive: number[] | null
+    /** 普通原型质心（已归一化）；成员不足时为 null */
+    normal: number[] | null
+    sensitiveCount: number
+    normalCount: number
 }
 
 export interface SemanticVerdict {
-  /** 与敏感原型的余弦相似度 */
-  simSensitive: number;
-  /** 与普通原型的余弦相似度 */
-  simNormal: number;
-  /** simSensitive − simNormal（正数 = 更像敏感内容） */
-  margin: number;
-  /** margin ≥ 阈值且 simSensitive ≥ 绝对下限 */
-  direct: boolean;
+    /** 与敏感原型的余弦相似度 */
+    simSensitive: number
+    /** 与普通原型的余弦相似度 */
+    simNormal: number
+    /** simSensitive − simNormal（正数 = 更像敏感内容） */
+    margin: number
+    /** margin ≥ 阈值且 simSensitive ≥ 绝对下限 */
+    direct: boolean
 }
 
 export interface SemanticThresholds {
-  threshold?: number;
-  minSim?: number;
-  minMembers?: number;
+    threshold?: number
+    minSim?: number
+    minMembers?: number
 }
 
 /** 余弦相似度（维度不一致时截断到较短向量——模型换版本时旧向量仍可比较） */
 export function cosine(a: readonly number[], b: readonly number[]): number {
-  const n = Math.min(a.length, b.length);
-  let dot = 0;
-  let na = 0;
-  let nb = 0;
-  for (let i = 0; i < n; i++) {
-    const x = a[i] ?? 0;
-    const y = b[i] ?? 0;
-    dot += x * y;
-    na += x * x;
-    nb += y * y;
-  }
-  const denom = Math.sqrt(na) * Math.sqrt(nb);
-  return denom > 0 ? dot / denom : 0;
+    const n = Math.min(a.length, b.length)
+    let dot = 0
+    let na = 0
+    let nb = 0
+    for (let i = 0; i < n; i++) {
+        const x = a[i] ?? 0
+        const y = b[i] ?? 0
+        dot += x * y
+        na += x * x
+        nb += y * y
+    }
+    const denom = Math.sqrt(na) * Math.sqrt(nb)
+    return denom > 0 ? dot / denom : 0
 }
 
 /** 质心 = 向量和归一化（与 folder_prototype 同一算法，D97；空集返回 null） */
 export function centroid(vectors: ReadonlyArray<readonly number[]>): number[] | null {
-  if (vectors.length === 0) return null;
-  const dim = Math.min(...vectors.map((v) => v.length));
-  if (dim <= 0) return null;
-  const sum = new Array<number>(dim).fill(0);
-  for (const v of vectors) {
-    for (let i = 0; i < dim; i++) sum[i]! += v[i] ?? 0;
-  }
-  let norm = 0;
-  for (let i = 0; i < dim; i++) norm += sum[i]! * sum[i]!;
-  norm = Math.sqrt(norm);
-  return norm > 0 ? sum.map((v) => v / norm) : null;
+    if (vectors.length === 0) return null
+    const dim = Math.min(...vectors.map(v => v.length))
+    if (dim <= 0) return null
+    const sum = new Array<number>(dim).fill(0)
+    for (const v of vectors) {
+        for (let i = 0; i < dim; i++) sum[i]! += v[i] ?? 0
+    }
+    let norm = 0
+    for (let i = 0; i < dim; i++) norm += sum[i]! * sum[i]!
+    norm = Math.sqrt(norm)
+    return norm > 0 ? sum.map(v => v / norm) : null
 }
 
 /**
@@ -99,23 +99,23 @@ export function centroid(vectors: ReadonlyArray<readonly number[]>): number[] | 
  * 标注口径由调用方决定（服务端：词表命中 = sensitive，否则 normal），本函数只做数学。
  */
 export function buildSemanticPrototypes(
-  labeled: ReadonlyArray<{ vec: readonly number[]; sensitive: boolean }>,
-  opts: SemanticThresholds = {},
+    labeled: ReadonlyArray<{ vec: readonly number[]; sensitive: boolean }>,
+    opts: SemanticThresholds = {},
 ): SemanticPrototypes {
-  const minMembers = opts.minMembers ?? SEMANTIC_MIN_MEMBERS;
-  const pos = labeled.filter((x) => x.sensitive && x.vec.length > 0).map((x) => x.vec);
-  const neg = labeled.filter((x) => !x.sensitive && x.vec.length > 0).map((x) => x.vec);
-  return {
-    sensitive: pos.length >= minMembers ? centroid(pos) : null,
-    normal: neg.length >= minMembers ? centroid(neg) : null,
-    sensitiveCount: pos.length,
-    normalCount: neg.length,
-  };
+    const minMembers = opts.minMembers ?? SEMANTIC_MIN_MEMBERS
+    const pos = labeled.filter(x => x.sensitive && x.vec.length > 0).map(x => x.vec)
+    const neg = labeled.filter(x => !x.sensitive && x.vec.length > 0).map(x => x.vec)
+    return {
+        sensitive: pos.length >= minMembers ? centroid(pos) : null,
+        normal: neg.length >= minMembers ? centroid(neg) : null,
+        sensitiveCount: pos.length,
+        normalCount: neg.length,
+    }
 }
 
 /** 双原型是否可用于判定（任一侧成员不足即不可用） */
 export function semanticPrototypesReady(p: SemanticPrototypes): boolean {
-  return p.sensitive !== null && p.normal !== null;
+    return p.sensitive !== null && p.normal !== null
 }
 
 /**
@@ -123,20 +123,20 @@ export function semanticPrototypesReady(p: SemanticPrototypes): boolean {
  * 任一质心缺失返回 null（语义层不可用，调用方退化为词表判定）。
  */
 export function semanticVerdict(
-  vec: readonly number[],
-  protos: SemanticPrototypes,
-  opts: SemanticThresholds = {},
+    vec: readonly number[],
+    protos: SemanticPrototypes,
+    opts: SemanticThresholds = {},
 ): SemanticVerdict | null {
-  if (!protos.sensitive || !protos.normal || vec.length === 0) return null;
-  const threshold = opts.threshold ?? SEMANTIC_MARGIN_THRESHOLD;
-  const minSim = opts.minSim ?? SEMANTIC_MIN_SIM;
-  const simSensitive = cosine(vec, protos.sensitive);
-  const simNormal = cosine(vec, protos.normal);
-  const margin = simSensitive - simNormal;
-  return {
-    simSensitive,
-    simNormal,
-    margin,
-    direct: margin >= threshold && simSensitive >= minSim,
-  };
+    if (!protos.sensitive || !protos.normal || vec.length === 0) return null
+    const threshold = opts.threshold ?? SEMANTIC_MARGIN_THRESHOLD
+    const minSim = opts.minSim ?? SEMANTIC_MIN_SIM
+    const simSensitive = cosine(vec, protos.sensitive)
+    const simNormal = cosine(vec, protos.normal)
+    const margin = simSensitive - simNormal
+    return {
+        simSensitive,
+        simNormal,
+        margin,
+        direct: margin >= threshold && simSensitive >= minSim,
+    }
 }

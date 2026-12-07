@@ -1,17 +1,23 @@
-import { useEffect, useRef, useState } from "react";
-import { Archive, BookMarked, Loader2, Sparkles, Trash2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { useEffect, useRef, useState } from 'react'
+import { Archive, BookMarked, Loader2, Sparkles, Trash2 } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import {
-  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Btn, toast } from "@/components/shared";
-import { useShell } from "@/components/layout";
-import { ApiError, apiCall, type Bookmark, type FolderTreeNode } from "@/lib/api";
-import { isMock, mockMaterialScanStream } from "@/lib/mock";
-import { consumeSse } from "@/lib/sse";
-import { scanReasonLabel } from "@/lib/material-labels";
+    Dialog,
+    DialogClose,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Btn, toast } from '@/components/shared'
+import { useShell } from '@/components/layout'
+import { ApiError, apiCall, type Bookmark, type FolderTreeNode } from '@/lib/api'
+import { isMock, mockMaterialScanStream } from '@/lib/mock'
+import { consumeSse } from '@/lib/sse'
+import { scanReasonLabel } from '@/lib/material-labels'
 
 interface ScanFailure {
     id: string
@@ -21,7 +27,6 @@ interface ScanFailure {
 }
 
 /** 抓取失败原因 → 人话（界面不裸露 cache.fail_reason 原始串） */
-
 
 export function MaterialScanDialog({
     folder,
@@ -113,7 +118,9 @@ export function MaterialScanDialog({
                     skipped: p.skipped,
                 }))
                 if (it.status === 'failed') {
-                    mergeFailed([{ id: it.id, title: it.title, url: it.url ?? '', reason: it.reason ?? 'crawl_failed' }])
+                    mergeFailed([
+                        { id: it.id, title: it.title, url: it.url ?? '', reason: it.reason ?? 'crawl_failed' },
+                    ])
                 }
             } else if (event === 'done') {
                 const d = payload as unknown as { skipped?: number; failed?: ScanFailure[]; remaining?: number }
@@ -168,7 +175,10 @@ export function MaterialScanDialog({
         let ok = 0
         for (const id of selected) {
             try {
-                await apiCall(cfg, `/bookmarks/${id}`, { method: 'PATCH', body: JSON.stringify({ status: 'archived' }) })
+                await apiCall(cfg, `/bookmarks/${id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ status: 'archived' }),
+                })
                 ok += 1
             } catch {
                 /* 单条失败不中断批量；最后统一汇报 */
@@ -225,7 +235,8 @@ export function MaterialScanDialog({
                         提取资料
                     </DialogTitle>
                     <DialogDescription>
-                        把「{folder?.name ?? ''}」里的内容页书签抓成资料；抓取失败的书签会列出来建议丢弃，系统不会自动删除。
+                        把「{folder?.name ?? ''}
+                        」里的内容页书签抓成资料；抓取失败的书签会列出来建议丢弃，系统不会自动删除。
                     </DialogDescription>
                 </DialogHeader>
 
@@ -242,7 +253,8 @@ export function MaterialScanDialog({
                                 </span>
                             </div>
                             <p className="text-muted-foreground mt-1 text-xs">
-                                新增资料 {progress.created} · 非内容页 {progress.notContent} · 隐私跳过 {progress.skipped}
+                                新增资料 {progress.created} · 非内容页 {progress.notContent} · 隐私跳过{' '}
+                                {progress.skipped}
                                 {failed.length > 0 && (
                                     <span className="text-amber-600 dark:text-amber-400"> · 失败 {failed.length}</span>
                                 )}
@@ -288,7 +300,10 @@ export function MaterialScanDialog({
                                 ))}
                             </ul>
                             <div className="mt-2 flex flex-wrap items-center gap-2">
-                                <Btn onClick={() => void archiveSelected()} disabled={selected.size === 0 || busyAction}>
+                                <Btn
+                                    onClick={() => void archiveSelected()}
+                                    disabled={selected.size === 0 || busyAction}
+                                >
                                     <Archive /> 归档所选（推荐）
                                 </Btn>
                                 {confirmDelete ? (
@@ -320,9 +335,16 @@ export function MaterialScanDialog({
                     {done && !running && failed.length === 0 && progress.created > 0 && (
                         <p className="text-muted-foreground text-xs">没有提取失败的书签，内容页已全部入资料库。</p>
                     )}
-                    {done && !running && failed.length === 0 && progress.created === 0 && progress.notContent === 0 && !err && (
-                        <p className="text-muted-foreground text-xs">本次没有需要继续处理的书签（可能都已是资料或已扫描过）。</p>
-                    )}
+                    {done &&
+                        !running &&
+                        failed.length === 0 &&
+                        progress.created === 0 &&
+                        progress.notContent === 0 &&
+                        !err && (
+                            <p className="text-muted-foreground text-xs">
+                                本次没有需要继续处理的书签（可能都已是资料或已扫描过）。
+                            </p>
+                        )}
                 </div>
 
                 <DialogFooter>

@@ -1,23 +1,23 @@
 {
-  "name": "@mf/shared",
-  "version": "0.2.0",
-  "type": "module",
-  "exports": {
-    ".": "./src/index.ts",
-    "./almanac": "./src/almanac.ts"
-  },
-  "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "seed": "node scripts/seed.mjs",
-    "lint": "node ../../scripts/lint.mjs"
-  },
-  "dependencies": {
-    "lunar-typescript": "^1.8.7",
-    "zod": "^4.1.0"
-  },
-  "devDependencies": {
-    "typescript": "^5.8.0",
-    "vitest": "^3.2.0"
-  }
+    "name": "@mf/shared",
+    "version": "0.2.0",
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts",
+        "./almanac": "./src/almanac.ts"
+    },
+    "scripts": {
+        "test": "vitest run",
+        "typecheck": "tsc --noEmit",
+        "seed": "node scripts/seed.mjs",
+        "lint": "node ../../scripts/lint.mjs"
+    },
+    "dependencies": {
+        "lunar-typescript": "^1.8.7",
+        "zod": "^4.1.0"
+    },
+    "devDependencies": {
+        "typescript": "^5.8.0",
+        "vitest": "^3.2.0"
+    }
 }

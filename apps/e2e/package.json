@@ -1,12 +1,12 @@
 {
-  "name": "@mf/e2e",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "playwright test",
-    "lint": "node ../../scripts/lint.mjs"
-  },
-  "devDependencies": {
-    "@playwright/test": "^1.50.0"
-  }
+    "name": "@mf/e2e",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "test": "playwright test",
+        "lint": "node ../../scripts/lint.mjs"
+    },
+    "devDependencies": {
+        "@playwright/test": "^1.50.0"
+    }
 }

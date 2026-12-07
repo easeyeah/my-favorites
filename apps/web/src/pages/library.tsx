@@ -4,7 +4,16 @@
  * 行内新建/重命名目录、书签行直接拖到目录树归位、全文搜索、收纳盒 AI 归位。
  * 隐私条目显示「🛡 仅元数据」徽章（红线②）；删除永不自动执行（红线③）。
  */
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import {
+    Fragment,
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type MouseEvent as ReactMouseEvent,
+} from 'react'
 import {
     Archive,
     ArchiveRestore,
@@ -84,7 +93,7 @@ const PLACED_PAGE_SIZE = 10
 // 收纳盒显示名唯一出口（E2E inbox-label.spec 回归锁死）：数据层目录名已固化「📥 收纳盒」（D36），
 // mock 演示数据为裸「收纳盒」——先剥前导图标（含历史脏数据的多层重复），再统一补恰好一个。
 // 新增渲染点禁止手拼 `📥 ${name}`，一律调用本函数。
-const inboxLabel = (name: string): string => `📥 ${name.replace(/^(?:\u{1F4E5}\s*)+/u, "")}`
+const inboxLabel = (name: string): string => `📥 ${name.replace(/^(?:\u{1F4E5}\s*)+/u, '')}`
 
 /** 按 ID 去重（追加加载与背景刷新窗口重叠时防重复行） */
 const dedupeById = (rows: Bookmark[]): Bookmark[] => {
@@ -195,8 +204,32 @@ export function Library() {
     // 晚到的旧响应（如首查被延迟期间背景刷新已校准）无权覆盖（追加加载除外，去重合并）
     const listGenRef = useRef(0)
     // 刷新批次读最新状态镜像（避免闭包过期与依赖抖动）
-    const live = useRef({ tree, items, selected, multiFolders, statusFilter, searching, q, historyActive, detailId, editing, page })
-    live.current = { tree, items, selected, multiFolders, statusFilter, searching, q, historyActive, detailId, editing, page }
+    const live = useRef({
+        tree,
+        items,
+        selected,
+        multiFolders,
+        statusFilter,
+        searching,
+        q,
+        historyActive,
+        detailId,
+        editing,
+        page,
+    })
+    live.current = {
+        tree,
+        items,
+        selected,
+        multiFolders,
+        statusFilter,
+        searching,
+        q,
+        historyActive,
+        detailId,
+        editing,
+        page,
+    }
     // 编辑草稿保护：进入编辑时的基线快照 + 外部变化标记（deleted=已被删除 / modified=被外部修改）
     const editBaseRef = useRef<{ title: string; url: string; description: string } | null>(null)
     const [editConflict, setEditConflict] = useState<null | 'deleted' | 'modified'>(null)
@@ -268,7 +301,10 @@ export function Library() {
     // 失效/疑似检测结果（列表行直接显示失败原因）
     const [linkReport, setLinkReport] = useState<LinkCheckReport | null>(null)
     const reloadFindings = useCallback(() => {
-        fetchers.linkReport(cfg).then(setLinkReport).catch(() => setLinkReport(null))
+        fetchers
+            .linkReport(cfg)
+            .then(setLinkReport)
+            .catch(() => setLinkReport(null))
     }, [cfg])
     useEffect(reloadFindings, [reloadFindings])
     useEffect(() => {
@@ -365,9 +401,13 @@ export function Library() {
     // D82：视图身份（账号/服务端/目录/筛选/关键词/面板）变化 → 递增 epoch 并取消旧请求。
     // 声明在视图加载 effect 之前，保证加载开始时 epoch/abort 已就位。
     const viewKey = [
-        cfg.serverUrl, cfg.token, selected, statusFilter,
+        cfg.serverUrl,
+        cfg.token,
+        selected,
+        statusFilter,
         [...multiFolders].sort().join(','),
-        searching ? `q:${q}` : '', historyActive ? 'history' : '',
+        searching ? `q:${q}` : '',
+        historyActive ? 'history' : '',
     ].join('|')
     useEffect(() => {
         epochRef.current++
@@ -487,7 +527,12 @@ export function Library() {
         setSearching(false)
         setHistoryActive(false)
         if (range && anchorFolder.current && flatFolderIds.includes(anchorFolder.current)) {
-            const cur = multiFolders.size > 0 ? new Set(multiFolders) : selected !== 'all' ? new Set([selected]) : new Set<string>()
+            const cur =
+                multiFolders.size > 0
+                    ? new Set(multiFolders)
+                    : selected !== 'all'
+                      ? new Set([selected])
+                      : new Set<string>()
             const from = flatFolderIds.indexOf(anchorFolder.current)
             const to = flatFolderIds.indexOf(id)
             if (from >= 0 && to >= 0) {
@@ -497,7 +542,8 @@ export function Library() {
             }
         }
         anchorFolder.current = id
-        const cur = multiFolders.size > 0 ? new Set(multiFolders) : selected !== 'all' ? new Set([selected]) : new Set<string>()
+        const cur =
+            multiFolders.size > 0 ? new Set(multiFolders) : selected !== 'all' ? new Set([selected]) : new Set<string>()
         if (cur.has(id)) cur.delete(id)
         else cur.add(id)
         applyMulti(cur)
@@ -559,8 +605,13 @@ export function Library() {
         setPurgingArchived(true)
         try {
             // 服务端要求显式 confirm（D108：一次被当作「验证」的裸调用清空过 63 条归档）
-            const r = await apiCall<{ deleted: number; freedSnapshots: number }>(cfg, '/bookmarks/purge-archived', { method: 'POST', body: JSON.stringify({ confirm: true }) })
-            toast.ok(`已彻底删除 ${r.deleted} 条归档书签${r.freedSnapshots > 0 ? `（含 ${r.freedSnapshots} 份快照）` : ''}`)
+            const r = await apiCall<{ deleted: number; freedSnapshots: number }>(cfg, '/bookmarks/purge-archived', {
+                method: 'POST',
+                body: JSON.stringify({ confirm: true }),
+            })
+            toast.ok(
+                `已彻底删除 ${r.deleted} 条归档书签${r.freedSnapshots > 0 ? `（含 ${r.freedSnapshots} 份快照）` : ''}`,
+            )
             reloadView()
             refreshBadges()
         } catch (e) {
@@ -594,7 +645,12 @@ export function Library() {
     const startMarquee = (e: ReactMouseEvent) => {
         if (e.button !== 0) return
         const target = e.target as HTMLElement
-        if (target.closest('[data-marquee-skip],[data-bid],a,button,input,select,textarea,[role="checkbox"],[role="button"]')) return
+        if (
+            target.closest(
+                '[data-marquee-skip],[data-bid],a,button,input,select,textarea,[role="checkbox"],[role="button"]',
+            )
+        )
+            return
         e.preventDefault() // 阻断空白区文本选择/原生拖拽；行内拖拽归位不受影响（行体不走这里）
         const wrap = listWrapRef.current
         if (!wrap) return
@@ -753,26 +809,26 @@ export function Library() {
         },
         b.status === 'archived'
             ? {
-                label: '取消归档',
-                icon: <ArchiveRestore className="size-3.5" />,
-                run: () => void patch(b.id, { status: 'normal' }, '已取消归档'),
-            }
+                  label: '取消归档',
+                  icon: <ArchiveRestore className="size-3.5" />,
+                  run: () => void patch(b.id, { status: 'normal' }, '已取消归档'),
+              }
             : {
-                label: '归档',
-                icon: <Archive className="size-3.5" />,
-                run: () => void patch(b.id, { status: 'archived' }, '已归档（可恢复）'),
-            },
+                  label: '归档',
+                  icon: <Archive className="size-3.5" />,
+                  run: () => void patch(b.id, { status: 'archived' }, '已归档（可恢复）'),
+              },
         convertingId === b.id
             ? {
-                label: '转资料中…',
-                icon: <Loader2 className="size-3.5 animate-spin" />,
-                run: () => undefined,
-            }
+                  label: '转资料中…',
+                  icon: <Loader2 className="size-3.5 animate-spin" />,
+                  run: () => undefined,
+              }
             : {
-                label: '转资料',
-                icon: <BookMarked className="size-3.5" />,
-                run: () => void convertMaterial(b),
-            },
+                  label: '转资料',
+                  icon: <BookMarked className="size-3.5" />,
+                  run: () => void convertMaterial(b),
+              },
         {
             label: '复制链接',
             icon: <Check className="size-3.5" />,
@@ -816,16 +872,26 @@ export function Library() {
         setConvertingId(b.id)
         toast.info('正在转资料，正在读取页面正文…大页面可能需要几秒')
         try {
-            const r = await apiCall<{ status: 'created' | 'already'; type: string; bookmark: 'removed' | 'kept' }>(cfg, '/materials/convert', {
-                method: 'POST',
-                body: JSON.stringify({ bookmarkId: b.id }),
-            })
+            const r = await apiCall<{ status: 'created' | 'already'; type: string; bookmark: 'removed' | 'kept' }>(
+                cfg,
+                '/materials/convert',
+                {
+                    method: 'POST',
+                    body: JSON.stringify({ bookmarkId: b.id }),
+                },
+            )
             if (r.status === 'already') {
-                toast.ok(r.bookmark === 'removed' ? '这条已在资料库中（原书签已移出）' : '这条已在资料库中（书签仍在原目录）')
+                toast.ok(
+                    r.bookmark === 'removed'
+                        ? '这条已在资料库中（原书签已移出）'
+                        : '这条已在资料库中（书签仍在原目录）',
+                )
             } else {
-                toast.ok(r.bookmark === 'removed'
-                    ? '已转入资料库——原书签已按设置移出，可在资料页「恢复书签」找回'
-                    : `已转入资料库（${r.type === 'article' ? '文章' : r.type === 'video' ? '视频' : '图片'}），书签保留在原目录`)
+                toast.ok(
+                    r.bookmark === 'removed'
+                        ? '已转入资料库——原书签已按设置移出，可在资料页「恢复书签」找回'
+                        : `已转入资料库（${r.type === 'article' ? '文章' : r.type === 'video' ? '视频' : '图片'}），书签保留在原目录`,
+                )
             }
             reloadView()
         } catch (e) {
@@ -880,7 +946,9 @@ export function Library() {
 
     const deleteFolder = async (folder: FolderTreeNode) => {
         try {
-            const r = await apiCall<{ ok?: boolean; error?: string }>(cfg, `/folders/${folder.id}`, { method: 'DELETE' })
+            const r = await apiCall<{ ok?: boolean; error?: string }>(cfg, `/folders/${folder.id}`, {
+                method: 'DELETE',
+            })
             if (r?.error) {
                 toast.err('删除失败：系统目录不可删除')
                 return
@@ -900,8 +968,7 @@ export function Library() {
                 }
                 return false
             }
-            const inside = (selected !== 'all' && removed(selected)) ||
-                [...multiFolders].some(id => removed(id))
+            const inside = (selected !== 'all' && removed(selected)) || [...multiFolders].some(id => removed(id))
             if (inside) {
                 setMultiFolders(new Set())
                 setSelected('all')
@@ -954,7 +1021,13 @@ export function Library() {
      * requestId 由本次点击生成——创建请求失败重试时复用同一个，服务端按它幂等。
      */
     const startOrganize = (folderId: string, name: string) => {
-        setOrganizeTarget({ mode: 'start', scope: 'folder', folderId, folderName: name, requestId: crypto.randomUUID() })
+        setOrganizeTarget({
+            mode: 'start',
+            scope: 'folder',
+            folderId,
+            folderName: name,
+            requestId: crypto.randomUUID(),
+        })
     }
     /** D110 整理全部书签：与目录整理同一任务流程，范围换成全库（收纳盒与「私人收藏」除外） */
     const startLibraryOrganize = () => {
@@ -963,14 +1036,27 @@ export function Library() {
 
     // ---------- 整理预览（《整理预览与准确率评估》v3）：只出方案、不改动书签；应用走既有提交阶段 ----------
     const startPreviewOrganize = (folderId: string, name: string) => {
-        setOrganizeTarget({ mode: 'start', scope: 'folder', folderId, folderName: name, requestId: crypto.randomUUID(), preview: true })
+        setOrganizeTarget({
+            mode: 'start',
+            scope: 'folder',
+            folderId,
+            folderName: name,
+            requestId: crypto.randomUUID(),
+            preview: true,
+        })
     }
     const startPreviewLibrary = () => {
         setOrganizeTarget({ mode: 'start', scope: 'library', requestId: crypto.randomUUID(), preview: true })
     }
     /** D125：预览里调整顶层大类数量 → 用新数量重新预览（主题走缓存，只重跑合并+大类+映射） */
     const repreviewLibrary = (categoryCount: number) => {
-        setOrganizeTarget({ mode: 'start', scope: 'library', requestId: crypto.randomUUID(), preview: true, categoryCount })
+        setOrganizeTarget({
+            mode: 'start',
+            scope: 'library',
+            requestId: crypto.randomUUID(),
+            preview: true,
+            categoryCount,
+        })
     }
     /** 直接整理的误触确认（§3.2）：同范围已有待评估预览时，第一次点击先要求确认 */
     const startLibraryOrganizeConfirmed = () => {
@@ -1021,9 +1107,12 @@ export function Library() {
     // 页面加载/刷新时找回仍在进行的任务（任务真相在服务端，刷新不打断）
     useEffect(() => {
         const controller = new AbortController()
-        fetchers.organizeTasks(cfg, 0, controller.signal).then(r => {
-            if (!controller.signal.aborted) setActiveTaskId(r.active?.id ?? null)
-        }).catch(() => undefined)
+        fetchers
+            .organizeTasks(cfg, 0, controller.signal)
+            .then(r => {
+                if (!controller.signal.aborted) setActiveTaskId(r.active?.id ?? null)
+            })
+            .catch(() => undefined)
         return () => controller.abort()
     }, [cfg])
 
@@ -1044,25 +1133,30 @@ export function Library() {
         const controller = new AbortController()
         placedAbortRef.current = controller
         setPlacedLoading(true)
-        void fetchers.inboxItems(cfg, controller.signal, {
-            placedLimit: PLACED_PAGE_SIZE,
-            placedOffset: (placedPage - 1) * PLACED_PAGE_SIZE,
-        }).then(r => {
-            if (controller.signal.aborted) return
-            const total = r.placedTotal ?? r.placed.length
-            setPlacedTotal(total)
-            const lastPage = Math.max(1, Math.ceil(total / PLACED_PAGE_SIZE))
-            if (placedPage > lastPage) {
-                setPlacedPage(lastPage)
-                return
-            }
-            setPlacedRows(r.placed)
-            setPlacedError('')
-        }).catch(e => {
-            if (!controller.signal.aborted) setPlacedError(`归位记录暂时未更新：${e instanceof Error ? e.message : String(e)}`)
-        }).finally(() => {
-            if (placedAbortRef.current === controller) setPlacedLoading(false)
-        })
+        void fetchers
+            .inboxItems(cfg, controller.signal, {
+                placedLimit: PLACED_PAGE_SIZE,
+                placedOffset: (placedPage - 1) * PLACED_PAGE_SIZE,
+            })
+            .then(r => {
+                if (controller.signal.aborted) return
+                const total = r.placedTotal ?? r.placed.length
+                setPlacedTotal(total)
+                const lastPage = Math.max(1, Math.ceil(total / PLACED_PAGE_SIZE))
+                if (placedPage > lastPage) {
+                    setPlacedPage(lastPage)
+                    return
+                }
+                setPlacedRows(r.placed)
+                setPlacedError('')
+            })
+            .catch(e => {
+                if (!controller.signal.aborted)
+                    setPlacedError(`归位记录暂时未更新：${e instanceof Error ? e.message : String(e)}`)
+            })
+            .finally(() => {
+                if (placedAbortRef.current === controller) setPlacedLoading(false)
+            })
     }, [cfg, placedPage])
 
     useEffect(() => {
@@ -1074,215 +1168,259 @@ export function Library() {
         return () => placedAbortRef.current?.abort()
     }, [selected, inboxNode, searching, loadPlaced])
 
-      // ---- D82 实时更新（《管理台书签实时更新》§4–§6）：通知后重新查询，SSE 只做门铃 ----
+    // ---- D82 实时更新（《管理台书签实时更新》§4–§6）：通知后重新查询，SSE 只做门铃 ----
 
-      /** 记录可见首行锚点（背景刷新替换列表前调用；视图切换/首次加载不记） */
-      const captureAnchor = () => {
-          const wrap = listWrapRef.current
-          if (!wrap) { pendingAnchorRef.current = null; return }
-          const rows = [...wrap.querySelectorAll<HTMLElement>('[data-bid]')]
-          // 首条可见行 = 底边越过吸顶导航（约 120px）的第一行
-          const first = rows.find(el => el.getBoundingClientRect().bottom > 130)
-          if (!first) { pendingAnchorRef.current = null; return }
-          pendingAnchorRef.current = {
-              id: first.dataset.bid!,
-              top: first.getBoundingClientRect().top,
-              ids: rows.map(el => el.dataset.bid!),
-          }
-      }
+    /** 记录可见首行锚点（背景刷新替换列表前调用；视图切换/首次加载不记） */
+    const captureAnchor = () => {
+        const wrap = listWrapRef.current
+        if (!wrap) {
+            pendingAnchorRef.current = null
+            return
+        }
+        const rows = [...wrap.querySelectorAll<HTMLElement>('[data-bid]')]
+        // 首条可见行 = 底边越过吸顶导航（约 120px）的第一行
+        const first = rows.find(el => el.getBoundingClientRect().bottom > 130)
+        if (!first) {
+            pendingAnchorRef.current = null
+            return
+        }
+        pendingAnchorRef.current = {
+            id: first.dataset.bid!,
+            top: first.getBoundingClientRect().top,
+            ids: rows.map(el => el.dataset.bid!),
+        }
+    }
 
-      // 列表替换后恢复锚点：锚点行仍在 → 保持视口偏移；被删 → 邻近仍存在的行（先下后上）
-      useLayoutEffect(() => {
-          const a = pendingAnchorRef.current
-          if (!a) return
-          pendingAnchorRef.current = null
-          const wrap = listWrapRef.current
-          if (!wrap) return
-          const find = (id: string) => wrap.querySelector<HTMLElement>(`[data-bid="${CSS.escape(id)}"]`)
-          let el = find(a.id)
-          if (!el) {
-              const idx = a.ids.indexOf(a.id)
-              for (let d = 1; d < a.ids.length && !el; d++) {
-                  if (idx + d < a.ids.length) el = find(a.ids[idx + d]!)
-                  if (!el && idx - d >= 0) el = find(a.ids[idx - d]!)
-              }
-          }
-          if (!el) return
-          const delta = el.getBoundingClientRect().top - a.top
-          if (Math.abs(delta) > 1) window.scrollBy({ top: delta })
-      }, [items])
+    // 列表替换后恢复锚点：锚点行仍在 → 保持视口偏移；被删 → 邻近仍存在的行（先下后上）
+    useLayoutEffect(() => {
+        const a = pendingAnchorRef.current
+        if (!a) return
+        pendingAnchorRef.current = null
+        const wrap = listWrapRef.current
+        if (!wrap) return
+        const find = (id: string) => wrap.querySelector<HTMLElement>(`[data-bid="${CSS.escape(id)}"]`)
+        let el = find(a.id)
+        if (!el) {
+            const idx = a.ids.indexOf(a.id)
+            for (let d = 1; d < a.ids.length && !el; d++) {
+                if (idx + d < a.ids.length) el = find(a.ids[idx + d]!)
+                if (!el && idx - d >= 0) el = find(a.ids[idx - d]!)
+            }
+        }
+        if (!el) return
+        const delta = el.getBoundingClientRect().top - a.top
+        if (Math.abs(delta) > 1) window.scrollBy({ top: delta })
+    }, [items])
 
-      /** 背景刷新统一落列表：替换数据 + 清理已不在可操作范围的选中项（不因单页缺席判删） */
-      const applyRefreshedItems = (next: Bookmark[], more: boolean, total?: number) => {
-          listGenRef.current++ // 作废同视图在途的旧初始/手动响应
-          setItems(next)
-          if (total !== undefined) setTotal(total)
-          const ids = new Set(next.map(b => b.id))
-          setChecked(prev => {
-              const n = new Set([...prev].filter(id => ids.has(id)))
-              return n.size === prev.size ? prev : n
-          })
-      }
+    /** 背景刷新统一落列表：替换数据 + 清理已不在可操作范围的选中项（不因单页缺席判删） */
+    const applyRefreshedItems = (next: Bookmark[], more: boolean, total?: number) => {
+        listGenRef.current++ // 作废同视图在途的旧初始/手动响应
+        setItems(next)
+        if (total !== undefined) setTotal(total)
+        const ids = new Set(next.map(b => b.id))
+        setChecked(prev => {
+            const n = new Set([...prev].filter(id => ids.has(id)))
+            return n.size === prev.size ? prev : n
+        })
+    }
 
-      /** 当前视图的已加载窗口重查（不 setItems(null)，失败抛出由调度器退避重试、旧列表保留） */
-      const refreshList = async (epoch: number, signal: AbortSignal | undefined) => {
-          const s = live.current
-          const stale = () => epoch !== epochRef.current || Boolean(signal?.aborted)
-          const status = s.statusFilter
-          if (status === 'duplicate') return // 重复组视图由 DupSection 自行订阅门铃校准
-          captureAnchor()
-          if (s.multiFolders.size >= 2) {
-              // 多目录联合视图：按各目录已加载窗口重查并去重，保留联合排序语义（与并集 effect 同口径）
-              const lists = await Promise.all(
-                  [...s.multiFolders].map(id =>
-                      fetchers.bookmarks(cfg, {
-                          folderId: id,
-                          status: apiStatus(status), // duplicate 已在入口早退（DupSection 自校准）
-                          limit: PAGE,
-                      }, signal),
-                  ),
-              )
-              if (stale()) { pendingAnchorRef.current = null; return }
-              const seen = new Set<string>()
-              const next: Bookmark[] = []
-              for (const list of lists) for (const b of list) if (!seen.has(b.id)) { seen.add(b.id); next.push(b) }
-              applyRefreshedItems(next, false)
-              return
-          }
-          // 单目录普通列表：重取当前页；total 也随刷新校准（删除/新增后页头计数不能停在旧值）
-          const folderId = s.selected === 'all' ? undefined : s.selected
-          const r = await fetchers.bookmarksPage(cfg, {
-              folderId,
-              status: apiStatus(status),
-              limit: PAGE,
-              offset: (s.page - 1) * PAGE,
-          }, signal)
-          if (stale()) { pendingAnchorRef.current = null; return }
-          // 当前页因删除而越界 → 回退到最后一个合法页
-          if (r.items.length === 0 && r.total > 0 && s.page > 1) {
-              const last = Math.max(1, Math.ceil(r.total / PAGE))
-              void loadPage(s.selected, Math.min(last, s.page - 1), status)
-              return
-          }
-          applyRefreshedItems(r.items, r.items.length >= PAGE, r.total)
-      }
+    /** 当前视图的已加载窗口重查（不 setItems(null)，失败抛出由调度器退避重试、旧列表保留） */
+    const refreshList = async (epoch: number, signal: AbortSignal | undefined) => {
+        const s = live.current
+        const stale = () => epoch !== epochRef.current || Boolean(signal?.aborted)
+        const status = s.statusFilter
+        if (status === 'duplicate') return // 重复组视图由 DupSection 自行订阅门铃校准
+        captureAnchor()
+        if (s.multiFolders.size >= 2) {
+            // 多目录联合视图：按各目录已加载窗口重查并去重，保留联合排序语义（与并集 effect 同口径）
+            const lists = await Promise.all(
+                [...s.multiFolders].map(id =>
+                    fetchers.bookmarks(
+                        cfg,
+                        {
+                            folderId: id,
+                            status: apiStatus(status), // duplicate 已在入口早退（DupSection 自校准）
+                            limit: PAGE,
+                        },
+                        signal,
+                    ),
+                ),
+            )
+            if (stale()) {
+                pendingAnchorRef.current = null
+                return
+            }
+            const seen = new Set<string>()
+            const next: Bookmark[] = []
+            for (const list of lists)
+                for (const b of list)
+                    if (!seen.has(b.id)) {
+                        seen.add(b.id)
+                        next.push(b)
+                    }
+            applyRefreshedItems(next, false)
+            return
+        }
+        // 单目录普通列表：重取当前页；total 也随刷新校准（删除/新增后页头计数不能停在旧值）
+        const folderId = s.selected === 'all' ? undefined : s.selected
+        const r = await fetchers.bookmarksPage(
+            cfg,
+            {
+                folderId,
+                status: apiStatus(status),
+                limit: PAGE,
+                offset: (s.page - 1) * PAGE,
+            },
+            signal,
+        )
+        if (stale()) {
+            pendingAnchorRef.current = null
+            return
+        }
+        // 当前页因删除而越界 → 回退到最后一个合法页
+        if (r.items.length === 0 && r.total > 0 && s.page > 1) {
+            const last = Math.max(1, Math.ceil(r.total / PAGE))
+            void loadPage(s.selected, Math.min(last, s.page - 1), status)
+            return
+        }
+        applyRefreshedItems(r.items, r.items.length >= PAGE, r.total)
+    }
 
-      /** 一次刷新批次：树 → 选中回退 → 列表/搜索 → 失效标注 → 归位历史 → 详情存在性校验 */
-      const refreshBatch = async () => {
-          const epoch = epochRef.current
-          const signal = abortRef.current?.signal ?? undefined
-          const stale = () => epoch !== epochRef.current || Boolean(signal?.aborted)
-          const s = live.current
+    /** 一次刷新批次：树 → 选中回退 → 列表/搜索 → 失效标注 → 归位历史 → 详情存在性校验 */
+    const refreshBatch = async () => {
+        const epoch = epochRef.current
+        const signal = abortRef.current?.signal ?? undefined
+        const stale = () => epoch !== epochRef.current || Boolean(signal?.aborted)
+        const s = live.current
 
-          // ① 目录树：失败保留旧树、跳过回退（不得当作「全部目录已删除」）
-          let newTree: FolderTreeNode[] | null = null
-          try {
-              newTree = await fetchers.folderTree(cfg, signal)
-          } catch {
-              if (stale()) return
-          }
-          if (stale()) return
-          let viewChanged = false
-          if (newTree) {
-              const ids = new Set(newTree.map(f => f.id))
-              if (s.multiFolders.size >= 2) {
-                  // 联合视图优先剔除不存在目录：≥2 保持联合 / 1 切单目录 / 0 回全部
-                  const remain = [...s.multiFolders].filter(id => ids.has(id))
-                  if (remain.length < s.multiFolders.size) {
-                      if (remain.length >= 2) {
-                          setMultiFolders(new Set(remain))
-                          if (!remain.includes(s.selected)) setSelected(remain[0]!)
-                      } else {
-                          setSelected(remain[0] ?? 'all')
-                          setMultiFolders(new Set())
-                      }
-                      viewChanged = true
-                  }
-              } else if (s.selected !== 'all' && !ids.has(s.selected)) {
-                  // 当前目录被删：用刷新前的树记录祖先链，在新树中找最近仍存在的祖先；全不存在回「全部」
-                  const chain: string[] = []
-                  let cur = s.tree.find(f => f.id === s.selected)
-                  while (cur?.parent_id) {
-                      chain.push(cur.parent_id)
-                      const pid = cur.parent_id
-                      cur = s.tree.find(f => f.id === pid)
-                  }
-                  setSelected(chain.find(id => ids.has(id)) ?? 'all')
-                  viewChanged = true
-              }
-              setTree(newTree)
-          }
+        // ① 目录树：失败保留旧树、跳过回退（不得当作「全部目录已删除」）
+        let newTree: FolderTreeNode[] | null = null
+        try {
+            newTree = await fetchers.folderTree(cfg, signal)
+        } catch {
+            if (stale()) return
+        }
+        if (stale()) return
+        let viewChanged = false
+        if (newTree) {
+            const ids = new Set(newTree.map(f => f.id))
+            if (s.multiFolders.size >= 2) {
+                // 联合视图优先剔除不存在目录：≥2 保持联合 / 1 切单目录 / 0 回全部
+                const remain = [...s.multiFolders].filter(id => ids.has(id))
+                if (remain.length < s.multiFolders.size) {
+                    if (remain.length >= 2) {
+                        setMultiFolders(new Set(remain))
+                        if (!remain.includes(s.selected)) setSelected(remain[0]!)
+                    } else {
+                        setSelected(remain[0] ?? 'all')
+                        setMultiFolders(new Set())
+                    }
+                    viewChanged = true
+                }
+            } else if (s.selected !== 'all' && !ids.has(s.selected)) {
+                // 当前目录被删：用刷新前的树记录祖先链，在新树中找最近仍存在的祖先；全不存在回「全部」
+                const chain: string[] = []
+                let cur = s.tree.find(f => f.id === s.selected)
+                while (cur?.parent_id) {
+                    chain.push(cur.parent_id)
+                    const pid = cur.parent_id
+                    cur = s.tree.find(f => f.id === pid)
+                }
+                setSelected(chain.find(id => ids.has(id)) ?? 'all')
+                viewChanged = true
+            }
+            setTree(newTree)
+        }
 
-          // ② 列表校准：回退改变了查询范围 → 旧范围响应作废，交给视图加载 effect（新视图允许重置位置）
-          if (!viewChanged) {
-              if (s.searching) {
-                  // 搜索视图：保留关键词重查（失败保留旧结果）
-                  const res = await fetchers.search(cfg, s.q, undefined, signal)
-                  if (stale()) return
-                  captureAnchor()
-                  applyRefreshedItems(res.results, false)
-              } else if (!s.historyActive) {
-                  await refreshList(epoch, signal)
-              }
-              // 失效标注（行内失败原因）随批校准；失败保留旧标注
-              fetchers.linkReport(cfg, signal)
-                  .then(r => { if (!stale()) setLinkReport(r) })
-                  .catch(() => {})
-          }
+        // ② 列表校准：回退改变了查询范围 → 旧范围响应作废，交给视图加载 effect（新视图允许重置位置）
+        if (!viewChanged) {
+            if (s.searching) {
+                // 搜索视图：保留关键词重查（失败保留旧结果）
+                const res = await fetchers.search(cfg, s.q, undefined, signal)
+                if (stale()) return
+                captureAnchor()
+                applyRefreshedItems(res.results, false)
+            } else if (!s.historyActive) {
+                await refreshList(epoch, signal)
+            }
+            // 失效标注（行内失败原因）随批校准；失败保留旧标注
+            fetchers
+                .linkReport(cfg, signal)
+                .then(r => {
+                    if (!stale()) setLinkReport(r)
+                })
+                .catch(() => {})
+        }
 
-          // ③ 收纳盒归位历史（盒视图且非搜索）
-          const inbox = (newTree ?? s.tree).find(f => f.is_system_inbox === 1)
-          if (inbox && s.selected === inbox.id && !s.searching && !viewChanged) {
-              loadPlaced()
-          }
+        // ③ 收纳盒归位历史（盒视图且非搜索）
+        const inbox = (newTree ?? s.tree).find(f => f.is_system_inbox === 1)
+        if (inbox && s.selected === inbox.id && !s.searching && !viewChanged) {
+            loadPlaced()
+        }
 
-          // ④ 非编辑态详情：安静跟随外部更新；已被删除 → 关闭失效详情 + 轻提示一次
-          if (s.detailId && !s.editing) {
-              try {
-                  const d = await fetchers.bookmarkDetail(cfg, s.detailId, signal)
-                  if (stale()) return
-                  setDetail(d)
-              } catch (e) {
-                  if (stale()) return
-                  if (e instanceof ApiError && e.status === 404) {
-                      setDetailId(null)
-                      setDetail(null)
-                      toast.err('该书签已被外部删除')
-                  }
-                  // 其他失败保留旧详情
-              }
-          }
-      }
+        // ④ 非编辑态详情：安静跟随外部更新；已被删除 → 关闭失效详情 + 轻提示一次
+        if (s.detailId && !s.editing) {
+            try {
+                const d = await fetchers.bookmarkDetail(cfg, s.detailId, signal)
+                if (stale()) return
+                setDetail(d)
+            } catch (e) {
+                if (stale()) return
+                if (e instanceof ApiError && e.status === 404) {
+                    setDetailId(null)
+                    setDetail(null)
+                    toast.err('该书签已被外部删除')
+                }
+                // 其他失败保留旧详情
+            }
+        }
+    }
 
-      // 编辑中的实体单独做存在性/版本校验（设计 §4.1）：不受阻塞暂停影响，
-      // 只更新冲突提示，绝不修改草稿/列表——否则冲突要等编辑结束才可见，保护形同虚设
-      useServerChanges(() => {
-          const s = live.current
-          if (!s.editing || !s.detailId) return
-          const id = s.detailId
-          fetchers.bookmarkDetail(cfg, id)
-              .then(d => {
-                  if (live.current.detailId !== id || !live.current.editing) return
-                  const base = editBaseRef.current
-                  if (base && (d.title !== base.title || d.url_raw !== base.url || (d.description ?? '') !== base.description)) {
-                      setExternalDetail(d)
-                      setEditConflict('modified')
-                  } else if (base) {
-                      setEditConflict(c => (c === 'modified' ? null : c)) // 外部改动回退到基线 → 冲突自愈
-                  }
-              })
-              .catch(e => {
-                  if (live.current.detailId !== id || !live.current.editing) return
-                  if (e instanceof ApiError && e.status === 404) setEditConflict('deleted')
-              })
-      })
+    // 编辑中的实体单独做存在性/版本校验（设计 §4.1）：不受阻塞暂停影响，
+    // 只更新冲突提示，绝不修改草稿/列表——否则冲突要等编辑结束才可见，保护形同虚设
+    useServerChanges(() => {
+        const s = live.current
+        if (!s.editing || !s.detailId) return
+        const id = s.detailId
+        fetchers
+            .bookmarkDetail(cfg, id)
+            .then(d => {
+                if (live.current.detailId !== id || !live.current.editing) return
+                const base = editBaseRef.current
+                if (
+                    base &&
+                    (d.title !== base.title || d.url_raw !== base.url || (d.description ?? '') !== base.description)
+                ) {
+                    setExternalDetail(d)
+                    setEditConflict('modified')
+                } else if (base) {
+                    setEditConflict(c => (c === 'modified' ? null : c)) // 外部改动回退到基线 → 冲突自愈
+                }
+            })
+            .catch(e => {
+                if (live.current.detailId !== id || !live.current.editing) return
+                if (e instanceof ApiError && e.status === 404) setEditConflict('deleted')
+            })
+    })
 
-      // 阻塞判定：编辑/新建/改名/右键菜单/各弹窗打开时暂停数据替换（dirty 保留，关闭后立即补刷）
-      const blocked = editing || creating !== null || renaming !== null || ctxMenu !== null
-          || folderCtx !== null || folderMoveTarget !== null || folderDeleteTarget !== null
-          || scanTarget !== null || organizeTarget !== null
-          || addOpen || batchMoveOpen || batchDeleteOpen || pendingDelete !== null || moveDialogs > 0 || processing
-      const { error: refreshError, retry: retryRefresh } = useLiveRefresh({ refresh: refreshBatch, blocked })
+    // 阻塞判定：编辑/新建/改名/右键菜单/各弹窗打开时暂停数据替换（dirty 保留，关闭后立即补刷）
+    const blocked =
+        editing ||
+        creating !== null ||
+        renaming !== null ||
+        ctxMenu !== null ||
+        folderCtx !== null ||
+        folderMoveTarget !== null ||
+        folderDeleteTarget !== null ||
+        scanTarget !== null ||
+        organizeTarget !== null ||
+        addOpen ||
+        batchMoveOpen ||
+        batchDeleteOpen ||
+        pendingDelete !== null ||
+        moveDialogs > 0 ||
+        processing
+    const { error: refreshError, retry: retryRefresh } = useLiveRefresh({ refresh: refreshBatch, blocked })
 
     // D91：转换版本撤销只恢复仍属该版本的条目；已有手动改动的条目不覆盖、不虚报成功。
     const undoConvert = async (versionId: string) => {
@@ -1290,7 +1428,9 @@ export function Library() {
         undoConvertBusy.current = true
         setUndoingConvert(true)
         try {
-            const result = await apiCall<{ reversed: number }>(cfg, `/organize/rollback/${versionId}`, { method: 'POST' })
+            const result = await apiCall<{ reversed: number }>(cfg, `/organize/rollback/${versionId}`, {
+                method: 'POST',
+            })
             if (result.reversed > 0) toast.ok(`已恢复 ${result.reversed} 条书签（启用同步的设备随后恢复收藏夹节点）`)
             else toast.info('条目已有其他改动，本次没有覆盖；可在资料页恢复为书签')
             window.dispatchEvent(new Event('mf:versions-changed'))
@@ -1305,10 +1445,13 @@ export function Library() {
         }
     }
 
-      const processInbox = async (folderId: string) => {
+    const processInbox = async (folderId: string) => {
         setProcessing(true)
         try {
-            const r = await apiCall<{ moved: unknown[]; queued?: string[]; left: unknown[] }>(cfg, '/inbox/process', { method: 'POST', body: '{}' })
+            const r = await apiCall<{ moved: unknown[]; queued?: string[]; left: unknown[] }>(cfg, '/inbox/process', {
+                method: 'POST',
+                body: '{}',
+            })
             const moved = r.moved.length
             const queued = r.queued?.length ?? 0
             if (queued > 0) toast.info(`已归位 ${moved} 条，另有 ${queued} 条正在识别资料；结果将在下方显示`)
@@ -1330,7 +1473,11 @@ export function Library() {
     const folderCtxActions = (folder: FolderTreeNode): MenuAction[] => {
         if (folder.is_system_inbox === 1) {
             return [
-                { label: '打开收纳盒', icon: <ChevronRight className="size-3.5" />, run: () => selectFolder(folder.id) },
+                {
+                    label: '打开收纳盒',
+                    icon: <ChevronRight className="size-3.5" />,
+                    run: () => selectFolder(folder.id),
+                },
                 {
                     label: 'AI 归位',
                     icon: <Sparkles className="size-3.5" />,
@@ -1349,7 +1496,11 @@ export function Library() {
                     updateExpanded(new Set([...expanded, folder.id]))
                 },
             },
-            { label: '重命名', icon: <Pencil className="size-3.5" />, run: () => setRenaming({ id: folder.id, name: folder.name }) },
+            {
+                label: '重命名',
+                icon: <Pencil className="size-3.5" />,
+                run: () => setRenaming({ id: folder.id, name: folder.name }),
+            },
             { label: '移动到…', icon: <FolderInput className="size-3.5" />, run: () => setFolderMoveTarget(folder) },
             {
                 // D92：与目录标题旁的主入口同一任务——内容页会收入资料分类，均可撤销
@@ -1380,8 +1531,7 @@ export function Library() {
         ]
     }
 
-    const statusLabel =
-        statusFilter === 'all' ? '' : ` · ${STATUS_CHIPS.find(([v]) => v === statusFilter)?.[1] ?? ''}`
+    const statusLabel = statusFilter === 'all' ? '' : ` · ${STATUS_CHIPS.find(([v]) => v === statusFilter)?.[1] ?? ''}`
     const viewLabel = historyActive
         ? '版本历史'
         : searching
@@ -1393,8 +1543,7 @@ export function Library() {
         tree.filter(f => !f.is_system_inbox && f.parent_id === null).reduce((s, f) => s + f.totalCount, 0) +
         tree.filter(f => f.is_system_inbox).reduce((s, f) => s + f.totalCount, 0)
     // 收纳盒视图：失效/重复/已归档筛选无意义，右上角换成「说明 + AI 归位」操作区
-    const inboxView =
-        !!inboxNode && selected === inboxNode.id && !searching && !historyActive
+    const inboxView = !!inboxNode && selected === inboxNode.id && !searching && !historyActive
     // D92：可整理的目录 = 当前选中的单个真实目录（「全部」/收纳盒/搜索/多选/重分类或历史面板下不给入口，避免范围含糊）
     const organizable =
         selected !== 'all' && !searching && !historyActive && multiFolders.size <= 1
@@ -1585,7 +1734,9 @@ export function Library() {
                         activateHistory()
                     }}
                     onRestart={task =>
-                        task.scope === 'library' ? startLibraryOrganize() : startOrganize(task.folder_id, task.folder_name)
+                        task.scope === 'library'
+                            ? startLibraryOrganize()
+                            : startOrganize(task.folder_id, task.folder_name)
                     }
                     onEnterPreview={taskId => {
                         setOrganizeTarget(null)
@@ -1692,7 +1843,11 @@ export function Library() {
                             ) : (
                                 <Sparkles className="size-3.5" />
                             )}
-                            {activeTaskId ? '查看整理进度' : confirmDirect === 'folder' ? '已有预览，仍要整理？' : '整理此目录'}
+                            {activeTaskId
+                                ? '查看整理进度'
+                                : confirmDirect === 'folder'
+                                  ? '已有预览，仍要整理？'
+                                  : '整理此目录'}
                         </Button>
                     )}
                     <Btn primary onClick={() => setAddOpen(true)}>
@@ -1727,13 +1882,18 @@ export function Library() {
                         </button>
                         <button
                             className="text-muted-foreground hover:bg-card hover:text-foreground flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors"
-                            onClick={() => { setBatchTarget(''); setBatchMoveOpen(true) }}
+                            onClick={() => {
+                                setBatchTarget('')
+                                setBatchMoveOpen(true)
+                            }}
                         >
                             <FolderInput className="size-3.5" /> 移动到…
                         </button>
                         <button
                             className="text-muted-foreground hover:bg-card hover:text-foreground flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors"
-                            onClick={() => void batchPatch({ status: 'archived' }, n => `已归档 ${n} 条（软归档可恢复）`)}
+                            onClick={() =>
+                                void batchPatch({ status: 'archived' }, n => `已归档 ${n} 条（软归档可恢复）`)
+                            }
                         >
                             <Archive className="size-3.5" /> 归档
                         </button>
@@ -1761,44 +1921,45 @@ export function Library() {
                             onClick={() => void processInbox(inboxNode.id)}
                             disabled={processing || !items?.length}
                         >
-                            {processing ? <Loader2 className="animate-spin" /> : <Sparkles className="size-3" />} AI 归位
+                            {processing ? <Loader2 className="animate-spin" /> : <Sparkles className="size-3" />} AI
+                            归位
                         </Btn>
                     </div>
                 ) : (
                     <>
-                    <div className="bg-muted/60 flex items-center gap-0.5 rounded-full p-1">
-                        {STATUS_CHIPS.map(([value, label]) => (
+                        <div className="bg-muted/60 flex items-center gap-0.5 rounded-full p-1">
+                            {STATUS_CHIPS.map(([value, label]) => (
+                                <button
+                                    key={value}
+                                    onClick={() => {
+                                        setStatusFilter(s => (s === value ? 'all' : value))
+                                        setSearching(false)
+                                        setHistoryActive(false)
+                                    }}
+                                    className={cn(
+                                        'rounded-full px-3 py-1 text-xs transition-all',
+                                        statusFilter === value
+                                            ? 'bg-card text-foreground shadow-xs font-medium'
+                                            : 'text-muted-foreground hover:text-foreground',
+                                    )}
+                                >
+                                    {label}
+                                </button>
+                            ))}
+                        </div>
+                        {statusFilter === 'archived' && !searching && (items?.length ?? 0) > 0 && (
                             <button
-                                key={value}
-                                onClick={() => {
-                                    setStatusFilter(s => (s === value ? 'all' : value))
-                                    setSearching(false)
-                                    setHistoryActive(false)
-                                }}
-                                className={cn(
-                                    'rounded-full px-3 py-1 text-xs transition-all',
-                                    statusFilter === value
-                                        ? 'bg-card text-foreground shadow-xs font-medium'
-                                        : 'text-muted-foreground hover:text-foreground',
-                                )}
+                                onClick={() => setPurgeArchivedOpen(true)}
+                                className="text-destructive/80 hover:bg-destructive/10 hover:text-destructive ml-1.5 flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs transition-colors"
                             >
-                                {label}
+                                <Trash2 className="size-3" /> 清空归档
                             </button>
-                        ))}
-                    </div>
-                    {statusFilter === 'archived' && !searching && (items?.length ?? 0) > 0 && (
-                        <button
-                            onClick={() => setPurgeArchivedOpen(true)}
-                            className="text-destructive/80 hover:bg-destructive/10 hover:text-destructive ml-1.5 flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs transition-colors"
-                        >
-                            <Trash2 className="size-3" /> 清空归档
-                        </button>
-                    )}
+                        )}
                     </>
                 )}
             </div>
 
-      {/* 移动端目录 chips（桌面端用左侧树） */}
+            {/* 移动端目录 chips（桌面端用左侧树） */}
             <div className="relative mb-2 md:hidden">
                 <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2" />
                 <Input
@@ -1832,7 +1993,11 @@ export function Library() {
                         onClick={() => selectFolder(f.id)}
                     />
                 ))}
-                <OrganizeAllButton mobile onClick={startLibraryOrganizeConfirmed} confirmLabel={confirmDirect === 'library' ? '已有预览，仍要整理？' : undefined} />
+                <OrganizeAllButton
+                    mobile
+                    onClick={startLibraryOrganizeConfirmed}
+                    confirmLabel={confirmDirect === 'library' ? '已有预览，仍要整理？' : undefined}
+                />
                 <HistoryTrigger mobile active={historyActive} onClick={activateHistory} />
             </div>
 
@@ -1900,13 +2065,14 @@ export function Library() {
                                 <FolderPlus className="size-3.5" /> 新建目录
                             </button>
                         )}
-                        <OrganizeAllButton onClick={startLibraryOrganizeConfirmed} confirmLabel={confirmDirect === 'library' ? '已有预览，仍要整理？' : undefined} />
+                        <OrganizeAllButton
+                            onClick={startLibraryOrganizeConfirmed}
+                            confirmLabel={confirmDirect === 'library' ? '已有预览，仍要整理？' : undefined}
+                        />
                         {/* 整库预览入口（§3.2）：与「整理全部书签」并列；同一范围已有待评估预览时指向它 */}
                         <button
                             className="text-muted-foreground hover:bg-accent/50 hover:text-foreground flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors"
-                            onClick={() =>
-                                reviewLibrary ? openPreview(reviewLibrary.id) : startPreviewLibrary()
-                            }
+                            onClick={() => (reviewLibrary ? openPreview(reviewLibrary.id) : startPreviewLibrary())}
                             disabled={Boolean(activeTaskId)}
                             data-preview-library-start
                             title="预览整理全部书签（只出方案）：先看整理后的目录树，逐条认可或否决，再决定应用或放弃——这期间不移动书签"
@@ -1920,9 +2086,12 @@ export function Library() {
                             reviewPreview={
                                 latestReview
                                     ? {
-                                        id: latestReview.id,
-                                        label: latestReview.scope === 'library' ? '全部书签' : `「${latestReview.folder_name}」`,
-                                    }
+                                          id: latestReview.id,
+                                          label:
+                                              latestReview.scope === 'library'
+                                                  ? '全部书签'
+                                                  : `「${latestReview.folder_name}」`,
+                                      }
                                     : null
                             }
                             onView={() => activeTaskId && setOrganizeTarget({ mode: 'task', taskId: activeTaskId })}
@@ -1951,510 +2120,738 @@ export function Library() {
                         <DupSection />
                     ) : (
                         <>
-                    {statusFilter === 'dead' && (
-                        <CheckupSection
-                            scopeFolderId={selected}
-                            scopeFolderName={tree.find((f) => f.id === selected)?.name ?? '所选目录'}
-                            // D108：摘要数字取实时、与列表同口径——回传给本页做头部计数 / 分组计数 / 空态文案
-                            onSummary={setInvalidSummary}
-                            onChecked={() => {
-                                void loadPage(selected, 1, statusFilter)
-                                reloadFindings()
-                            }}
-                        />
-                    )}
-                    {items === null ? (
-                        <div className="py-2">
-                            <RowsSkeleton rows={6} />
-                        </div>
-                    ) : items.length === 0 ? (
-                        <div>
-                            <EmptyState
-                                icon={searching ? '🔍' : statusFilter === 'dead' ? '✨' : inboxView ? '📥' : '🌱'}
-                                title={
-                                    searching
-                                        ? '没有找到匹配的书签'
-                                        : statusFilter === 'dead'
-                                          ? '没有失效链接'
-                                          : inboxView
-                                            ? '收纳盒是空的'
-                                            : '这里还没有书签'
-                                }
-                                hint={
-                                    searching
-                                        ? '换个关键词试试，或检查一下目录 / 状态筛选'
-                                        : statusFilter === 'dead'
-                                          ? invalidSummary?.lastCheck
-                                            ? `最近一次检测 ${fmtDate(invalidSummary.lastCheck.at)}，共检 ${invalidSummary.lastCheck.checked} 条——当前没有失效或疑似的书签`
-                                            : '还没检测过——点上方「检测」跑一遍'
-                                          : inboxView
-                                            ? '丢进来的增量已全部自动归位——最近的归位记录见下方，可随时撤销'
-                                            : '点右上角「添加书签」，或在浏览器里随手收藏'
-                                }
-                            />
-                        </div>
-                    ) : (
-                        <div ref={listWrapRef} className="relative cursor-crosshair" onMouseDown={startMarquee}>
-                            <div
-                                data-marquee-overlay
-                                className="border-primary/60 bg-primary/10 pointer-events-none absolute z-10 hidden rounded border"
-                                style={{ display: 'none' }}
-                            />
-                            <ul className="p-1">
-                                {(() => {
-                                    // 「失效」视图里两类分组：确认打不开 / 疑似（反爬拦截，未必失效）。
-                                    // 服务端已按「失效在前」排序，故非确认失效即疑似（疑似含检测标注与 403 拦截两种来源）
-                                    const isSuspect = (b: Bookmark) => b.status !== 'dead'
-                                    const firstSuspect = statusFilter === 'dead' ? items.findIndex(isSuspect) : -1
-                                    const firstDead = statusFilter === 'dead' ? items.findIndex(b => !isSuspect(b)) : -1
-                                    // findIndex 未命中返回 -1：无疑似项时计数须归 0（否则 减 -1 得负数）
-                                    // 分组计数取实时总数（未加载的页也算在内）；摘要尚未回传时退回本页计数
-                                    const suspectCount = statusFilter === 'dead'
-                                        ? (invalidSummary?.suspect ?? (firstSuspect >= 0 ? items.length - firstSuspect : 0))
-                                        : 0
-                                    const deadCount = statusFilter === 'dead'
-                                        ? (invalidSummary?.dead ?? (firstDead >= 0 ? (firstSuspect >= 0 ? firstSuspect : items.length) - firstDead : 0))
-                                        : 0
-                                    return items.map((b, i) => {
-                                    const f = failById.get(b.id)
-                                    const suspectRow = f?.verdict === 'suspect' || b.status === 'suspect'
-                                    // D89：正常状态收敛为图标左上角绿点（满屏「正常」文字是噪音）；
-                                    // 失效/疑似/已归档仍保留行尾文字徽章（那才是需要被看见的信号）
-                                    const isNormal = !suspectRow && b.status === 'normal'
-                                    // D108：失败原因优先取书签行自带的 last_fail_reason（检测写回、实时），报告快照只作兜底
-                                    const failDetail = b.last_fail_reason || f?.detail
-                                    const showFail = Boolean(failDetail) && (b.status === 'dead' || suspectRow)
-                                    return (
-                                        <Fragment key={b.id}>
-                                            {i === firstDead && (
-                                                <li aria-hidden className="mb-1 mt-3 flex items-baseline gap-2 px-3 first:mt-0">
-                                                    <span className="flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400">
-                                                        <span className="size-1.5 rounded-full bg-red-500" /> 打不开
-                                                    </span>
-                                                    <span className="text-muted-foreground text-[11px]">
-                                                        确认失效 · {deadCount} 条
-                                                    </span>
-                                                </li>
-                                            )}
-                                            {i === firstSuspect && (
-                                                <li aria-hidden className="mb-1 mt-5 flex items-baseline gap-2 px-3 first:mt-0">
-                                                    <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
-                                                        <span className="size-1.5 rounded-full bg-amber-500" /> 疑似失效
-                                                    </span>
-                                                    <span className="text-muted-foreground text-[11px]">
-                                                        被反爬 / 限流 / 登录墙挡住，未必真失效 · {suspectCount} 条
-                                                    </span>
-                                                </li>
-                                            )}
-                                            <li
-                                            data-bid={b.id}
-                                            draggable
-                                            onDragStart={e => {
-                                                e.dataTransfer.setData('text/plain', b.id)
-                                                e.dataTransfer.effectAllowed = 'move'
-                                                setDragId(b.id)
-                                            }}
-                                            onDragEnd={() => setDragId(null)}
-                                            onContextMenu={e => {
-                                                // D52：行右键 = 操作菜单（复用现有单点动作）
-                                                if (e.ctrlKey) return
-                                                e.preventDefault()
-                                                setCtxMenu({ x: e.clientX, y: e.clientY, b })
-                                            }}
-                                            className={cn(
-                                                'group hover:bg-accent/40 m-1 cursor-pointer rounded-xl px-3 py-2.5 transition-colors',
-                                                checked.has(b.id) && 'bg-primary/5',
-                                                // 展开时行与详情融合为一张卡：去下圆角与下边距，详情接下半段
-                                                detailId === b.id && 'bg-accent/40 mb-0 rounded-b-none',
-                                            )}
-                                            onClick={e => {
-                                                if (suppressRowClick.current) return
-                                                if (e.ctrlKey || e.metaKey) {
-                                                    // Ctrl/Cmd+点击行 = 加入/移出选择（详情抽屉走普通点击）
-                                                    toggleChecked(b.id)
-                                                    return
-                                                }
-                                                void openDetail(b)
-                                            }}
-                                        >
-                                            <div className="flex items-center gap-3">
-                                                <button
-                                                    role="checkbox"
-                                                    aria-checked={checked.has(b.id)}
-                                                    title={checked.has(b.id) ? '取消选择' : '选择'}
-                                                    className={cn(
-                                                        'border-border/70 hover:border-foreground/40 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[5px] border transition-all',
-                                                        checked.has(b.id)
-                                                            ? 'border-primary bg-primary text-primary-foreground'
-                                                            : 'bg-background',
-                                                        checked.has(b.id) || checked.size > 0
-                                                            ? 'opacity-100'
-                                                            : 'opacity-0 group-hover:opacity-100',
-                                                    )}
-                                                    onClick={e => {
-                                                        e.stopPropagation()
-                                                        toggleChecked(b.id)
-                                                    }}
-                                                >
-                                                    {checked.has(b.id) && <Check className="size-3" strokeWidth={3} />}
-                                                </button>
-                                                <span className="relative shrink-0">
-                                                    <SiteIcon title={b.title} url={b.url_canonical} size="md" />
-                                                    {isNormal && (
-                                                        <span
-                                                            role="img"
-                                                            title="正常（可访问）"
-                                                            aria-label="正常"
-                                                            className="bg-emerald-500 ring-background absolute -top-0.5 -left-0.5 size-2 rounded-full ring-2"
-                                                        />
-                                                    )}
-                                                </span>
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="flex items-center gap-1.5">
-                                                        {b.is_private === 1 && (
-                                                            <span
-                                                                title="隐私域名：只存元数据，不抓正文 / 不送 AI / 不生成快照（红线②）"
-                                                                className="shrink-0 text-xs"
-                                                            >
-                                                                🛡
-                                                            </span>
-                                                        )}
-                                                        <a
-                                                            href={b.url_canonical}
-                                                            target="_blank"
-                                                            rel="noreferrer"
-                                                            className="truncate text-sm font-medium underline-offset-2 hover:text-primary hover:underline"
-                                                            title={`${b.title}（点击打开原页，点行其余位置展开详情）`}
-                                                            onClick={e => e.stopPropagation()}
-                                                        >
-                                                            {b.title}
-                                                        </a>
-                                                    </div>
-                                                    <div
-                                                        className={cn(
-                                                            'truncate font-mono text-[11px]',
-                                                            showFail
-                                                                ? b.status === 'dead'
-                                                                    ? 'text-red-600/90 dark:text-red-400/90'
-                                                                    : 'text-amber-600/90 dark:text-amber-400/90'
-                                                                : 'text-muted-foreground/80',
-                                                        )}
-                                                    >
-                                                        {showFail && failDetail ? failDetail : hostOf(b.url_canonical)}
-                                                    </div>
-                                                </div>
-                                                {!isNormal && <StatusBadge status={suspectRow ? 'suspect' : b.status} />}
-                                                <span
-                                                    className="text-muted-foreground/60 hidden shrink-0 text-xs tabular xl:block"
-                                                    title={`入库于 ${fmtDate(b.added_at)}`}
-                                                >
-                                                    {libraryAge(b.added_at)}
-                                                </span>
-                                                <div
-                                                    className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
-                                                    onClick={e => e.stopPropagation()}
-                                                >
-                                                    {b.status === 'dead' && (
-                                                        <button
-                                                            className="text-muted-foreground hover:bg-accent hover:text-foreground rounded-lg p-1.5 transition-colors"
-                                                            title="归档（软归档可恢复）"
-                                                            onClick={() => void archiveBookmark(b)}
-                                                        >
-                                                            <Archive className="size-3.5" />
-                                                        </button>
-                                                    )}
-                                                    <button
-                                                        className="text-destructive hover:bg-destructive/10 rounded-lg p-1.5 transition-colors"
-                                                        title="删除（手动 · 二次确认）"
-                                                        onClick={() => setPendingDelete(b)}
-                                                    >
-                                                        <Trash2 className="size-3.5" />
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        </li>
-                                        {/* 行内展开详情（替代抽屉）：点行展开/收起，嵌在选中书签下方便于对照操作 */}
-                                        {detailId === b.id && (
-                                            <li data-marquee-skip className="mx-1 mb-1 mt-0">
-                                                <div className="bg-accent/40 animate-in fade-in slide-in-from-top-1 relative rounded-b-xl py-3.5 pr-3.5 pl-[84px] duration-200">
-                                                    {/* 关闭按钮钉死右上角，不参与内容换行 */}
-                                                    <button
-                                                        className="text-muted-foreground hover:bg-accent hover:text-foreground absolute top-2 right-2 rounded-lg p-1 transition-colors"
-                                                        title="收起"
-                                                        onClick={closeDetail}
-                                                    >
-                                                        <X className="size-3.5" />
-                                                    </button>
-                                                    {detailLoading || !detail ? (
-                                                        <div className="flex items-center justify-center py-6">
-                                                            <Loader2 className="text-muted-foreground animate-spin" />
-                                                        </div>
-                                                    ) : (
-                                                        <>
-                                                            {/* 一行安静事实：只放行里没有的信息，标题/图标/状态不重复；pr-7 给关闭按钮让位 */}
-                                                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pr-7 text-xs">
-                                                                <span className="text-muted-foreground">{folderPath(detail.folder_id)}</span>
-                                                                <span className="text-muted-foreground">
-                                                                    入库 {fmtDate(detail.added_at)}（{libraryAge(detail.added_at)}）
-                                                                </span>
-                                                                <span className="text-muted-foreground">
-                                                                    上次检测 {fmtDate(detail.last_checked_at)}
-                                                                </span>
-                                                                {detail.cache?.fetched_via && (
-                                                                    <span className="text-muted-foreground">缓存来源 {fetchViaLabel(detail.cache.fetched_via)}</span>
-                                                                )}
-                                                                {detail.cache?.fail_reason && (
-                                                                    <span className="text-muted-foreground">正文未抓（{detail.cache.fail_reason}）</span>
-                                                                )}
-                                                            </div>
-
-                                                            {/* D52 编辑区：安静一行入口，点开变三条内联输入（标题/URL/备注） */}
-                                                            <div className="mt-2 max-w-[560px] pr-7">
-                                                                {editing ? (
-                                                                    <div className="space-y-1.5">
-                                                                        {/* D82 编辑冲突：外部删除 → 草稿保留但禁止保存；外部修改 → 显式覆盖确认，不静默 */}
-                                                                        {editConflict === 'deleted' && (
-                                                                            <div className="bg-destructive/10 text-destructive flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-2 text-xs" data-conflict="deleted">
-                                                                                <span>该书签已被外部删除——草稿已保留，无法保存。</span>
-                                                                                <button className="underline underline-offset-2 hover:opacity-80" onClick={copyDraft}>复制草稿</button>
-                                                                            </div>
-                                                                        )}
-                                                                        {editConflict === 'modified' && (
-                                                                            <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400" data-conflict="modified">
-                                                                                编辑期间该书签被外部修改{externalDetail ? `（现标题：${externalDetail.title}）` : ''}——你的输入未被覆盖，保存将覆盖外部改动。
-                                                                            </div>
-                                                                        )}
-                                                                        <Input
-                                                                            value={editForm.title}
-                                                                            onChange={e => setEditForm(sf => ({ ...sf, title: e.target.value }))}
-                                                                            placeholder="标题"
-                                                                            className="h-8 bg-background text-[13px]"
-                                                                        />
-                                                                        <Input
-                                                                            value={editForm.url}
-                                                                            onChange={e => setEditForm(sf => ({ ...sf, url: e.target.value }))}
-                                                                            placeholder="URL"
-                                                                            spellCheck={false}
-                                                                            className="h-8 bg-background font-mono text-[12px]"
-                                                                        />
-                                                                        <Input
-                                                                            value={editForm.description}
-                                                                            onChange={e => setEditForm(sf => ({ ...sf, description: e.target.value }))}
-                                                                            placeholder="备注（可选）：为什么收藏它？"
-                                                                            className="h-8 bg-background text-[13px]"
-                                                                        />
-                                                                        <div className="flex items-center gap-2 pt-0.5">
-                                                                            <Btn primary onClick={() => void saveEdit()} disabled={savingEdit || editConflict === 'deleted'}>
-                                                                                {savingEdit ? <Loader2 className="animate-spin" /> : <Check />}
-                                                                                <span>{editConflict === 'modified' ? '仍要保存（覆盖外部改动）' : '保存'}</span>
-                                                                            </Btn>
-                                                                            <Btn onClick={() => { setEditing(false); setEditConflict(null); setExternalDetail(null) }}>取消</Btn>
-                                                                            <span className="text-muted-foreground ml-1 text-[11px]">
-                                                                                改动将同步到浏览器收藏夹（若已开启双向同步）
-                                                                            </span>
-                                                                        </div>
-                                                                    </div>
-                                                                ) : (
-                                                                    <div className="flex items-center gap-2">
-                                                                        {detail.description && (
-                                                                            <span className="text-muted-foreground min-w-0 flex-1 truncate text-[12px]" title={detail.description}>
-                                                                                ✎ {detail.description}
-                                                                            </span>
-                                                                        )}
-                                                                        <button
-                                                                            className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
-                                                                            onClick={() => startEdit(detail)}
-                                                                        >
-                                                                            <Pencil className="size-3.5" /> 编辑
-                                                                        </button>
-                                                                        <button
-                                                                            className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
-                                                                            disabled={convertingId !== null}
-                                                                            onClick={() => void convertMaterial(detail)}
-                                                                        >
-                                                                            {convertingId === detail.id ? <Loader2 className="size-3.5 animate-spin" /> : <BookMarked className="size-3.5" />}
-                                                                            {convertingId === detail.id ? '转资料中…' : '转资料'}
-                                                                        </button>
-                                                                    </div>
-                                                                )}
-                                                            </div>
-
-                                                            {/* AI 摘要：有内容才显示，没有就安静；纯文本与上方元信息同列对齐 */}
-                                                            {(detail.cache?.l1_summary || (detail.cache?.l1_tags ?? []).length > 0) && (
-                                                                <div className="mt-2.5 space-y-2">
-                                                                    {detail.cache?.l1_summary && (
-                                                                        <p className="text-[13px] leading-relaxed">{detail.cache.l1_summary}</p>
-                                                                    )}
-                                                                    {(detail.cache?.l1_tags ?? []).length > 0 && (
-                                                                        <div className="text-muted-foreground flex flex-wrap gap-x-2 gap-y-1 text-[11px]">
-                                                                            {(detail.cache?.l1_tags ?? []).map(t => (
-                                                                                <span key={t}>#{t}</span>
-                                                                            ))}
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                            )}
-
-                                                            {detailSnaps.length > 0 && (
-                                                                <div className="mt-3">
-                                                                    <p className="text-muted-foreground text-[11px] font-medium">
-                                                                        快照（{detailSnaps.length} 个版本 · 失效≠丢失）
-                                                                    </p>
-                                                                    <div className="bg-muted/40 mt-1 rounded-lg px-2.5 py-1">
-                                                                        {detailSnaps.map((sn, i) => (
-                                                                            <div key={sn.id} className="flex items-center gap-2 py-1 text-[11px]">
-                                                                                <span className={cn('rounded px-1 py-px font-medium', i === 0 ? 'bg-primary/10 text-primary' : 'text-muted-foreground')}>
-                                                                                    {i === 0 ? '最新' : `v${detailSnaps.length - i}`}
-                                                                                </span>
-                                                                                <span className="text-muted-foreground flex-1 truncate">{fmtDate(sn.created_at)} · {sn.size > 1024 * 1024 ? `${(sn.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(sn.size / 1024))} KB`}</span>
-                                                                                <Btn className="h-5 gap-1 px-1.5 text-[10px]" onClick={() => void openSnapshot(sn.id)}>
-                                                                                    查看
-                                                                                </Btn>
-                                                                            </div>
-                                                                        ))}
-                                                                    </div>
-                                                                </div>
-                                                            )}
-
-                                                            <div className="mt-3 flex flex-wrap items-center gap-2">
-                                                                <MoveButton
-                                                                    tree={tree}
-                                                                    current={detail.folder_id}
-                                                                    onOpenChange={open => setMoveDialogs(n => Math.max(0, n + (open ? 1 : -1)))}
-                                                                    onMove={folderId =>
-                                                                        void patch(detail.id, { folderId }, `已移动到「${folderName(folderId)}」`)
-                                                                    }
-                                                                />
-                                                                {detail.status === 'archived' ? (
-                                                                    <Btn onClick={() => void patch(detail.id, { status: 'normal' }, '已取消归档')}>
-                                                                        <ArchiveRestore /> 取消归档
-                                                                    </Btn>
-                                                                ) : (
-                                                                    <Btn
-                                                                        onClick={() => void patch(detail.id, { status: 'archived' }, '已归档（可回滚）')}
-                                                                        title="软归档：不删除，随时恢复"
-                                                                    >
-                                                                        <Archive /> 归档
-                                                                    </Btn>
-                                                                )}
-                                                                <Btn
-                                                                    onClick={() =>
-                                                                        void patch(
-                                                                            detail.id,
-                                                                            { isPrivate: detail.is_private !== 1 },
-                                                                            detail.is_private !== 1 ? '已设为私密' : '已取消私密',
-                                                                        )
-                                                                    }
-                                                                    title="私密：仅隐藏显示，未做二次验证或加密（决策 D19）"
-                                                                >
-                                                                    <ShieldCheck /> {detail.is_private === 1 ? '取消私密' : '设为私密'}
-                                                                </Btn>
-                                                                <span className="flex-1" />
-                                                                <button
-                                                                    className="text-destructive hover:bg-destructive/10 flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors"
-                                                                    onClick={() => setPendingDelete(detail)}
-                                                                >
-                                                                    <Trash2 className="size-3.5" /> 删除
-                                                                </button>
-                                                            </div>
-                                                        </>
-                                                    )}
-                                                </div>
-                                            </li>
-                                        )}
-                                        {i < items.length - 1 && (
-                                            <li aria-hidden className="border-border/40 mx-4 border-t" />
-                                        )}
-                                    </Fragment>
-                                    )
-                                    })
-                                })()}
-                            </ul>
-                            {!searching && total > 0 && (
-                                <NumberedPagination
-                                    page={page}
-                                    total={total}
-                                    pageSize={PAGE}
-                                    onPageChange={(p) => void loadPage(selected, p, statusFilter)}
-                                    label="书签列表分页"
+                            {statusFilter === 'dead' && (
+                                <CheckupSection
+                                    scopeFolderId={selected}
+                                    scopeFolderName={tree.find(f => f.id === selected)?.name ?? '所选目录'}
+                                    // D108：摘要数字取实时、与列表同口径——回传给本页做头部计数 / 分组计数 / 空态文案
+                                    onSummary={setInvalidSummary}
+                                    onChecked={() => {
+                                        void loadPage(selected, 1, statusFilter)
+                                        reloadFindings()
+                                    }}
                                 />
                             )}
+                            {items === null ? (
+                                <div className="py-2">
+                                    <RowsSkeleton rows={6} />
+                                </div>
+                            ) : items.length === 0 ? (
+                                <div>
+                                    <EmptyState
+                                        icon={
+                                            searching ? '🔍' : statusFilter === 'dead' ? '✨' : inboxView ? '📥' : '🌱'
+                                        }
+                                        title={
+                                            searching
+                                                ? '没有找到匹配的书签'
+                                                : statusFilter === 'dead'
+                                                  ? '没有失效链接'
+                                                  : inboxView
+                                                    ? '收纳盒是空的'
+                                                    : '这里还没有书签'
+                                        }
+                                        hint={
+                                            searching
+                                                ? '换个关键词试试，或检查一下目录 / 状态筛选'
+                                                : statusFilter === 'dead'
+                                                  ? invalidSummary?.lastCheck
+                                                      ? `最近一次检测 ${fmtDate(invalidSummary.lastCheck.at)}，共检 ${invalidSummary.lastCheck.checked} 条——当前没有失效或疑似的书签`
+                                                      : '还没检测过——点上方「检测」跑一遍'
+                                                  : inboxView
+                                                    ? '丢进来的增量已全部自动归位——最近的归位记录见下方，可随时撤销'
+                                                    : '点右上角「添加书签」，或在浏览器里随手收藏'
+                                        }
+                                    />
+                                </div>
+                            ) : (
+                                <div ref={listWrapRef} className="relative cursor-crosshair" onMouseDown={startMarquee}>
+                                    <div
+                                        data-marquee-overlay
+                                        className="border-primary/60 bg-primary/10 pointer-events-none absolute z-10 hidden rounded border"
+                                        style={{ display: 'none' }}
+                                    />
+                                    <ul className="p-1">
+                                        {(() => {
+                                            // 「失效」视图里两类分组：确认打不开 / 疑似（反爬拦截，未必失效）。
+                                            // 服务端已按「失效在前」排序，故非确认失效即疑似（疑似含检测标注与 403 拦截两种来源）
+                                            const isSuspect = (b: Bookmark) => b.status !== 'dead'
+                                            const firstSuspect =
+                                                statusFilter === 'dead' ? items.findIndex(isSuspect) : -1
+                                            const firstDead =
+                                                statusFilter === 'dead' ? items.findIndex(b => !isSuspect(b)) : -1
+                                            // findIndex 未命中返回 -1：无疑似项时计数须归 0（否则 减 -1 得负数）
+                                            // 分组计数取实时总数（未加载的页也算在内）；摘要尚未回传时退回本页计数
+                                            const suspectCount =
+                                                statusFilter === 'dead'
+                                                    ? (invalidSummary?.suspect ??
+                                                      (firstSuspect >= 0 ? items.length - firstSuspect : 0))
+                                                    : 0
+                                            const deadCount =
+                                                statusFilter === 'dead'
+                                                    ? (invalidSummary?.dead ??
+                                                      (firstDead >= 0
+                                                          ? (firstSuspect >= 0 ? firstSuspect : items.length) -
+                                                            firstDead
+                                                          : 0))
+                                                    : 0
+                                            return items.map((b, i) => {
+                                                const f = failById.get(b.id)
+                                                const suspectRow = f?.verdict === 'suspect' || b.status === 'suspect'
+                                                // D89：正常状态收敛为图标左上角绿点（满屏「正常」文字是噪音）；
+                                                // 失效/疑似/已归档仍保留行尾文字徽章（那才是需要被看见的信号）
+                                                const isNormal = !suspectRow && b.status === 'normal'
+                                                // D108：失败原因优先取书签行自带的 last_fail_reason（检测写回、实时），报告快照只作兜底
+                                                const failDetail = b.last_fail_reason || f?.detail
+                                                const showFail =
+                                                    Boolean(failDetail) && (b.status === 'dead' || suspectRow)
+                                                return (
+                                                    <Fragment key={b.id}>
+                                                        {i === firstDead && (
+                                                            <li
+                                                                aria-hidden
+                                                                className="mb-1 mt-3 flex items-baseline gap-2 px-3 first:mt-0"
+                                                            >
+                                                                <span className="flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400">
+                                                                    <span className="size-1.5 rounded-full bg-red-500" />{' '}
+                                                                    打不开
+                                                                </span>
+                                                                <span className="text-muted-foreground text-[11px]">
+                                                                    确认失效 · {deadCount} 条
+                                                                </span>
+                                                            </li>
+                                                        )}
+                                                        {i === firstSuspect && (
+                                                            <li
+                                                                aria-hidden
+                                                                className="mb-1 mt-5 flex items-baseline gap-2 px-3 first:mt-0"
+                                                            >
+                                                                <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
+                                                                    <span className="size-1.5 rounded-full bg-amber-500" />{' '}
+                                                                    疑似失效
+                                                                </span>
+                                                                <span className="text-muted-foreground text-[11px]">
+                                                                    被反爬 / 限流 / 登录墙挡住，未必真失效 ·{' '}
+                                                                    {suspectCount} 条
+                                                                </span>
+                                                            </li>
+                                                        )}
+                                                        <li
+                                                            data-bid={b.id}
+                                                            draggable
+                                                            onDragStart={e => {
+                                                                e.dataTransfer.setData('text/plain', b.id)
+                                                                e.dataTransfer.effectAllowed = 'move'
+                                                                setDragId(b.id)
+                                                            }}
+                                                            onDragEnd={() => setDragId(null)}
+                                                            onContextMenu={e => {
+                                                                // D52：行右键 = 操作菜单（复用现有单点动作）
+                                                                if (e.ctrlKey) return
+                                                                e.preventDefault()
+                                                                setCtxMenu({ x: e.clientX, y: e.clientY, b })
+                                                            }}
+                                                            className={cn(
+                                                                'group hover:bg-accent/40 m-1 cursor-pointer rounded-xl px-3 py-2.5 transition-colors',
+                                                                checked.has(b.id) && 'bg-primary/5',
+                                                                // 展开时行与详情融合为一张卡：去下圆角与下边距，详情接下半段
+                                                                detailId === b.id && 'bg-accent/40 mb-0 rounded-b-none',
+                                                            )}
+                                                            onClick={e => {
+                                                                if (suppressRowClick.current) return
+                                                                if (e.ctrlKey || e.metaKey) {
+                                                                    // Ctrl/Cmd+点击行 = 加入/移出选择（详情抽屉走普通点击）
+                                                                    toggleChecked(b.id)
+                                                                    return
+                                                                }
+                                                                void openDetail(b)
+                                                            }}
+                                                        >
+                                                            <div className="flex items-center gap-3">
+                                                                <button
+                                                                    role="checkbox"
+                                                                    aria-checked={checked.has(b.id)}
+                                                                    title={checked.has(b.id) ? '取消选择' : '选择'}
+                                                                    className={cn(
+                                                                        'border-border/70 hover:border-foreground/40 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[5px] border transition-all',
+                                                                        checked.has(b.id)
+                                                                            ? 'border-primary bg-primary text-primary-foreground'
+                                                                            : 'bg-background',
+                                                                        checked.has(b.id) || checked.size > 0
+                                                                            ? 'opacity-100'
+                                                                            : 'opacity-0 group-hover:opacity-100',
+                                                                    )}
+                                                                    onClick={e => {
+                                                                        e.stopPropagation()
+                                                                        toggleChecked(b.id)
+                                                                    }}
+                                                                >
+                                                                    {checked.has(b.id) && (
+                                                                        <Check className="size-3" strokeWidth={3} />
+                                                                    )}
+                                                                </button>
+                                                                <span className="relative shrink-0">
+                                                                    <SiteIcon
+                                                                        title={b.title}
+                                                                        url={b.url_canonical}
+                                                                        size="md"
+                                                                    />
+                                                                    {isNormal && (
+                                                                        <span
+                                                                            role="img"
+                                                                            title="正常（可访问）"
+                                                                            aria-label="正常"
+                                                                            className="bg-emerald-500 ring-background absolute -top-0.5 -left-0.5 size-2 rounded-full ring-2"
+                                                                        />
+                                                                    )}
+                                                                </span>
+                                                                <div className="min-w-0 flex-1">
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        {b.is_private === 1 && (
+                                                                            <span
+                                                                                title="隐私域名：只存元数据，不抓正文 / 不送 AI / 不生成快照（红线②）"
+                                                                                className="shrink-0 text-xs"
+                                                                            >
+                                                                                🛡
+                                                                            </span>
+                                                                        )}
+                                                                        <a
+                                                                            href={b.url_canonical}
+                                                                            target="_blank"
+                                                                            rel="noreferrer"
+                                                                            className="truncate text-sm font-medium underline-offset-2 hover:text-primary hover:underline"
+                                                                            title={`${b.title}（点击打开原页，点行其余位置展开详情）`}
+                                                                            onClick={e => e.stopPropagation()}
+                                                                        >
+                                                                            {b.title}
+                                                                        </a>
+                                                                    </div>
+                                                                    <div
+                                                                        className={cn(
+                                                                            'truncate font-mono text-[11px]',
+                                                                            showFail
+                                                                                ? b.status === 'dead'
+                                                                                    ? 'text-red-600/90 dark:text-red-400/90'
+                                                                                    : 'text-amber-600/90 dark:text-amber-400/90'
+                                                                                : 'text-muted-foreground/80',
+                                                                        )}
+                                                                    >
+                                                                        {showFail && failDetail
+                                                                            ? failDetail
+                                                                            : hostOf(b.url_canonical)}
+                                                                    </div>
+                                                                </div>
+                                                                {!isNormal && (
+                                                                    <StatusBadge
+                                                                        status={suspectRow ? 'suspect' : b.status}
+                                                                    />
+                                                                )}
+                                                                <span
+                                                                    className="text-muted-foreground/60 hidden shrink-0 text-xs tabular xl:block"
+                                                                    title={`入库于 ${fmtDate(b.added_at)}`}
+                                                                >
+                                                                    {libraryAge(b.added_at)}
+                                                                </span>
+                                                                <div
+                                                                    className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                                                                    onClick={e => e.stopPropagation()}
+                                                                >
+                                                                    {b.status === 'dead' && (
+                                                                        <button
+                                                                            className="text-muted-foreground hover:bg-accent hover:text-foreground rounded-lg p-1.5 transition-colors"
+                                                                            title="归档（软归档可恢复）"
+                                                                            onClick={() => void archiveBookmark(b)}
+                                                                        >
+                                                                            <Archive className="size-3.5" />
+                                                                        </button>
+                                                                    )}
+                                                                    <button
+                                                                        className="text-destructive hover:bg-destructive/10 rounded-lg p-1.5 transition-colors"
+                                                                        title="删除（手动 · 二次确认）"
+                                                                        onClick={() => setPendingDelete(b)}
+                                                                    >
+                                                                        <Trash2 className="size-3.5" />
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        </li>
+                                                        {/* 行内展开详情（替代抽屉）：点行展开/收起，嵌在选中书签下方便于对照操作 */}
+                                                        {detailId === b.id && (
+                                                            <li data-marquee-skip className="mx-1 mb-1 mt-0">
+                                                                <div className="bg-accent/40 animate-in fade-in slide-in-from-top-1 relative rounded-b-xl py-3.5 pr-3.5 pl-[84px] duration-200">
+                                                                    {/* 关闭按钮钉死右上角，不参与内容换行 */}
+                                                                    <button
+                                                                        className="text-muted-foreground hover:bg-accent hover:text-foreground absolute top-2 right-2 rounded-lg p-1 transition-colors"
+                                                                        title="收起"
+                                                                        onClick={closeDetail}
+                                                                    >
+                                                                        <X className="size-3.5" />
+                                                                    </button>
+                                                                    {detailLoading || !detail ? (
+                                                                        <div className="flex items-center justify-center py-6">
+                                                                            <Loader2 className="text-muted-foreground animate-spin" />
+                                                                        </div>
+                                                                    ) : (
+                                                                        <>
+                                                                            {/* 一行安静事实：只放行里没有的信息，标题/图标/状态不重复；pr-7 给关闭按钮让位 */}
+                                                                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pr-7 text-xs">
+                                                                                <span className="text-muted-foreground">
+                                                                                    {folderPath(detail.folder_id)}
+                                                                                </span>
+                                                                                <span className="text-muted-foreground">
+                                                                                    入库 {fmtDate(detail.added_at)}（
+                                                                                    {libraryAge(detail.added_at)}）
+                                                                                </span>
+                                                                                <span className="text-muted-foreground">
+                                                                                    上次检测{' '}
+                                                                                    {fmtDate(detail.last_checked_at)}
+                                                                                </span>
+                                                                                {detail.cache?.fetched_via && (
+                                                                                    <span className="text-muted-foreground">
+                                                                                        缓存来源{' '}
+                                                                                        {fetchViaLabel(
+                                                                                            detail.cache.fetched_via,
+                                                                                        )}
+                                                                                    </span>
+                                                                                )}
+                                                                                {detail.cache?.fail_reason && (
+                                                                                    <span className="text-muted-foreground">
+                                                                                        正文未抓（
+                                                                                        {detail.cache.fail_reason}）
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
 
-                        </div>
-                    )}
+                                                                            {/* D52 编辑区：安静一行入口，点开变三条内联输入（标题/URL/备注） */}
+                                                                            <div className="mt-2 max-w-[560px] pr-7">
+                                                                                {editing ? (
+                                                                                    <div className="space-y-1.5">
+                                                                                        {/* D82 编辑冲突：外部删除 → 草稿保留但禁止保存；外部修改 → 显式覆盖确认，不静默 */}
+                                                                                        {editConflict === 'deleted' && (
+                                                                                            <div
+                                                                                                className="bg-destructive/10 text-destructive flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-2 text-xs"
+                                                                                                data-conflict="deleted"
+                                                                                            >
+                                                                                                <span>
+                                                                                                    该书签已被外部删除——草稿已保留，无法保存。
+                                                                                                </span>
+                                                                                                <button
+                                                                                                    className="underline underline-offset-2 hover:opacity-80"
+                                                                                                    onClick={copyDraft}
+                                                                                                >
+                                                                                                    复制草稿
+                                                                                                </button>
+                                                                                            </div>
+                                                                                        )}
+                                                                                        {editConflict ===
+                                                                                            'modified' && (
+                                                                                            <div
+                                                                                                className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400"
+                                                                                                data-conflict="modified"
+                                                                                            >
+                                                                                                编辑期间该书签被外部修改
+                                                                                                {externalDetail
+                                                                                                    ? `（现标题：${externalDetail.title}）`
+                                                                                                    : ''}
+                                                                                                ——你的输入未被覆盖，保存将覆盖外部改动。
+                                                                                            </div>
+                                                                                        )}
+                                                                                        <Input
+                                                                                            value={editForm.title}
+                                                                                            onChange={e =>
+                                                                                                setEditForm(sf => ({
+                                                                                                    ...sf,
+                                                                                                    title: e.target
+                                                                                                        .value,
+                                                                                                }))
+                                                                                            }
+                                                                                            placeholder="标题"
+                                                                                            className="h-8 bg-background text-[13px]"
+                                                                                        />
+                                                                                        <Input
+                                                                                            value={editForm.url}
+                                                                                            onChange={e =>
+                                                                                                setEditForm(sf => ({
+                                                                                                    ...sf,
+                                                                                                    url: e.target.value,
+                                                                                                }))
+                                                                                            }
+                                                                                            placeholder="URL"
+                                                                                            spellCheck={false}
+                                                                                            className="h-8 bg-background font-mono text-[12px]"
+                                                                                        />
+                                                                                        <Input
+                                                                                            value={editForm.description}
+                                                                                            onChange={e =>
+                                                                                                setEditForm(sf => ({
+                                                                                                    ...sf,
+                                                                                                    description:
+                                                                                                        e.target.value,
+                                                                                                }))
+                                                                                            }
+                                                                                            placeholder="备注（可选）：为什么收藏它？"
+                                                                                            className="h-8 bg-background text-[13px]"
+                                                                                        />
+                                                                                        <div className="flex items-center gap-2 pt-0.5">
+                                                                                            <Btn
+                                                                                                primary
+                                                                                                onClick={() =>
+                                                                                                    void saveEdit()
+                                                                                                }
+                                                                                                disabled={
+                                                                                                    savingEdit ||
+                                                                                                    editConflict ===
+                                                                                                        'deleted'
+                                                                                                }
+                                                                                            >
+                                                                                                {savingEdit ? (
+                                                                                                    <Loader2 className="animate-spin" />
+                                                                                                ) : (
+                                                                                                    <Check />
+                                                                                                )}
+                                                                                                <span>
+                                                                                                    {editConflict ===
+                                                                                                    'modified'
+                                                                                                        ? '仍要保存（覆盖外部改动）'
+                                                                                                        : '保存'}
+                                                                                                </span>
+                                                                                            </Btn>
+                                                                                            <Btn
+                                                                                                onClick={() => {
+                                                                                                    setEditing(false)
+                                                                                                    setEditConflict(
+                                                                                                        null,
+                                                                                                    )
+                                                                                                    setExternalDetail(
+                                                                                                        null,
+                                                                                                    )
+                                                                                                }}
+                                                                                            >
+                                                                                                取消
+                                                                                            </Btn>
+                                                                                            <span className="text-muted-foreground ml-1 text-[11px]">
+                                                                                                改动将同步到浏览器收藏夹（若已开启双向同步）
+                                                                                            </span>
+                                                                                        </div>
+                                                                                    </div>
+                                                                                ) : (
+                                                                                    <div className="flex items-center gap-2">
+                                                                                        {detail.description && (
+                                                                                            <span
+                                                                                                className="text-muted-foreground min-w-0 flex-1 truncate text-[12px]"
+                                                                                                title={
+                                                                                                    detail.description
+                                                                                                }
+                                                                                            >
+                                                                                                ✎ {detail.description}
+                                                                                            </span>
+                                                                                        )}
+                                                                                        <button
+                                                                                            className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
+                                                                                            onClick={() =>
+                                                                                                startEdit(detail)
+                                                                                            }
+                                                                                        >
+                                                                                            <Pencil className="size-3.5" />{' '}
+                                                                                            编辑
+                                                                                        </button>
+                                                                                        <button
+                                                                                            className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
+                                                                                            disabled={
+                                                                                                convertingId !== null
+                                                                                            }
+                                                                                            onClick={() =>
+                                                                                                void convertMaterial(
+                                                                                                    detail,
+                                                                                                )
+                                                                                            }
+                                                                                        >
+                                                                                            {convertingId ===
+                                                                                            detail.id ? (
+                                                                                                <Loader2 className="size-3.5 animate-spin" />
+                                                                                            ) : (
+                                                                                                <BookMarked className="size-3.5" />
+                                                                                            )}
+                                                                                            {convertingId === detail.id
+                                                                                                ? '转资料中…'
+                                                                                                : '转资料'}
+                                                                                        </button>
+                                                                                    </div>
+                                                                                )}
+                                                                            </div>
 
-                    {/* D54 最近自动归位：与列表容器平级——旧实现嵌在容器内，盒空（待处理全部归位完）
+                                                                            {/* AI 摘要：有内容才显示，没有就安静；纯文本与上方元信息同列对齐 */}
+                                                                            {(detail.cache?.l1_summary ||
+                                                                                (detail.cache?.l1_tags ?? []).length >
+                                                                                    0) && (
+                                                                                <div className="mt-2.5 space-y-2">
+                                                                                    {detail.cache?.l1_summary && (
+                                                                                        <p className="text-[13px] leading-relaxed">
+                                                                                            {detail.cache.l1_summary}
+                                                                                        </p>
+                                                                                    )}
+                                                                                    {(detail.cache?.l1_tags ?? [])
+                                                                                        .length > 0 && (
+                                                                                        <div className="text-muted-foreground flex flex-wrap gap-x-2 gap-y-1 text-[11px]">
+                                                                                            {(
+                                                                                                detail.cache?.l1_tags ??
+                                                                                                []
+                                                                                            ).map(t => (
+                                                                                                <span key={t}>
+                                                                                                    #{t}
+                                                                                                </span>
+                                                                                            ))}
+                                                                                        </div>
+                                                                                    )}
+                                                                                </div>
+                                                                            )}
+
+                                                                            {detailSnaps.length > 0 && (
+                                                                                <div className="mt-3">
+                                                                                    <p className="text-muted-foreground text-[11px] font-medium">
+                                                                                        快照（{detailSnaps.length}{' '}
+                                                                                        个版本 · 失效≠丢失）
+                                                                                    </p>
+                                                                                    <div className="bg-muted/40 mt-1 rounded-lg px-2.5 py-1">
+                                                                                        {detailSnaps.map((sn, i) => (
+                                                                                            <div
+                                                                                                key={sn.id}
+                                                                                                className="flex items-center gap-2 py-1 text-[11px]"
+                                                                                            >
+                                                                                                <span
+                                                                                                    className={cn(
+                                                                                                        'rounded px-1 py-px font-medium',
+                                                                                                        i === 0
+                                                                                                            ? 'bg-primary/10 text-primary'
+                                                                                                            : 'text-muted-foreground',
+                                                                                                    )}
+                                                                                                >
+                                                                                                    {i === 0
+                                                                                                        ? '最新'
+                                                                                                        : `v${detailSnaps.length - i}`}
+                                                                                                </span>
+                                                                                                <span className="text-muted-foreground flex-1 truncate">
+                                                                                                    {fmtDate(
+                                                                                                        sn.created_at,
+                                                                                                    )}{' '}
+                                                                                                    ·{' '}
+                                                                                                    {sn.size >
+                                                                                                    1024 * 1024
+                                                                                                        ? `${(sn.size / 1024 / 1024).toFixed(1)} MB`
+                                                                                                        : `${Math.max(1, Math.round(sn.size / 1024))} KB`}
+                                                                                                </span>
+                                                                                                <Btn
+                                                                                                    className="h-5 gap-1 px-1.5 text-[10px]"
+                                                                                                    onClick={() =>
+                                                                                                        void openSnapshot(
+                                                                                                            sn.id,
+                                                                                                        )
+                                                                                                    }
+                                                                                                >
+                                                                                                    查看
+                                                                                                </Btn>
+                                                                                            </div>
+                                                                                        ))}
+                                                                                    </div>
+                                                                                </div>
+                                                                            )}
+
+                                                                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                                                                                <MoveButton
+                                                                                    tree={tree}
+                                                                                    current={detail.folder_id}
+                                                                                    onOpenChange={open =>
+                                                                                        setMoveDialogs(n =>
+                                                                                            Math.max(
+                                                                                                0,
+                                                                                                n + (open ? 1 : -1),
+                                                                                            ),
+                                                                                        )
+                                                                                    }
+                                                                                    onMove={folderId =>
+                                                                                        void patch(
+                                                                                            detail.id,
+                                                                                            { folderId },
+                                                                                            `已移动到「${folderName(folderId)}」`,
+                                                                                        )
+                                                                                    }
+                                                                                />
+                                                                                {detail.status === 'archived' ? (
+                                                                                    <Btn
+                                                                                        onClick={() =>
+                                                                                            void patch(
+                                                                                                detail.id,
+                                                                                                { status: 'normal' },
+                                                                                                '已取消归档',
+                                                                                            )
+                                                                                        }
+                                                                                    >
+                                                                                        <ArchiveRestore /> 取消归档
+                                                                                    </Btn>
+                                                                                ) : (
+                                                                                    <Btn
+                                                                                        onClick={() =>
+                                                                                            void patch(
+                                                                                                detail.id,
+                                                                                                { status: 'archived' },
+                                                                                                '已归档（可回滚）',
+                                                                                            )
+                                                                                        }
+                                                                                        title="软归档：不删除，随时恢复"
+                                                                                    >
+                                                                                        <Archive /> 归档
+                                                                                    </Btn>
+                                                                                )}
+                                                                                <Btn
+                                                                                    onClick={() =>
+                                                                                        void patch(
+                                                                                            detail.id,
+                                                                                            {
+                                                                                                isPrivate:
+                                                                                                    detail.is_private !==
+                                                                                                    1,
+                                                                                            },
+                                                                                            detail.is_private !== 1
+                                                                                                ? '已设为私密'
+                                                                                                : '已取消私密',
+                                                                                        )
+                                                                                    }
+                                                                                    title="私密：仅隐藏显示，未做二次验证或加密（决策 D19）"
+                                                                                >
+                                                                                    <ShieldCheck />{' '}
+                                                                                    {detail.is_private === 1
+                                                                                        ? '取消私密'
+                                                                                        : '设为私密'}
+                                                                                </Btn>
+                                                                                <span className="flex-1" />
+                                                                                <button
+                                                                                    className="text-destructive hover:bg-destructive/10 flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors"
+                                                                                    onClick={() =>
+                                                                                        setPendingDelete(detail)
+                                                                                    }
+                                                                                >
+                                                                                    <Trash2 className="size-3.5" /> 删除
+                                                                                </button>
+                                                                            </div>
+                                                                        </>
+                                                                    )}
+                                                                </div>
+                                                            </li>
+                                                        )}
+                                                        {i < items.length - 1 && (
+                                                            <li
+                                                                aria-hidden
+                                                                className="border-border/40 mx-4 border-t"
+                                                            />
+                                                        )}
+                                                    </Fragment>
+                                                )
+                                            })
+                                        })()}
+                                    </ul>
+                                    {!searching && total > 0 && (
+                                        <NumberedPagination
+                                            page={page}
+                                            total={total}
+                                            pageSize={PAGE}
+                                            onPageChange={p => void loadPage(selected, p, statusFilter)}
+                                            label="书签列表分页"
+                                        />
+                                    )}
+                                </div>
+                            )}
+
+                            {/* D54 最近自动归位：与列表容器平级——旧实现嵌在容器内，盒空（待处理全部归位完）
                         时 items=0 走 EmptyState 分支，历史区整块跟着消失（用户反馈「历史记录又看不到了」的根因）。
                         mx-2 = 对齐行盒缩进（与行 hover 背景左右缘齐平）；data-marquee-skip 防框选误伤 */}
-                    {inboxNode && selected === inboxNode.id && !searching && placedRows && (placedRows.length > 0 || placedError) && (
-                        <div className="bg-muted/40 mx-2 mt-3 rounded-xl px-4 py-2.5" data-marquee-skip>
-                            <h3 className="text-muted-foreground mb-1 text-[11px] font-medium">最近自动归位</h3>
-                            {placedError && <p className="text-muted-foreground mb-2 text-xs" role="status">{placedError}</p>}
-                            <ul aria-busy={placedLoading}>
-                                {placedRows.map((p, index) => (
-                                    <Fragment key={p.bookmark_id}>
-                                    <li className="data-row flex items-center gap-2.5 rounded-lg px-1 py-1.5 text-[13px]">
-                                        <a
-                                            href={p.url_canonical}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="min-w-0 flex-1 truncate underline-offset-2 hover:text-primary hover:underline"
-                                        >
-                                            {p.title}
-                                        </a>
-                                        {/* D91：转资料条目去向显示「资料库」；普通归位显示目录名 */}
-                                        {p.materialized === 1 ? (
-                                            <span className="shrink-0 text-xs">
-                                                →「<span className="font-medium">资料库</span>」
-                                            </span>
-                                        ) : (
-                                            p.folder_name && (
-                                                <span className="shrink-0 text-xs">
-                                                    →「<span className="font-medium">{p.folder_name}</span>」
-                                                </span>
-                                            )
+                            {inboxNode &&
+                                selected === inboxNode.id &&
+                                !searching &&
+                                placedRows &&
+                                (placedRows.length > 0 || placedError) && (
+                                    <div className="bg-muted/40 mx-2 mt-3 rounded-xl px-4 py-2.5" data-marquee-skip>
+                                        <h3 className="text-muted-foreground mb-1 text-[11px] font-medium">
+                                            最近自动归位
+                                        </h3>
+                                        {placedError && (
+                                            <p className="text-muted-foreground mb-2 text-xs" role="status">
+                                                {placedError}
+                                            </p>
                                         )}
-                                        {p.materialized !== 1 && p.reason && (
-                                            <span className="text-muted-foreground shrink-0 text-[11px]">{p.reason}</span>
-                                        )}
-                                        {p.materialized === 1 && p.convert_version_id ? (
-                                            <Button
-                                                variant="ghost"
-                                                size="xs"
-                                                disabled={undoingConvert}
-                                                aria-label={`撤销自动转资料：${p.title}`}
-                                                title="恢复为书签（资料保留；启用同步的设备会重建节点）"
-                                                onClick={() => void undoConvert(p.convert_version_id!)}
-                                            >
-                                                撤销
-                                            </Button>
-                                        ) : p.version_id ? (
-                                            <Button
-                                                variant="ghost"
-                                                size="xs"
-                                                disabled={undoingConvert}
-                                                aria-label={`撤销…（${p.title}）`}
-                                                title="归位记入版本历史，可精确撤销这一次"
-                                                onClick={activateHistory}
-                                            >
-                                                撤销…
-                                            </Button>
-                                        ) : null}
-                                    </li>
-                                    {index < placedRows.length - 1 && <li aria-hidden="true" className="border-border/40 mx-1 border-t" />}
-                                    </Fragment>
-                                ))}
-                            </ul>
-                            <NumberedPagination
-                                label="收纳盒归位记录分页"
-                                page={placedPage}
-                                pageSize={PLACED_PAGE_SIZE}
-                                total={placedTotal}
-                                disabled={placedLoading || undoingConvert}
-                                onPageChange={setPlacedPage}
-                            />
-                        </div>
-                    )}
+                                        <ul aria-busy={placedLoading}>
+                                            {placedRows.map((p, index) => (
+                                                <Fragment key={p.bookmark_id}>
+                                                    <li className="data-row flex items-center gap-2.5 rounded-lg px-1 py-1.5 text-[13px]">
+                                                        <a
+                                                            href={p.url_canonical}
+                                                            target="_blank"
+                                                            rel="noreferrer"
+                                                            className="min-w-0 flex-1 truncate underline-offset-2 hover:text-primary hover:underline"
+                                                        >
+                                                            {p.title}
+                                                        </a>
+                                                        {/* D91：转资料条目去向显示「资料库」；普通归位显示目录名 */}
+                                                        {p.materialized === 1 ? (
+                                                            <span className="shrink-0 text-xs">
+                                                                →「<span className="font-medium">资料库</span>」
+                                                            </span>
+                                                        ) : (
+                                                            p.folder_name && (
+                                                                <span className="shrink-0 text-xs">
+                                                                    →「
+                                                                    <span className="font-medium">{p.folder_name}</span>
+                                                                    」
+                                                                </span>
+                                                            )
+                                                        )}
+                                                        {p.materialized !== 1 && p.reason && (
+                                                            <span className="text-muted-foreground shrink-0 text-[11px]">
+                                                                {p.reason}
+                                                            </span>
+                                                        )}
+                                                        {p.materialized === 1 && p.convert_version_id ? (
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="xs"
+                                                                disabled={undoingConvert}
+                                                                aria-label={`撤销自动转资料：${p.title}`}
+                                                                title="恢复为书签（资料保留；启用同步的设备会重建节点）"
+                                                                onClick={() => void undoConvert(p.convert_version_id!)}
+                                                            >
+                                                                撤销
+                                                            </Button>
+                                                        ) : p.version_id ? (
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="xs"
+                                                                disabled={undoingConvert}
+                                                                aria-label={`撤销…（${p.title}）`}
+                                                                title="归位记入版本历史，可精确撤销这一次"
+                                                                onClick={activateHistory}
+                                                            >
+                                                                撤销…
+                                                            </Button>
+                                                        ) : null}
+                                                    </li>
+                                                    {index < placedRows.length - 1 && (
+                                                        <li
+                                                            aria-hidden="true"
+                                                            className="border-border/40 mx-1 border-t"
+                                                        />
+                                                    )}
+                                                </Fragment>
+                                            ))}
+                                        </ul>
+                                        <NumberedPagination
+                                            label="收纳盒归位记录分页"
+                                            page={placedPage}
+                                            pageSize={PLACED_PAGE_SIZE}
+                                            total={placedTotal}
+                                            disabled={placedLoading || undoingConvert}
+                                            onPageChange={setPlacedPage}
+                                        />
+                                    </div>
+                                )}
                         </>
                     )}
                 </div>
@@ -2523,7 +2920,10 @@ export function Library() {
                     className="bg-popover text-popover-foreground shadow-lg z-50 fixed min-w-[184px] rounded-xl border p-1"
                     style={{
                         left: Math.min(folderCtx.x, window.innerWidth - 202),
-                        top: Math.min(folderCtx.y, window.innerHeight - (folderCtx.folder.is_system_inbox === 1 ? 130 : 320)),
+                        top: Math.min(
+                            folderCtx.y,
+                            window.innerHeight - (folderCtx.folder.is_system_inbox === 1 ? 130 : 320),
+                        ),
                     }}
                     onMouseDown={e => {
                         // 同 D52：阻止冒泡到 window 的关闭监听，否则菜单先卸载、点击落空
@@ -2612,7 +3012,12 @@ export function Library() {
                         <DialogClose asChild>
                             <Btn>取消</Btn>
                         </DialogClose>
-                        <Button variant="destructive" size="sm" disabled={purgingArchived} onClick={() => void purgeArchived()}>
+                        <Button
+                            variant="destructive"
+                            size="sm"
+                            disabled={purgingArchived}
+                            onClick={() => void purgeArchived()}
+                        >
                             {purgingArchived ? <Loader2 className="animate-spin" /> : <Trash2 />} 全部删除
                         </Button>
                     </DialogFooter>
@@ -2678,7 +3083,6 @@ export function Library() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
-
 
             {/* D81 目录搬家（右键菜单入口；与树行 hover 图标共用同一弹窗） */}
             <FolderMoveDialog

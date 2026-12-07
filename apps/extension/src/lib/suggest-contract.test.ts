@@ -6,13 +6,13 @@
  * （headless 拿不到），此处以源码契约锁防路径再漂移；服务端行为由
  * apps/server/test/inbox/routes-pipeline.test.ts 覆盖。
  */
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
 
-describe("popup ↔ 服务端路径契约", () => {
-  it("即时归位建议调 /bookmarks/suggest，不存在 /pipeline/suggest 误配", () => {
-    const src = readFileSync(new URL("../../entrypoints/popup/main.tsx", import.meta.url), "utf8");
-    expect(src).toContain("'/bookmarks/suggest'");
-    expect(src).not.toContain("'/pipeline/suggest'");
-  });
-});
+describe('popup ↔ 服务端路径契约', () => {
+    it('即时归位建议调 /bookmarks/suggest，不存在 /pipeline/suggest 误配', () => {
+        const src = readFileSync(new URL('../../entrypoints/popup/main.tsx', import.meta.url), 'utf8')
+        expect(src).toContain("'/bookmarks/suggest'")
+        expect(src).not.toContain("'/pipeline/suggest'")
+    })
+})

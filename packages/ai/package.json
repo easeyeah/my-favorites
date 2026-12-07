@@ -1,21 +1,21 @@
 {
-  "name": "@mf/ai",
-  "version": "0.1.1",
-  "type": "module",
-  "exports": {
-    ".": "./src/index.ts",
-    "./llm-client": "./src/llm-client.ts"
-  },
-  "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "lint": "node ../../scripts/lint.mjs"
-  },
-  "dependencies": {
-    "@mf/shared": "workspace:*"
-  },
-  "devDependencies": {
-    "typescript": "^5.8.0",
-    "vitest": "^3.2.0"
-  }
+    "name": "@mf/ai",
+    "version": "0.1.1",
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts",
+        "./llm-client": "./src/llm-client.ts"
+    },
+    "scripts": {
+        "test": "vitest run",
+        "typecheck": "tsc --noEmit",
+        "lint": "node ../../scripts/lint.mjs"
+    },
+    "dependencies": {
+        "@mf/shared": "workspace:*"
+    },
+    "devDependencies": {
+        "typescript": "^5.8.0",
+        "vitest": "^3.2.0"
+    }
 }

@@ -26,8 +26,9 @@ export function scanReasonLabel(reason: string): string {
 
 /** D100 显式转资料失败原因 → 可读文案（前缀形态的抓取失败先人话化再查表） */
 export function convertFailText(reason: string): string {
-    if (/BodyTooLargeError/i.test(reason)) return "页面超过抓取大小上限——已用放宽预算重抓仍超限；可在浏览器打开该页让扩展捕获正文后再转"
-    if (/^crawl_failed:/i.test(reason)) return `抓取失败：${reason.slice("crawl_failed:".length, 80)}`
+    if (/BodyTooLargeError/i.test(reason))
+        return '页面超过抓取大小上限——已用放宽预算重抓仍超限；可在浏览器打开该页让扩展捕获正文后再转'
+    if (/^crawl_failed:/i.test(reason)) return `抓取失败：${reason.slice('crawl_failed:'.length, 80)}`
     return CONVERT_FAIL_TEXT[reason] ?? reason
 }
 

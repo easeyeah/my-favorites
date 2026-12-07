@@ -12,14 +12,14 @@
  *
  * 只管目录。书签列表有自己的口径（置顶优先、收藏时间倒序），不走这里。
  */
-const FOLDER_NAME_COLLATOR = new Intl.Collator("zh", { numeric: true, sensitivity: "base" });
+const FOLDER_NAME_COLLATOR = new Intl.Collator('zh', { numeric: true, sensitivity: 'base' })
 
 /** 目录名先后：负数 a 在前、正数 b 在前、0 = 名称分不出先后 */
 export function compareFolderNames(a: { name: string }, b: { name: string }): number {
-  return FOLDER_NAME_COLLATOR.compare(a.name, b.name);
+    return FOLDER_NAME_COLLATOR.compare(a.name, b.name)
 }
 
 /** 按目录名排序的副本（不改入参）；名称分不出先后时保持入参顺序 */
 export function sortFoldersByName<T extends { name: string }>(rows: readonly T[]): T[] {
-  return rows.slice().sort(compareFolderNames);
+    return rows.slice().sort(compareFolderNames)
 }

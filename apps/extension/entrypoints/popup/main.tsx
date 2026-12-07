@@ -391,8 +391,14 @@ function Popup() {
                             {versions.slice(0, 3).map(v => (
                                 <li key={v.id} className="flex items-center gap-2">
                                     <span className="min-w-0 flex-1 truncate">
-                                        {v.label === 'material_convert' ? '收入资料库' : v.kind === 'undo' ? '撤销' : v.session_id ? '整理' : '自动归位'} ·{' '}
-                                        {v.actionCount} 项 · {v.created_at.slice(5, 16).replace('T', ' ')}
+                                        {v.label === 'material_convert'
+                                            ? '收入资料库'
+                                            : v.kind === 'undo'
+                                              ? '撤销'
+                                              : v.session_id
+                                                ? '整理'
+                                                : '自动归位'}{' '}
+                                        · {v.actionCount} 项 · {v.created_at.slice(5, 16).replace('T', ' ')}
                                     </span>
                                     {v.reverted === 0 && (
                                         <button

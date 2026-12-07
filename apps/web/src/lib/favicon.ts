@@ -10,48 +10,48 @@
  * 目录的 /bookmarks 数据请求会在浏览器侧排队数秒（服务端本身 5ms）。图标是
  * 装饰资源：全局最多 2 个在途，涓流回填，把连接留给数据请求。
  */
-import { apiCall, loadConfig } from "./api";
+import { apiCall, loadConfig } from './api'
 
-const cache = new Map<string, Promise<string | null>>();
+const cache = new Map<string, Promise<string | null>>()
 
-const MAX_CONCURRENT = 2;
-let active = 0;
-const waiters: Array<() => void> = [];
+const MAX_CONCURRENT = 2
+let active = 0
+const waiters: Array<() => void> = []
 
 function acquireSlot(): Promise<void> {
-  if (active < MAX_CONCURRENT) {
-    active++;
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    waiters.push(() => {
-      active++;
-      resolve();
-    });
-  });
+    if (active < MAX_CONCURRENT) {
+        active++
+        return Promise.resolve()
+    }
+    return new Promise(resolve => {
+        waiters.push(() => {
+            active++
+            resolve()
+        })
+    })
 }
 
 function releaseSlot(): void {
-  active--;
-  waiters.shift()?.();
+    active--
+    waiters.shift()?.()
 }
 
 export function resolveSiteIcon(url: string): Promise<string | null> {
-  let p = cache.get(url);
-  if (!p) {
-    p = acquireSlot()
-      .then(() =>
-        apiCall<{ favicon_url: string | null }>(
-          loadConfig(),
-          `/favicon?url=${encodeURIComponent(url)}`,
-          undefined,
-          20_000,
-        ),
-      )
-      .then((r) => r.favicon_url)
-      .catch(() => null)
-      .finally(releaseSlot);
-    cache.set(url, p);
-  }
-  return p;
+    let p = cache.get(url)
+    if (!p) {
+        p = acquireSlot()
+            .then(() =>
+                apiCall<{ favicon_url: string | null }>(
+                    loadConfig(),
+                    `/favicon?url=${encodeURIComponent(url)}`,
+                    undefined,
+                    20_000,
+                ),
+            )
+            .then(r => r.favicon_url)
+            .catch(() => null)
+            .finally(releaseSlot)
+        cache.set(url, p)
+    }
+    return p
 }

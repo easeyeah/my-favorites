@@ -4,14 +4,14 @@
  * 找不到才轮到各路径自己的新建门槛（收纳盒 D71、整理任务 D94/D95）。
  * 本模块只回答「库内有没有现成落点」，不决定要不要新建目录。
  */
-import { stripFolderCodePrefix } from "./classify-rules";
+import { stripFolderCodePrefix } from './classify-rules'
 
 /** 候选目录的最小形状（store FolderRow / 各计划路径目录行的公共子集） */
 export interface CategoryFolderCandidate {
-  id: string;
-  name: string;
-  parent_id: string | null;
-  is_system_inbox?: number | null;
+    id: string
+    name: string
+    parent_id: string | null
+    is_system_inbox?: number | null
 }
 
 /**
@@ -19,12 +19,12 @@ export interface CategoryFolderCandidate {
  * 仍是 sort 序）——同名多行时与 findFolderByName 取到同一行（先建的在前）
  */
 export function matchFolderExact<T extends CategoryFolderCandidate>(
-  folders: readonly T[],
-  name: string,
+    folders: readonly T[],
+    name: string,
 ): T | undefined {
-  const want = name.trim();
-  if (!want) return undefined;
-  return folders.find((f) => !f.is_system_inbox && f.name === want);
+    const want = name.trim()
+    if (!want) return undefined
+    return folders.find(f => !f.is_system_inbox && f.name === want)
 }
 
 /**
@@ -32,21 +32,21 @@ export function matchFolderExact<T extends CategoryFolderCandidate>(
  * 候选集合由调用方给定——全库口径传顶级目录，范围解析（子树/兄弟）传范围内的目录。
  */
 export function matchFolderByCodePrefix<T extends CategoryFolderCandidate>(
-  folders: readonly T[],
-  name: string,
+    folders: readonly T[],
+    name: string,
 ): T | undefined {
-  const trimmed = name.trim();
-  const want = stripFolderCodePrefix(trimmed);
-  if (!want) return undefined;
-  let hit: T | undefined;
-  for (const f of folders) {
-    if (f.is_system_inbox || f.name === trimmed) continue;
-    if (stripFolderCodePrefix(f.name) === want) {
-      if (hit) return undefined; // 两个候选剥前缀后同名：歧义，不猜
-      hit = f;
+    const trimmed = name.trim()
+    const want = stripFolderCodePrefix(trimmed)
+    if (!want) return undefined
+    let hit: T | undefined
+    for (const f of folders) {
+        if (f.is_system_inbox || f.name === trimmed) continue
+        if (stripFolderCodePrefix(f.name) === want) {
+            if (hit) return undefined // 两个候选剥前缀后同名：歧义，不猜
+            hit = f
+        }
     }
-  }
-  return hit;
+    return hit
 }
 
 /**
@@ -54,14 +54,14 @@ export function matchFolderByCodePrefix<T extends CategoryFolderCandidate>(
  * 精确名（全层级）→ 顶级目录编号前缀唯一匹配。
  */
 export function matchCategoryFolderGlobally<T extends CategoryFolderCandidate>(
-  folders: readonly T[],
-  category: string,
+    folders: readonly T[],
+    category: string,
 ): T | undefined {
-  return (
-    matchFolderExact(folders, category) ??
-    matchFolderByCodePrefix(
-      folders.filter((f) => f.parent_id === null),
-      category,
+    return (
+        matchFolderExact(folders, category) ??
+        matchFolderByCodePrefix(
+            folders.filter(f => f.parent_id === null),
+            category,
+        )
     )
-  );
 }
