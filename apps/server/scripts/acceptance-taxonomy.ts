@@ -24,7 +24,7 @@ import { planWithAi, type PlanHost } from "../src/services/organize/organize-tas
 import { bookmarkGate } from "../src/services/sensitive/sensitive";
 import { SensitiveSemanticIndex } from "../src/services/sensitive/sensitive-semantic";
 import { keyForUse } from "../src/security/secret-box";
-import type { BookmarkRow, OrganizeTaskItemRow, OrganizeTaskRow } from "../src/db/store";
+import type { BookmarkRow, FolderRow, OrganizeTaskItemRow, OrganizeTaskRow } from "../src/db/store";
 
 const BOOKMARKS = process.env.TEST_BOOKMARKS ?? "/Users/liujx/Documents/bookmarks_20261116.md";
 const OLLAMA = process.env.TEST_OLLAMA ?? "http://127.0.0.1:11434";
@@ -406,7 +406,23 @@ async function main(): Promise<void> {
     } catch (err) {
       console.error("[audit] 评审调用失败：", String(err).slice(0, 300));
     }
-    const report = { ...summary, items: itemRows, audit, auditRaw: audit ?? null };
+    // 抽检工具需要一份「现有目录路径」清单，才能把「期望落点」标成复用现有目录还是新建。
+    const folders = env.store.listFolders();
+    const folderById = new Map(folders.map((f) => [f.id, f] as const));
+    const pathOf = (id: string, seen = new Set<string>()): string => {
+      if (seen.has(id)) return "";
+      seen.add(id);
+      const f = folderById.get(id);
+      if (!f) return "";
+      const parent = f.parent_id ? pathOf(f.parent_id, seen) : "";
+      return parent ? `${parent} / ${f.name}` : f.name;
+    };
+    const folderPaths = folders
+      .filter((f: FolderRow) => f.is_system_inbox !== 1)
+      .map((f: FolderRow) => pathOf(f.id))
+      .filter(Boolean)
+      .sort((a: string, b: string) => a.localeCompare(b, "zh-CN"));
+    const report = { ...summary, folders: folderPaths, items: itemRows, audit, auditRaw: audit ?? null };
     writeFileSync(OUT, JSON.stringify(report, null, 2));
     console.log(`\n[acceptance] 报告写入 ${OUT}`);
     if (audit) console.log("[audit] 结果：", JSON.stringify(audit));

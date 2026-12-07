@@ -29,6 +29,8 @@ interface Report {
   planned?: number;
   topLevelCount?: number;
   generatedAt?: string;
+  /** 现有目录路径清单（acceptance-taxonomy 新报告会带；旧报告缺失时从抽样条目回退） */
+  folders?: string[];
   items?: ReportItem[];
 }
 
@@ -51,6 +53,14 @@ const SENSITIVE_RE =
 const isSensitive = (it: ReportItem): boolean =>
   [it.category, it.path, it.title, it.url].some((s) => SENSITIVE_RE.test(s ?? ""));
 
+const normPath = (s: unknown): string =>
+  String(s ?? "")
+    .split("/")
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .join(" / ");
+const currentPathOf = (it: ReportItem): string =>
+  normPath(it.path) || [it.category, it.subcategory].map((x) => String(x ?? "").trim()).filter(Boolean).join(" / ");
 const items = report.items.filter(
   (it) =>
     it &&
@@ -102,6 +112,11 @@ const order = new Map(categories.map((c, i) => [c.name, i] as const));
 sample.sort((a, b) => (order.get(a.category) ?? 0) - (order.get(b.category) ?? 0));
 
 const runId = `spotcheck-${(report.generatedAt ?? new Date().toISOString()).slice(0, 19)}-${seed}`;
+/** 期望落点候选：报告自带的全库目录 + 抽样条目的当前路径（旧报告没有 folders 时仍可用） */
+const folderCatalog = [...new Set([...(report.folders ?? []), ...items.map(currentPathOf)])]
+  .map(normPath)
+  .filter((p) => p.length > 0)
+  .sort((a, b) => a.localeCompare(b, "zh-CN"));
 const payload = {
   meta: {
     source: report.source ?? "",
@@ -118,6 +133,7 @@ const payload = {
     totalItems: report.items.length,
     sampled: sample.length,
   },
+  folders: folderCatalog,
   categories,
   items: sample,
 };
@@ -167,6 +183,13 @@ const html = `<!doctype html>
   .actions button { border:1px solid var(--line); background:var(--card); border-radius:8px; padding:6px 14px; cursor:pointer; font-size:13px; }
   .actions button.ok:hover, .actions button.ok[aria-pressed="true"] { background:#f0fdf4; border-color:var(--ok); color:var(--ok); }
   .actions button.no:hover, .actions button.no[aria-pressed="true"] { background:#fef2f2; border-color:var(--no); color:var(--no); }
+  .fix { margin-top:10px; padding:10px 12px; background:var(--soft); border-radius:8px; display:grid; gap:8px; }
+  .fix[hidden] { display:none; }
+  .fix label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
+  .fix input { width:100%; border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; color:var(--fg); background:var(--card); }
+  .fix input:focus { outline:2px solid #c7d2fe; border-color:var(--primary); }
+  .fix-hint { color:var(--muted); font-size:12px; }
+  .fix-hint.new { color:var(--primary); }
   .empty { color:var(--muted); text-align:center; padding:40px 0; }
   .note { color:var(--muted); font-size:12px; margin-top:20px; }
   .done { text-align:center; padding:16px; color:var(--muted); }
@@ -192,9 +215,11 @@ const html = `<!doctype html>
   <div class="toolbar">
     <label><input type="checkbox" id="onlyUnvoted" /> 只看未评</label>
     <span>快捷键：数字 1 = 合理，2 = 不合理（作用于当前筛选下第一条未评）</span>
+    <span>👎 后填写期望落点：可选择现有目录，也可直接输入新路径。</span>
   </div>
 
   <div class="list" id="list"></div>
+  <datalist id="folder-options"></datalist>
   <div class="note">
     这是本地抽检工具：数据只嵌入本文件、投票只存浏览器 localStorage，不会上传。
     敏感/成人分类已剔除（本次剔除 <b id="excluded"></b> 条）。
@@ -202,7 +227,7 @@ const html = `<!doctype html>
 </div>
 <script>
 const DATA = ${json};
-const KEY = "mf-spotcheck-v1:" + DATA.meta.runId;
+const KEY = "mf-spotcheck-v2:" + DATA.meta.runId;
 let votes = {};
 try { votes = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (e) { votes = {}; }
 let filter = "all";
@@ -211,6 +236,10 @@ let onlyUnvoted = false;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const hostOf = (u) => { try { return new URL(u).hostname; } catch (e) { return ""; } };
+const normPath = (s) => String(s ?? "").split("/").map((x) => x.trim()).filter(Boolean).join(" / ");
+const currentPathOf = (it) => normPath(it.path) || [it.category, it.subcategory].map((x) => String(x ?? "").trim()).filter(Boolean).join(" / ");
+const KNOWN = new Set((DATA.folders || []).map(normPath));
+const byId = new Map(DATA.items.map((it) => [it.id, it]));
 
 function wilson(ok, no) {
   const n = ok + no;
@@ -223,9 +252,23 @@ function wilson(ok, no) {
 }
 
 function save() { try { localStorage.setItem(KEY, JSON.stringify(votes)); } catch (e) {} }
-
+function voteOf(id) {
+  const x = votes[id];
+  if (x === 1 || x === 0) return { v: x, path: "", note: "" };
+  if (x && typeof x === "object" && (x.v === 1 || x.v === 0)) return { v: x.v, path: String(x.path || ""), note: String(x.note || "") };
+  return null;
+}
+function setVote(id, v, path, note) { votes[id] = { v: v, path: String(path || ""), note: String(note || "") }; }
+function expectedOf(it, vote) {
+  if (!vote) return null;
+  const cur = currentPathOf(it);
+  if (vote.v === 1) return { path: cur, mode: "current" };
+  const p = normPath(vote.path);
+  if (!p) return null;
+  return { path: p, mode: KNOWN.has(p) ? "existing" : "new" };
+}
 function visibleItems() {
-  return DATA.items.filter((it) => (filter === "all" || it.category === filter) && (!onlyUnvoted || votes[it.id] === undefined));
+  return DATA.items.filter((it) => (filter === "all" || it.category === filter) && (!onlyUnvoted || !voteOf(it.id)));
 }
 
 function renderMeta() {
@@ -234,14 +277,26 @@ function renderMeta() {
 }
 
 function renderStats() {
-  let ok = 0, no = 0;
-  for (const it of DATA.items) { if (votes[it.id] === 1) ok++; else if (votes[it.id] === 0) no++; }
+  let ok = 0, no = 0, corrected = 0;
+  const newFolders = new Set();
+  for (const it of DATA.items) {
+    const vote = voteOf(it.id);
+    if (!vote) continue;
+    if (vote.v === 1) ok++;
+    else {
+      no++;
+      const e = expectedOf(it, vote);
+      if (e) { corrected++; if (e.mode === "new") newFolders.add(e.path); }
+    }
+  }
   const reviewed = ok + no;
   const w = wilson(ok, no);
   $("stats").innerHTML =
     '<div class="stat"><b>' + reviewed + " / " + DATA.meta.sampled + '</b><span>已评</span></div>' +
     '<div class="stat"><b style="color:var(--ok)">' + ok + '</b><span>合理</span></div>' +
     '<div class="stat"><b style="color:var(--no)">' + no + '</b><span>不合理</span></div>' +
+    '<div class="stat"><b>' + corrected + '</b><span>已标期望</span></div>' +
+    '<div class="stat"><b>' + newFolders.size + '</b><span>新目录</span></div>' +
     '<div class="stat"><b>' + (w ? w.pct + "%" : "—") + '</b><span>' + (w ? "认可率 ±" + w.half + "%" : "评满后显示") + '</span></div>';
   $("progress").style.width = DATA.meta.sampled ? (reviewed / DATA.meta.sampled * 100) + "%" : "0";
 }
@@ -258,11 +313,18 @@ function renderChips() {
   }
 }
 
+function fixHint(path) {
+  const p = normPath(path);
+  if (!p) return "未填期望落点：导出后只能看到判错，无法用于调优。";
+  return (KNOWN.has(p) ? "现有目录：" : "新目录（导出时标记为 new）：") + p;
+}
+
 function renderList() {
   const list = visibleItems();
   if (list.length === 0) { $("list").innerHTML = '<div class="empty">这一类没有待评条目 🎉</div>'; return; }
   $("list").innerHTML = list.map((it) => {
-    const v = votes[it.id];
+    const vote = voteOf(it.id);
+    const v = vote ? vote.v : null;
     const cls = v === 1 ? " voted-ok" : v === 0 ? " voted-no" : "";
     return '<div class="card' + cls + '" data-id="' + esc(it.id) + '">' +
       "<h3>" + esc(it.title || "(无标题)") + "</h3>" +
@@ -274,35 +336,67 @@ function renderList() {
       '<div class="actions">' +
       '<button class="ok" data-vote="1" aria-pressed="' + (v === 1) + '">👍 合理</button>' +
       '<button class="no" data-vote="0" aria-pressed="' + (v === 0) + '">👎 不合理</button>' +
+      "</div>" +
+      '<div class="fix" data-fix="' + esc(it.id) + '"' + (v === 0 ? "" : " hidden") + ">" +
+      '<label>期望落点（可搜索现有目录，也可直接输入新路径）<input class="fix-path" list="folder-options" value="' + esc(vote ? vote.path : "") + '" placeholder="例如：技术开发 / 前端 / 组件库"></label>' +
+      '<label>备注（可选）<input class="fix-note" value="' + esc(vote ? vote.note : "") + '" placeholder="例如：应该归到前端组件库"></label>' +
+      '<div class="fix-hint">' + esc(fixHint(vote ? vote.path : "")) + "</div>" +
       "</div></div>";
   }).join("");
   for (const card of $("list").querySelectorAll(".card")) {
     const id = card.getAttribute("data-id");
+    const it = byId.get(id);
+    const fix = card.querySelector(".fix");
+    const pathInput = card.querySelector(".fix-path");
+    const noteInput = card.querySelector(".fix-note");
+    const hint = card.querySelector(".fix-hint");
+    const refreshHint = () => {
+      hint.textContent = fixHint(pathInput.value);
+      hint.className = "fix-hint" + (normPath(pathInput.value) && !KNOWN.has(normPath(pathInput.value)) ? " new" : "");
+    };
+    pathInput.oninput = () => {
+      setVote(id, 0, pathInput.value, noteInput.value);
+      save(); refreshHint(); renderStats();
+    };
+    noteInput.oninput = () => {
+      setVote(id, 0, pathInput.value, noteInput.value);
+      save(); renderStats();
+    };
     for (const btn of card.querySelectorAll("button[data-vote]")) {
       btn.onclick = () => {
-        votes[id] = Number(btn.getAttribute("data-vote"));
+        const n = Number(btn.getAttribute("data-vote"));
+        const prev = voteOf(id);
+        setVote(id, n, n === 1 ? "" : (prev ? prev.path : ""), n === 1 ? "" : (prev ? prev.note : ""));
         save(); renderStats();
-        if (onlyUnvoted) renderList();
-        else {
-          const v = votes[id];
-          card.className = "card" + (v === 1 ? " voted-ok" : v === 0 ? " voted-no" : "");
-          for (const b of card.querySelectorAll("button[data-vote]")) b.setAttribute("aria-pressed", String(Number(b.getAttribute("data-vote")) === v));
-        }
+        // 判错时不立刻从「只看未评」里移除：否则没机会填期望落点。
+        if (onlyUnvoted && n === 1) { renderList(); return; }
+        card.className = "card" + (n === 1 ? " voted-ok" : n === 0 ? " voted-no" : "");
+        for (const b of card.querySelectorAll("button[data-vote]")) b.setAttribute("aria-pressed", String(Number(b.getAttribute("data-vote")) === n));
+        fix.hidden = n !== 0;
+        if (n === 0) { pathInput.value = prev ? prev.path : ""; noteInput.value = prev ? prev.note : ""; refreshHint(); pathInput.focus(); }
+        else { pathInput.value = ""; noteInput.value = ""; refreshHint(); }
       };
     }
+    refreshHint();
   }
 }
 
 $("onlyUnvoted").onchange = (e) => { onlyUnvoted = e.target.checked; renderList(); };
 $("reset").onclick = () => {
-  if (!confirm("清空本页所有投票？")) return;
+  if (!confirm("清空本页所有投票与期望落点？")) return;
   votes = {}; save(); renderStats(); renderList();
 };
 $("export").onclick = () => {
-  const rows = DATA.items.map((it) => ({ ...it, vote: votes[it.id] === undefined ? null : votes[it.id] }));
+  const rows = DATA.items.map((it) => {
+    const vote = voteOf(it.id);
+    const cur = currentPathOf(it);
+    return { ...it, current_path: cur, vote: vote ? vote.v : null, expected: expectedOf(it, vote), note: vote ? vote.note : "" };
+  });
   const ok = rows.filter((r) => r.vote === 1).length, no = rows.filter((r) => r.vote === 0).length;
+  const corrected = rows.filter((r) => r.vote === 0 && r.expected).length;
+  const newFolders = [...new Set(rows.filter((r) => r.expected && r.expected.mode === "new").map((r) => r.expected.path))];
   const w = wilson(ok, no);
-  const out = { meta: DATA.meta, summary: { reviewed: ok + no, ok, no, approval: w }, items: rows };
+  const out = { meta: DATA.meta, summary: { reviewed: ok + no, ok, no, approval: w, corrected, newFolders }, folders: DATA.folders || [], items: rows };
   const blob = new Blob([JSON.stringify(out, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -313,11 +407,12 @@ $("export").onclick = () => {
 document.addEventListener("keydown", (e) => {
   if (e.key !== "1" && e.key !== "2") return;
   if (["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
-  const first = visibleItems().find((it) => votes[it.id] === undefined);
+  const first = visibleItems().find((it) => !voteOf(it.id));
   if (!first) return;
-  votes[first.id] = e.key === "1" ? 1 : 0; save(); renderStats(); renderList();
+  setVote(first.id, e.key === "1" ? 1 : 0, "", ""); save(); renderStats(); renderList();
 });
 
+$("folder-options").innerHTML = (DATA.folders || []).map((p) => '<option value="' + esc(p) + '"></option>').join("");
 renderMeta(); renderStats(); renderChips(); renderList();
 </script>
 </body>
