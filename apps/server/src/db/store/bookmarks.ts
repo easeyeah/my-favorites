@@ -1,0 +1,475 @@
+import { newId, now } from '../connection'
+import { type BookmarkRow, INVALID_SUSPECT_COND, INVALID_DEAD_COND, INVALID_BASE_WHERE } from './rows'
+import type { Store } from '../store'
+
+export const bookmarksMethods = {
+    // ---------- bookmarks ----------
+    getBookmark(this: Store, id: string): BookmarkRow | undefined {
+        return this.db.prepare('SELECT * FROM bookmarks WHERE id = ?').get(id) as BookmarkRow | undefined
+    },
+
+    findByCanonical(this: Store, urlCanonical: string): BookmarkRow | undefined {
+        return this.db.prepare('SELECT * FROM bookmarks WHERE url_canonical = ?').get(urlCanonical) as
+            BookmarkRow | undefined
+    },
+
+    createBookmark(this: Store, input: {
+        folderId: string
+        urlRaw: string
+        urlCanonical: string
+        title: string
+        description?: string | null
+        faviconUrl?: string | null
+        addedAt?: string
+        /** 查重键规则版本（DEV-13；与 @mf/shared URL_KEY_RULES_VERSION 一致） */
+        urlKeyVersion?: number
+    }): BookmarkRow {
+        const row: BookmarkRow = {
+            id: newId(),
+            folder_id: input.folderId,
+            url_raw: input.urlRaw,
+            url_canonical: input.urlCanonical,
+            title: input.title,
+            description: input.description ?? null,
+            status: 'normal',
+            favicon_url: input.faviconUrl ?? null,
+            cover_url: null,
+            added_at: input.addedAt ?? now(),
+            last_checked_at: null,
+            pinned: 0,
+            is_private: 0,
+            created_at: now(),
+        }
+        // 收藏落库、变更日志、新入口持久候选同事务，崩溃不能留下「已收藏但永远未登记」的空窗。
+        this.db.exec('SAVEPOINT mf_create_bookmark')
+        try {
+            this.db
+                .prepare(
+                    'INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, description, status, favicon_url, cover_url, added_at, last_checked_at, pinned, created_at, url_key_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                )
+                .run(
+                    row.id,
+                    row.folder_id,
+                    row.url_raw,
+                    row.url_canonical,
+                    row.title,
+                    row.description,
+                    row.status,
+                    row.favicon_url,
+                    row.cover_url,
+                    row.added_at,
+                    row.last_checked_at,
+                    row.pinned,
+                    row.created_at,
+                    input.urlKeyVersion ?? 2,
+                )
+            // D81 R05：完整行含 DB 默认修订，端侧才能固定生成时的 baseRevision。
+            this.recordChange('bookmark', row.id, 'upsert', this.getBookmark(row.id)!)
+            if (this.getFolder(input.folderId)?.is_system_inbox === 1) this.registerMaterialCandidate(row.id)
+            this.db.exec('RELEASE mf_create_bookmark')
+            return this.getBookmark(row.id)!
+        } catch (err) {
+            this.db.exec('ROLLBACK TO mf_create_bookmark')
+            this.db.exec('RELEASE mf_create_bookmark')
+            throw err
+        }
+    },
+
+    updateBookmark(this: Store, id: string, fields: Partial<BookmarkRow>): void {
+        const before = this.getBookmark(id)
+        // 隐藏行的 FK 锚点及生命周期仅由转换/恢复内核修改；普通后台更新不能移出锚点。
+        const lifecycleCols = [
+            'id',
+            'materialized_at',
+            'materialized_from_folder_id',
+            'materialized_generation',
+            'materialized_version_id',
+        ]
+        const keys = Object.keys(fields).filter(
+            k =>
+                !lifecycleCols.includes(k) &&
+                !(before?.materialized_at && k === 'folder_id') &&
+                fields[k as keyof BookmarkRow] !== undefined,
+        )
+        if (keys.length === 0) return
+        const set = keys.map(k => `${k} = ?`).join(', ')
+        const vals = keys.map(k => fields[k as keyof BookmarkRow] as string | number | null)
+        this.db.prepare(`UPDATE bookmarks SET ${set} WHERE id = ?`).run(...vals, id)
+        // A3-4 冲突检测信号：用户手动修改（标题/目录/状态/固定/私密）递增修订版本
+        const manualCols = ['title', 'folder_id', 'status', 'pinned', 'is_private', 'url_raw', 'description']
+        if (keys.some(k => manualCols.includes(k))) {
+            this.db.prepare('UPDATE bookmarks SET content_revision = content_revision + 1 WHERE id = ?').run(id)
+        }
+        // 隐藏资料更新不得发活 upsert/move（会复活浏览器节点）；materialize 携带完整新修订。
+        if (before?.materialized_at) {
+            this.recordChange('bookmark', id, 'materialize', this.getBookmark(id)!)
+            return
+        }
+        // D46 双向同步：同步相关字段的修改进变更日志（此前只 create/move/delete 有日志，
+        // 改名/置顶不会传播到浏览器侧）。folder_id 变化记 move（与 moveBookmark 同形）。
+        // D52：url_raw/description 编辑同样入日志（浏览器侧节点 URL/标题跟随）。
+        if (keys.some(k => ['title', 'status', 'pinned', 'is_private', 'url_raw', 'description'].includes(k))) {
+            const after = this.getBookmark(id)
+            if (after) this.recordChange('bookmark', id, 'upsert', after)
+        }
+        if (keys.includes('folder_id') && fields.folder_id !== undefined) {
+            const after = this.getBookmark(id)
+            // D81 复核 R05：move 载荷带 content_revision 与 url_raw——移动本身递增修订，
+            // 端侧若仍持旧修订提交后续编辑会假冲突（用户修改被回退）
+            this.recordChange('bookmark', id, 'move', {
+                from: null,
+                to: String(fields.folder_id),
+                url: after?.url_canonical,
+                url_raw: after?.url_raw,
+                title: after?.title,
+                folder_id: String(fields.folder_id),
+                content_revision: after?.content_revision ?? 0,
+            })
+        }
+    },
+
+    moveBookmark(this: Store, id: string, toFolderId: string): BookmarkRow | undefined {
+        const before = this.getBookmark(id)
+        if (!before || before.materialized_at) return undefined
+        // D46：move 变更日志由 updateBookmark(folder_id) 统一记录，此处不再重复
+        this.updateBookmark(id, { folder_id: toFolderId })
+        // D97：移动不改变两侧成员计数（计数兜底抓不到），显式置脏新旧目录原型
+        if (before.folder_id !== toFolderId) this.markPrototypesDirty([before.folder_id, toFolderId])
+        return before
+    },
+
+    deleteBookmark(this: Store, id: string, opts: { skipMirrorRemoveForDevice?: string } = {}): BookmarkRow | undefined {
+        const before = this.getBookmark(id)
+        if (!before) return undefined
+        // D44 受控镜像删除 / D46：有浏览器身份映射（A2-1）的书签入队 remove 操作。
+        // 服务端只排队；是否真的动浏览器节点由扩展端同步开关决定（默认关）。
+        // skipMirrorRemoveForDevice：浏览器→库方向的删除不回程删发起方自己。
+        // D81 §3-D-4（D80 Tier2-D）：已同步设备停发镜像 ops——删除由同步引擎 pull 收敛，
+        // 镜像 remove 与引擎两套机制搬同一节点是回环/竞态病灶；mirrorGuard 时间窗随之退役。
+        for (const ident of this.identitiesForApp(id)) {
+            if (opts.skipMirrorRemoveForDevice && ident.device_id === opts.skipMirrorRemoveForDevice) continue
+            if (this.deviceSyncEnabled(ident.device_id)) continue
+            this.enqueueBrowserOpIdempotent({
+                deviceId: ident.device_id,
+                op: 'remove',
+                browserBookmarkId: ident.browser_bookmark_id,
+                payload: { url: before.url_canonical, title: before.title },
+            })
+        }
+        this.db.prepare('DELETE FROM content_cache WHERE bookmark_id = ?').run(id)
+        this.db.prepare('DELETE FROM bookmarks WHERE id = ?').run(id)
+        this.recordChange('bookmark', id, 'delete', {
+            url: before.url_canonical,
+            title: before.title,
+            folder_id: before.folder_id,
+        })
+        return before
+    },
+
+    /**
+     * 清空全部已归档书签（D108 追加；用户显式发起——管理台「清空归档」按钮 + 强二次确认，
+     * 红线③不受影响：自动/AI 永不调用）。逐条走 deleteBookmark 内核（浏览器镜像 remove 入队、
+     * 变更日志、镜像开关与 skip 语义全部一致），快照行随书签一并移除（文件沿用既有孤儿现状）。
+     */
+    purgeArchived(this: Store): { deleted: number; freedSnapshots: number } {
+        const rows = this.db
+            .prepare(
+                "SELECT id FROM bookmarks WHERE status = 'archived' AND archived_into IS NULL AND materialized_at IS NULL",
+            )
+            .all() as Array<{ id: string }>
+        let deleted = 0
+        let freedSnapshots = 0
+        const freeSnap = this.db.prepare('DELETE FROM snapshot WHERE bookmark_id = ?')
+        for (const { id } of rows) {
+            freedSnapshots += Number(freeSnap.run(id).changes)
+            if (this.deleteBookmark(id)) deleted++
+        }
+        return { deleted, freedSnapshots }
+    },
+
+    /** D46 首次对齐：本设备全部身份映射 + 应用侧书签是否仍存在（孤儿映射=库已删，浏览器侧待清） */
+    identitiesWithState(this: Store, deviceId: string): Array<{
+        browser_bookmark_id: string
+        app_bookmark_id: string
+        app_exists: boolean
+        materialized: number
+        url_raw: string | null
+    }> {
+        return this.db
+            .prepare(
+                `SELECT i.browser_bookmark_id, i.app_bookmark_id,
+              (b.id IS NOT NULL AND b.materialized_at IS NULL AND b.archived_into IS NULL) AS app_exists,
+              CASE WHEN b.materialized_at IS NOT NULL THEN 1 ELSE 0 END AS materialized,
+              b.url_raw
+       FROM bookmark_identity i LEFT JOIN bookmarks b ON b.id = i.app_bookmark_id
+       WHERE i.device_id = ?`,
+            )
+            .all(deviceId) as unknown as Array<{
+            browser_bookmark_id: string
+            app_bookmark_id: string
+            app_exists: boolean
+            materialized: number
+            url_raw: string | null
+        }>
+    },
+
+    listBookmarks(this: Store, filter?: {
+        folderId?: string
+        /** D89：子树范围（IN 查询，目录级整理/资料扫描用；与 folderId 互斥选择） */
+        folderIds?: string[]
+        status?: string
+        siteType?: string
+        hasSnapshot?: boolean
+        /** D104："all" = 全库无截断（整理/查重这类承诺全库的操作专用）；缺省 1000 供分页列表 */
+        limit?: number | 'all'
+        offset?: number
+    }): BookmarkRow[] {
+        const conds: string[] = []
+        const args: (string | number)[] = []
+        if (filter?.folderId) {
+            conds.push('folder_id = ?')
+            args.push(filter.folderId)
+        }
+        if (filter?.folderIds && filter.folderIds.length > 0) {
+            const ids = filter.folderIds.slice(0, 500)
+            // 极端子树（>500 目录）截断保护 SQL 变量上限——超出的深层分支本轮不进作用域，下轮续扫
+            if (filter.folderIds.length > 500) {
+                console.warn(`[listBookmarks] folderIds truncated 500/${filter.folderIds.length}`)
+            }
+            conds.push(`folder_id IN (${ids.map(() => '?').join(',')})`)
+            args.push(...ids)
+        }
+        // 疑似失效：未被确认失效、抓取被 403 反爬拦截（保守规则仅标注，见功能文档 D 系列）
+        const wantSuspect = filter?.status === 'suspect'
+        // D108：「失效」页合并视图（确认失效在前、疑似在后）——一条查询一次取，列表才能真正翻页
+        // （此前 web 各取 200 条硬拼、无翻页：597 条疑似只能看到 200 条）
+        const wantInvalid = filter?.status === 'invalid'
+        const joined = wantSuspect || wantInvalid
+        if (wantInvalid) {
+            conds.push(`(${INVALID_DEAD_COND} OR ${INVALID_SUSPECT_COND})`)
+        } else if (wantSuspect) {
+            conds.push(INVALID_SUSPECT_COND)
+        } else if (filter?.status) {
+            conds.push('status = ?')
+            args.push(filter.status)
+        }
+        // 站点类型 / 有快照筛选（原型 11；与 suspect 探测路径不同 SQL 形态，互斥使用）
+        if (!joined && filter?.siteType) {
+            conds.push('site_type = ?')
+            args.push(filter.siteType)
+        }
+        if (!joined && filter?.hasSnapshot) {
+            conds.push('id IN (SELECT bookmark_id FROM snapshot)')
+        }
+        const where = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
+        const limit = filter?.limit ?? 1000
+        // 追加 id 保证分页稳定排序（同 added_at 时不错位）；A3-5：软归档书签不出现在常规列表
+        const offset = filter?.offset ?? 0
+        // D104：limit="all" 不拼 LIMIT/OFFSET——全库操作（整理/查重/合并）不允许静默窗口
+        const page = filter?.limit === 'all' ? '' : ` LIMIT ${limit} OFFSET ${offset}`
+        const sql = joined
+            ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE} ORDER BY ${wantInvalid ? "(b.status = 'dead') DESC, " : ''}b.pinned DESC, b.added_at DESC, b.id${page}`
+            : `SELECT * FROM bookmarks ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL ORDER BY pinned DESC, added_at DESC, id${page}`
+        return this.db.prepare(sql).all(...args) as unknown as BookmarkRow[]
+    },
+
+    /**
+     * D127：手工批量移动 = 一次事务 + 一条可整批撤销的 organize_version。
+     * 逐条 no-op/不存在跳过；目标目录必须存在且非系统收纳盒。
+     */
+    batchMoveBookmarks(this: Store, ids: string[], toFolderId: string): { moved: number; versionId: string | null } {
+        const target = this.getFolder(toFolderId)
+        if (!target || target.is_system_inbox === 1) throw new Error('invalid_target_folder')
+        const actions: unknown[] = []
+        this.db.exec('SAVEPOINT mf_batch_move')
+        try {
+            for (const id of [...new Set(ids)]) {
+                const before = this.getBookmark(id)
+                if (!before || before.folder_id === toFolderId || before.archived_into) continue
+                this.storeMoveWithinBatch(id, toFolderId)
+                actions.push({
+                    type: 'move',
+                    bookmarkId: id,
+                    fromFolderId: before.folder_id,
+                    toFolderId,
+                    revisionAfter: this.getBookmark(id)?.content_revision ?? 1,
+                })
+            }
+            const versionId =
+                actions.length > 0 ? this.saveVersion(null, actions, { label: `批量移动 ${actions.length} 条` }) : null
+            this.db.exec('RELEASE mf_batch_move')
+            return { moved: actions.length, versionId }
+        } catch (err) {
+            this.db.exec('ROLLBACK TO mf_batch_move')
+            this.db.exec('RELEASE mf_batch_move')
+            throw err
+        }
+    },
+
+    storeMoveWithinBatch(this: Store, id: string, toFolderId: string): void {
+        this.moveBookmark(id, toFolderId)
+    },
+
+    /**
+     * 关键词搜索。DEV-02：默认排除私密与软归档（所有读入口一致边界）；
+     * includePrivate 仅限已鉴权管理面的显式开关（X-MF-Private），公开入口永不传入。
+     */
+    search(this: Store, q: string, limit = 50, opts: { includePrivate?: boolean } = {}): BookmarkRow[] {
+        const like = `%${q.replace(/[%_]/g, '')}%`
+        const privacyCond = opts.includePrivate ? '' : ' AND b.is_private = 0'
+        return this.db
+            .prepare(
+                `SELECT DISTINCT b.* FROM bookmarks b
+         LEFT JOIN content_cache c ON c.bookmark_id = b.id
+         WHERE b.archived_into IS NULL AND b.materialized_at IS NULL${privacyCond} AND (b.title LIKE ? OR b.url_canonical LIKE ? OR IFNULL(b.description,'') LIKE ? OR IFNULL(c.l2_text,'') LIKE ?)
+         LIMIT ?`,
+            )
+            .all(like, like, like, like, limit) as unknown as BookmarkRow[]
+    },
+
+    /** 「失效」页实时计数：与 listBookmarks({ status: "invalid" }) 同口径同范围（folderId = 该目录的直属书签） */
+    countInvalid(this: Store, folderId?: string): { dead: number; suspect: number } {
+        const row = this.db
+            .prepare(
+                `SELECT SUM(${INVALID_DEAD_COND}) AS dead, SUM(${INVALID_SUSPECT_COND}) AS suspect
+         FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id
+         WHERE ${INVALID_BASE_WHERE}${folderId ? ' AND b.folder_id = ?' : ''}`,
+            )
+            .get(...(folderId ? [folderId] : [])) as { dead: number | null; suspect: number | null }
+        return { dead: row.dead ?? 0, suspect: row.suspect ?? 0 }
+    },
+
+    /**
+     * 一键归档范围内的全部确认失效书签（D108；用户显式点击，软归档可恢复）。按**当下库里的状态**取数，
+     * 不依赖检测报告快照；逐条走 updateBookmark 内核（修订递增 + 变更日志，与单条归档完全一致），整体一个事务。
+     */
+    archiveDead(this: Store, folderId?: string): number {
+        this.db.exec('BEGIN')
+        try {
+            const rows = this.db
+                .prepare(
+                    `SELECT b.id FROM bookmarks b WHERE ${INVALID_DEAD_COND} AND ${INVALID_BASE_WHERE}${folderId ? ' AND b.folder_id = ?' : ''} ORDER BY b.added_at DESC, b.id`,
+                )
+                .all(...(folderId ? [folderId] : [])) as Array<{ id: string }>
+            for (const { id } of rows) this.updateBookmark(id, { status: 'archived' })
+            this.db.exec('COMMIT')
+            return rows.length
+        } catch (err) {
+            this.db.exec('ROLLBACK')
+            throw err
+        }
+    },
+
+    countBookmarks(this: Store): { total: number; dead: number; suspect: number } {
+        const row = this.db
+            .prepare(
+                "SELECT COUNT(*) as total, SUM(status='dead') as dead, SUM(status='suspect') as suspect FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL",
+            )
+            .get() as { total: number; dead: number | null; suspect: number | null }
+        return { total: row.total, dead: row.dead ?? 0, suspect: row.suspect ?? 0 }
+    },
+
+    /** D73 迁移回灌：目录按导出原样直插（保留原 id；已存在跳过，sort 用时间片保持导入顺序） */
+    insertImportedFolder(this: Store, f: {
+        id: string
+        parent_id: string | null
+        name: string
+        source?: string
+        is_system_inbox?: number
+    }): void {
+        if (this.getFolder(f.id)) return
+        this.db
+            .prepare(
+                'INSERT OR IGNORE INTO folders (id, parent_id, name, sort, source, is_system_inbox, created_at) VALUES (?,?,?,?,?,?,?)',
+            )
+            .run(f.id, f.parent_id, f.name, Date.now() % 1e9, f.source ?? 'imported', f.is_system_inbox ?? 0, now())
+    },
+
+    /** D73 迁移回灌：书签按导出原样直插（保留原 id/时间；主键或约束冲突 = 已存在，返回 false 由调用方计 skipped） */
+    insertImportedBookmark(this: Store, b: {
+        id: string
+        folder_id: string
+        url_raw: string
+        url_canonical: string
+        title: string
+        description: string | null
+        status: string
+        favicon_url: string | null
+        cover_url: string | null
+        added_at: string
+        last_checked_at: string | null
+        pinned: number
+        is_private: number
+        created_at: string
+    }): boolean {
+        try {
+            this.db
+                .prepare(
+                    'INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, description, status, favicon_url, cover_url, added_at, last_checked_at, pinned, is_private, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                )
+                .run(
+                    b.id,
+                    b.folder_id,
+                    b.url_raw,
+                    b.url_canonical,
+                    b.title,
+                    b.description,
+                    b.status,
+                    b.favicon_url,
+                    b.cover_url,
+                    b.added_at,
+                    b.last_checked_at,
+                    b.pinned,
+                    b.is_private,
+                    b.created_at,
+                )
+            return true
+        } catch {
+            return false
+        }
+    },
+
+    // ---------- domain_cache ----------
+    lookupDomain(this: Store, domain: string): string | undefined {
+        const row = this.db.prepare('SELECT category FROM domain_cache WHERE domain = ?').get(domain) as
+            { category: string } | undefined
+        return row?.category
+    },
+
+    bumpDomain(this: Store, domain: string, category: string): void {
+        this.db
+            .prepare(
+                'INSERT INTO domain_cache (domain, category, hits, updated_at) VALUES (?,?,1,?) ON CONFLICT(domain) DO UPDATE SET hits = hits + 1, updated_at = ?',
+            )
+            .run(domain, category, now(), now())
+    },
+
+    // ---------- D29 最常访问（应用内点击计数） ----------
+    recordBookmarkClick(this: Store, bookmarkId: string): void {
+        this.db
+            .prepare(
+                'INSERT INTO bookmark_click (bookmark_id, clicks, last_at) VALUES (?,1,?) ' +
+                    'ON CONFLICT(bookmark_id) DO UPDATE SET clicks = clicks + 1, last_at = excluded.last_at',
+            )
+            .run(bookmarkId, now())
+    },
+
+    topClickedBookmarks(this: Store, 
+        limit = 8,
+    ): Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }> {
+        return this.db
+            .prepare(
+                `SELECT b.id, b.title, b.url_canonical, b.favicon_url, c.clicks
+         FROM bookmark_click c JOIN bookmarks b ON b.id = c.bookmark_id
+         WHERE b.archived_into IS NULL AND b.materialized_at IS NULL AND b.is_private = 0 AND b.status != 'archived'
+         ORDER BY c.clicks DESC, c.last_at DESC LIMIT ?`,
+            )
+            .all(limit) as Array<{
+            id: string
+            title: string
+            url_canonical: string
+            favicon_url: string | null
+            clicks: number
+        }>
+    },
+}
