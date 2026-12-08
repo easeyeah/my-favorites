@@ -17,7 +17,7 @@ import {
     cosine,
     semanticPrototypesReady,
     semanticVerdict,
-} from './sensitive-semantic'
+} from '../domains/privacy/sensitive-semantic'
 
 describe('D124 语义第二道闸', () => {
     it('余弦：同向 / 正交 / 反向量 / 维度不一致截断', () => {

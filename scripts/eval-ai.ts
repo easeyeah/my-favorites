@@ -8,7 +8,8 @@
  * 默认只跑确定性规则引擎基线（零网络）；配置 LLM 后对同一批脱敏样本跑真实模型。
  * 通过 `EVAL_LIMIT` 控制样本数、`EVAL_MIN_PCT` 设准确率门槛（低于则 exit 1）。
  */
-import { EVAL_SAMPLE_LIBRARY, canonicalizeUrl, classifyByRules } from '@mf/shared'
+import { canonicalizeUrl, classifyByRules } from '@mf/shared'
+import { EVAL_SAMPLE_LIBRARY } from '@mf/shared/testing'
 
 const samples = EVAL_SAMPLE_LIBRARY.classify
 const limit = Number(process.env.EVAL_LIMIT ?? 40)

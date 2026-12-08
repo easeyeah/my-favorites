@@ -9,7 +9,7 @@ import {
     AUDIT_TITLE_TOKENS,
     auditSensitiveCandidate,
     REJECT_CACHE_VERSION,
-} from './sensitive-audit'
+} from '../domains/privacy/sensitive-audit'
 
 describe('auditSensitiveCandidate：四档判定', () => {
     it('词表命中 → hit（host 或标题任一命中即算）', () => {

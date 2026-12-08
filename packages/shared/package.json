@@ -4,7 +4,8 @@
     "type": "module",
     "exports": {
         ".": "./src/index.ts",
-        "./almanac": "./src/almanac.ts"
+        "./almanac": "./src/domains/widgets/almanac.ts",
+        "./testing": "./src/testing/eval-samples.ts"
     },
     "scripts": {
         "test": "vitest run",

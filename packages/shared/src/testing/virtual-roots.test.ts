@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { VIRTUAL_BOOKMARK_ROOT_TITLES, isVirtualBookmarkRootTitle, normalizeFolderPath } from './index'
+import { VIRTUAL_BOOKMARK_ROOT_TITLES, isVirtualBookmarkRootTitle, normalizeFolderPath } from '../index'
 
 describe('D55 书签树虚拟顶层（浏览器平台差异回归锁）', () => {
     it('Chrome/Edge 中英文第一层虚拟名全部识别', () => {

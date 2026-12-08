@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canonicalizeUrl, isPrivacyDomain, URL_KEY_RULES_VERSION } from './index'
+import { canonicalizeUrl, isPrivacyDomain, URL_KEY_RULES_VERSION } from '../index'
 
 describe('canonicalizeUrl（规则 v2：保守查重键）', () => {
     it('域名小写；不再强制 https、不再去 www', () => {

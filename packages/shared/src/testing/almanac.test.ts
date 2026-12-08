@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatAlmanac } from './almanac'
+import { formatAlmanac } from '../domains/widgets/almanac'
 
 describe('formatAlmanac（lunar-typescript 离线计算，口径与开发时实测输出核对）', () => {
     it('2026-11-20：十月十二 · 丙午马年 · 戊戌日', () => {

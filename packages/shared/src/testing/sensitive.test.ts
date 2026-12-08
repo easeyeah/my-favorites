@@ -9,7 +9,7 @@ import {
     matchSensitiveTitle,
     normalizeSensitiveWord,
     PRIVATE_FOLDER_NAME,
-} from './sensitive'
+} from '../domains/privacy/sensitive'
 
 describe('isSensitiveHost', () => {
     it('通用词素子串命中', () => {

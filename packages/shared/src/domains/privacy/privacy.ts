@@ -108,10 +108,25 @@ export function isPrivacyDomainUrl(url: string, patterns: string[]): boolean {
         return true // 解析不了的 URL 按隐私处理（保守）
     }
     return patterns.some(pattern => {
-        const p = pattern.toLowerCase()
+        const p = pattern.trim().toLowerCase()
         if (p.startsWith('*.')) return host.endsWith(p.slice(1))
         return host === p || host.endsWith(`.${p}`)
     })
+}
+
+export interface PrivacyDomainList {
+    patterns: string[]
+}
+
+/** 兼容旧公共入口：复用唯一的域名匹配内核，不再维护第二份实现。 */
+export function isPrivacyDomain(url: string, list: PrivacyDomainList): boolean {
+    return isPrivacyDomainUrl(url, list.patterns)
+}
+
+export const DEFAULT_PRIVACY_DOMAINS: PrivacyDomainList = {
+    patterns: ['*.bank', '*.local', 'localhost', '127.0.0.1', '10.0.0.0/8-placeholder'].filter(
+        pattern => !pattern.includes('/'),
+    ),
 }
 
 /**

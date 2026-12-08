@@ -1,6 +1,6 @@
 /** A1-1 隐私策略引擎：五动作判定 / 保守降级 / 修订版本 */
 import { describe, expect, it } from 'vitest'
-import { checkPrivacy, checkAllPrivacy, builtinPrivacyRules, isPrivacyDomainUrl } from './privacy'
+import { checkPrivacy, checkAllPrivacy, builtinPrivacyRules, isPrivacyDomainUrl } from '../domains/privacy/privacy'
 
 describe('checkPrivacy 五动作', () => {
     const rules = builtinPrivacyRules()

@@ -1,6 +1,6 @@
 /** TASK-02 样本库完整性自检：覆盖度、脱敏、无重复 */
 import { describe, expect, it } from 'vitest'
-import { canonicalizeUrl } from './url'
+import { canonicalizeUrl } from '../domains/content/url'
 import { EVAL_SAMPLE_LIBRARY, toIngestJson } from './eval-samples'
 
 describe('样本库覆盖度（TASK-02 清单）', () => {
@@ -204,7 +204,7 @@ describe('样本库脱敏红线（不提交真实隐私正文、凭据、密钥�
 
 describe('toIngestJson 导出可用性', () => {
     it('导出条目与分类样本一致且可被 ingest schema 约束', async () => {
-        const { ingestRequest } = await import('./index')
+        const { ingestRequest } = await import('../index')
         const json = toIngestJson()
         expect(json.items.length).toBe(EVAL_SAMPLE_LIBRARY.classify.length)
         const parsed = ingestRequest.safeParse(json)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compareFolderNames, sortFoldersByName } from './folder-order'
+import { compareFolderNames, sortFoldersByName } from '../domains/organize/folder-order'
 
 const names = (rows: ReadonlyArray<{ name: string }>) => rows.map(r => r.name)
 

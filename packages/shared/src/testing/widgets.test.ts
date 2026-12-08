@@ -11,7 +11,7 @@ import {
     pickIp,
     weatherCityFromIp,
     weatherIcon,
-} from './widgets'
+} from '../domains/widgets/widgets'
 
 describe('isIpv4（IP 择优逻辑依赖）', () => {
     it('v4/v6 边界', () => {

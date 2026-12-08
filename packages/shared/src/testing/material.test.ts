@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyMaterialKind, MATERIAL_ARTICLE_MIN_TEXT } from './material'
+import { classifyMaterialKind, MATERIAL_ARTICLE_MIN_TEXT } from '../domains/content/material'
 
 describe('classifyMaterialKind（D61 收藏内容三级识别）', () => {
     it('图片直链 → image（扩展名 + query/hash 形态）', () => {

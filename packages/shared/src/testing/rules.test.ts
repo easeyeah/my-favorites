@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { AUTO_MOVE_CONFIDENCE, classifyByRules, stripFolderCodePrefix } from './classify-rules'
-import { exportNetscapeHtml, parseNetscapeBookmarks } from './netscape'
+import { AUTO_MOVE_CONFIDENCE, classifyByRules, stripFolderCodePrefix } from '../domains/organize/classify-rules'
+import { exportNetscapeHtml, parseNetscapeBookmarks } from '../domains/content/netscape'
 
 describe('classifyByRules（F1.4/F1.5 零成本初判）', () => {
     it('域名映射命中 github.com', () => {

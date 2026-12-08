@@ -1,6 +1,6 @@
 /** 站点化规则信号单元测试（D30/D31，切片 B） */
 import { describe, expect, it } from 'vitest'
-import { classifySiteSignal, refineWithSummary } from './site-signal'
+import { classifySiteSignal, refineWithSummary } from '../domains/content/site-signal'
 
 describe('classifySiteSignal（站点三类规则信号）', () => {
     it('站点根/近根 → site_tool', () => {
