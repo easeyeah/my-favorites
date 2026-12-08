@@ -12,7 +12,6 @@ import {
     useMemo,
     useRef,
     useState,
-    type MouseEvent as ReactMouseEvent,
 } from 'react'
 import {
     Archive,
@@ -87,24 +86,19 @@ import { AddBookmarkDialog, MaterialScanDialog } from '@/components/library-dial
 import { InlineInput, MobileChip, MoveButton, FolderMoveDialog, FolderMoveIcon } from '@/components/library-controls'
 import { BookmarkContextMenu, FolderContextMenu, type MenuAction } from '@/components/library-menus'
 import { InboxPlacedHistory } from '@/components/library-inbox-history'
+import { LibraryHeader, LibrarySearchToolbar } from '@/components/library-page-controls'
+import { useLibraryMarquee } from '@/lib/use-library-marquee'
+import {
+    apiStatus,
+    dedupeById,
+    inboxLabel,
+    type LibraryStatusFilter,
+} from '@/lib/library-view'
 
 const PAGE = 10
-/** 状态筛选 → API status 参数。「失效」页用服务端合并视图 invalid（确认失效在前、疑似在后，可翻页，D108） */
-const apiStatus = (status: StatusFilter) => (status === 'all' ? undefined : status === 'dead' ? 'invalid' : status)
 const PLACED_PAGE_SIZE = 10
 
-// 收纳盒显示名唯一出口（E2E inbox-label.spec 回归锁死）：数据层目录名已固化「📥 收纳盒」（D36），
-// mock 演示数据为裸「收纳盒」——先剥前导图标（含历史脏数据的多层重复），再统一补恰好一个。
-// 新增渲染点禁止手拼 `📥 ${name}`，一律调用本函数。
-const inboxLabel = (name: string): string => `📥 ${name.replace(/^(?:\u{1F4E5}\s*)+/u, '')}`
-
-/** 按 ID 去重（追加加载与背景刷新窗口重叠时防重复行） */
-const dedupeById = (rows: Bookmark[]): Bookmark[] => {
-    const seen = new Set<string>()
-    return rows.filter(b => (seen.has(b.id) ? false : (seen.add(b.id), true)))
-}
-
-type StatusFilter = 'all' | 'dead' | 'normal' | 'archived' | 'duplicate'
+type StatusFilter = LibraryStatusFilter
 /** 右键菜单动作项（书签行/目录树共用形状） */
 
 // 「正常」不设筛选：全部 vs 正常 只差那几条坏链接，而坏链接正是需要看见的（有圆点标记 + 自动化动态播报），
@@ -161,8 +155,8 @@ export function Library() {
     const [batchMoveOpen, setBatchMoveOpen] = useState(false)
     const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
     const [batchTarget, setBatchTarget] = useState('')
-    const suppressRowClick = useRef(false)
     const listWrapRef = useRef<HTMLDivElement | null>(null)
+    const { suppressRowClick, startMarquee } = useLibraryMarquee(listWrapRef, checked, setChecked)
     const anchorFolder = useRef<string | null>(null)
     const [addOpen, setAddOpen] = useState(false)
     // ---- D52 编辑：详情面板内联编辑表单 + 列表行右键菜单 ----
@@ -636,74 +630,6 @@ export function Library() {
         reloadView()
         refreshBadges()
         toast.ok(`已删除 ${ok} 条书签`)
-    }
-
-    // ---- 框选（marquee）：行间空隙/空白处按下拖动，橡皮筋圈选行；>4px 才算框选，否则仍是普通点击。
-    // 行体本身不发起框选——行是 draggable（拖到目录归位），两者抢 mousedown 会冲突（Finder 同款分工）----
-    const startMarquee = (e: ReactMouseEvent) => {
-        if (e.button !== 0) return
-        const target = e.target as HTMLElement
-        if (
-            target.closest(
-                '[data-marquee-skip],[data-bid],a,button,input,select,textarea,[role="checkbox"],[role="button"]',
-            )
-        )
-            return
-        e.preventDefault() // 阻断空白区文本选择/原生拖拽；行内拖拽归位不受影响（行体不走这里）
-        const wrap = listWrapRef.current
-        if (!wrap) return
-        const sx = e.clientX
-        const sy = e.clientY
-        const base = new Set(e.ctrlKey || e.metaKey || e.shiftKey ? checked : [])
-        let moved = false
-        let lastKey = ''
-        const overlay = wrap.querySelector<HTMLDivElement>('[data-marquee-overlay]')
-        const prevUserSelect = document.body.style.userSelect
-        const onMove = (ev: MouseEvent) => {
-            if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 4) return
-            if (!moved) {
-                moved = true
-                suppressRowClick.current = true
-                document.body.style.userSelect = 'none'
-                if (overlay) overlay.style.display = 'block'
-            }
-            const wr = wrap.getBoundingClientRect()
-            const x0 = Math.min(sx, ev.clientX) - wr.x
-            const y0 = Math.min(sy, ev.clientY) - wr.y
-            const x1 = Math.max(sx, ev.clientX) - wr.x
-            const y1 = Math.max(sy, ev.clientY) - wr.y
-            if (overlay) {
-                overlay.style.left = `${x0}px`
-                overlay.style.top = `${y0}px`
-                overlay.style.width = `${x1 - x0}px`
-                overlay.style.height = `${y1 - y0}px`
-            }
-            const hit = new Set(base)
-            for (const el of wrap.querySelectorAll<HTMLElement>('[data-bid]')) {
-                const r = el.getBoundingClientRect()
-                if (r.right > wr.x + x0 && r.left < wr.x + x1 && r.bottom > wr.y + y0 && r.top < wr.y + y1)
-                    hit.add(el.dataset.bid!)
-            }
-            const key = [...hit].sort().join(',')
-            if (key !== lastKey) {
-                lastKey = key
-                setChecked(hit)
-            }
-        }
-        const onUp = () => {
-            window.removeEventListener('mousemove', onMove)
-            window.removeEventListener('mouseup', onUp)
-            document.body.style.userSelect = prevUserSelect
-            if (overlay) overlay.style.display = 'none'
-            if (moved) {
-                suppressRowClick.current = true
-                setTimeout(() => {
-                    suppressRowClick.current = false
-                }, 80)
-            }
-        }
-        window.addEventListener('mousemove', onMove)
-        window.addEventListener('mouseup', onUp)
     }
 
     /** 关闭详情（含编辑态清理——防 editing 残留导致刷新永久阻塞） */
@@ -1747,215 +1673,76 @@ export function Library() {
 
     return (
         <PageScroll>
-            <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                    <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
-                        <BookMarked className="size-4" /> 书签
-                    </h2>
-                    <p className="text-muted-foreground mt-1 text-[13px]">
-                        {viewLabel}
-                        {!historyActive &&
-                            ` · ${
-                                statusFilter === 'duplicate'
-                                    ? '按重复分组'
-                                    : statusFilter === 'dead' && invalidSummary
-                                      ? `${invalidSummary.dead + invalidSummary.suspect} 条`
-                                      : items
-                                        ? `${searching ? (items?.length ?? 0) : total} 条`
-                                        : '…'
-                            }`}
-                        {/* D82：刷新失败安静提示（退避自动重试 + 手动重试入口）；正常更新不弹 toast */}
-                        {refreshError && (
-                            <button
-                                className="ml-2 text-[11px] text-amber-600 underline-offset-2 hover:underline dark:text-amber-400"
-                                title={refreshError}
-                                onClick={retryRefresh}
-                            >
-                                更新失败，正在重试 · 手动重试
-                            </button>
-                        )}
-                    </p>
-                </div>
-                <div className="flex items-center gap-2">
-                    {/* 整理预览入口（§3.2）：与「整理此目录」并排的次级按钮；同一范围已有待评估预览时指向它；
-                        已有进行中的整理时收起（整理按钮已变成「查看整理进度」）——首页 / 收纳盒 / 多选不出现（organizable 为空） */}
-                    {organizable && !activeTaskId && reviewFolder(organizable.id) && (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openPreview(reviewFolder(organizable.id)!.id)}
-                            data-preview-open
-                            title="这个目录已有一份待评估的整理预览"
-                        >
-                            <Eye className="size-3.5" /> 查看预览
-                        </Button>
-                    )}
-                    {organizable && modules.ai && !activeTaskId && !reviewFolder(organizable.id) && (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => startPreviewOrganize(organizable.id, organizable.name)}
-                            disabled={organizable.totalCount === 0 || processing}
-                            data-preview-start={organizable.id}
-                            title="预览整理（只出方案）：先看整理后的目录树，逐条认可或否决，再决定应用或放弃——这期间不移动书签"
-                        >
-                            <Eye className="size-3.5" /> 预览整理
-                        </Button>
-                    )}
-                    {/* D92 主入口：单目录视图下显式给出「整理此目录」（右键菜单为同一任务的快捷入口） */}
-                    {organizable && modules.ai && (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                                if (activeTaskId) {
-                                    setOrganizeTarget({ mode: 'task', taskId: activeTaskId })
-                                    return
-                                }
-                                // 同一范围已有待评估预览：直接整理需一次确认——两按钮相邻，误触一次
-                                // 就会发生用户最想避免的「未经评估的改动」（§3.2）
-                                if (reviewFolder(organizable.id) && confirmDirect !== 'folder') {
-                                    setConfirmDirect('folder')
-                                    window.setTimeout(() => setConfirmDirect(null), 4000)
-                                    return
-                                }
-                                setConfirmDirect(null)
-                                startOrganize(organizable.id, organizable.name)
-                            }}
-                            disabled={!activeTaskId && (organizable.totalCount === 0 || processing)}
-                            data-organize-start={activeTaskId ? 'active' : 'idle'}
-                            title={
-                                activeTaskId
-                                    ? '已有进行中的整理，点击查看进度'
-                                    : organizable.totalCount === 0
-                                      ? '目录内没有可整理的书签'
-                                      : confirmDirect === 'folder'
-                                        ? '再点一次确认：这份方案尚未评估，直接整理会按方案改动书签（仍可撤销）'
-                                        : '整理此目录（含子目录）：按内容归入库内任意目录（包括其他根目录），与它无关的内容会归到别处；内容页收入资料分类；必要时读取正文确认。关闭后任务继续，均可撤销'
-                            }
-                        >
-                            {activeTaskId ? (
-                                <Loader2 className="animate-spin" />
-                            ) : confirmDirect === 'folder' ? (
-                                <Sparkles className="text-amber-500 size-3.5" />
-                            ) : (
-                                <Sparkles className="size-3.5" />
-                            )}
-                            {activeTaskId
-                                ? '查看整理进度'
-                                : confirmDirect === 'folder'
-                                  ? '已有预览，仍要整理？'
-                                  : '整理此目录'}
-                        </Button>
-                    )}
-                    <Btn primary onClick={() => setAddOpen(true)}>
-                        <Plus /> 添加书签
-                    </Btn>
-                </div>
-            </header>
+            <LibraryHeader
+                viewLabel={viewLabel}
+                countLabel={
+                    historyActive
+                        ? ''
+                        : ` · ${
+                              statusFilter === 'duplicate'
+                                  ? '按重复分组'
+                                  : statusFilter === 'dead' && invalidSummary
+                                    ? `${invalidSummary.dead + invalidSummary.suspect} 条`
+                                    : items
+                                      ? `${searching ? (items.length ?? 0) : total} 条`
+                                      : '…'
+                          }`
+                }
+                refreshError={refreshError}
+                onRetryRefresh={retryRefresh}
+                hasOrganizable={organizable !== null}
+                aiEnabled={modules.ai}
+                activeTaskId={activeTaskId}
+                reviewActive={organizable ? Boolean(reviewFolder(organizable.id)) : false}
+                confirmDirect={confirmDirect === 'folder'}
+                processing={processing}
+                organizableId={organizable?.id ?? null}
+                organizableCount={organizable?.totalCount ?? 0}
+                onOpenPreview={() => organizable && openPreview(reviewFolder(organizable.id)!.id)}
+                onStartPreview={() => organizable && startPreviewOrganize(organizable.id, organizable.name)}
+                onOpenTask={() => setOrganizeTarget({ mode: 'task', taskId: activeTaskId! })}
+                onStartOrganize={() => {
+                    if (!organizable) return
+                    if (reviewFolder(organizable.id) && confirmDirect !== 'folder') {
+                        setConfirmDirect('folder')
+                        window.setTimeout(() => setConfirmDirect(null), 4000)
+                        return
+                    }
+                    setConfirmDirect(null)
+                    startOrganize(organizable.id, organizable.name)
+                }}
+                onAdd={() => setAddOpen(true)}
+            />
 
-            {/* 搜索 + 状态/类型筛选同行：搜索框靠左，筛选组靠右 */}
-            <div className="mb-4 flex flex-wrap items-center justify-end gap-2.5">
-                <div className="relative mr-auto">
-                    <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" />
-                    <Input
-                        className="w-56 rounded-full pl-8"
-                        placeholder="搜索书签…"
-                        value={q}
-                        onChange={e => setQ(e.target.value)}
-                        onKeyDown={e => {
-                            if (e.key === 'Enter') void doSearch()
-                        }}
-                    />
-                </div>
-                {checked.size > 0 ? (
-                    /* 多选时批量操作条顶替状态 chips（多选下筛选无意义）——与搜索框同高 h-9，按钮 ≥28px 可点；行高由搜索框决定，列表不位移 */
-                    <div className="bg-muted/60 flex h-9 items-center gap-x-1 rounded-full pr-1 pl-3">
-                        <span className="mr-1 text-[13px] font-medium tabular">已选 {checked.size} 条</span>
-                        <button
-                            className="text-muted-foreground hover:bg-card hover:text-foreground flex h-7 shrink-0 items-center rounded-full px-3 text-[13px] transition-colors"
-                            onClick={toggleAllPage}
-                        >
-                            {allPageChecked ? '取消全选' : '全选本页'}
-                        </button>
-                        <button
-                            className="text-muted-foreground hover:bg-card hover:text-foreground flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors"
-                            onClick={() => {
-                                setBatchTarget('')
-                                setBatchMoveOpen(true)
-                            }}
-                        >
-                            <FolderInput className="size-3.5" /> 移动到…
-                        </button>
-                        <button
-                            className="text-muted-foreground hover:bg-card hover:text-foreground flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors"
-                            onClick={() =>
-                                void batchPatch({ status: 'archived' }, n => `已归档 ${n} 条（软归档可恢复）`)
-                            }
-                        >
-                            <Archive className="size-3.5" /> 归档
-                        </button>
-                        <button
-                            className="text-destructive hover:bg-destructive/10 flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
-                            onClick={() => setBatchDeleteOpen(true)}
-                        >
-                            <Trash2 className="size-3.5" /> 删除
-                        </button>
-                        <button
-                            className="text-muted-foreground hover:text-foreground flex h-7 shrink-0 items-center rounded-full px-2.5 text-[13px] transition-colors"
-                            onClick={() => setChecked(new Set())}
-                        >
-                            取消
-                        </button>
-                    </div>
-                ) : inboxView && inboxNode ? (
-                    <div className="bg-muted/60 flex items-center gap-3 rounded-full py-1 pr-1 pl-3">
-                        <p className="text-muted-foreground text-xs">
-                            随手丢进来，站点归为书签，内容收入资料库；自动处理均可撤销。
-                        </p>
-                        <Btn
-                            primary
-                            className="h-6 rounded-full bg-card px-2.5 text-xs text-primary hover:bg-card hover:text-primary/80"
-                            onClick={() => void processInbox(inboxNode.id)}
-                            disabled={processing || !items?.length}
-                        >
-                            {processing ? <Loader2 className="animate-spin" /> : <Sparkles className="size-3" />} AI
-                            归位
-                        </Btn>
-                    </div>
-                ) : (
-                    <>
-                        <div className="bg-muted/60 flex items-center gap-0.5 rounded-full p-1">
-                            {STATUS_CHIPS.map(([value, label]) => (
-                                <button
-                                    key={value}
-                                    onClick={() => {
-                                        setStatusFilter(s => (s === value ? 'all' : value))
-                                        setSearching(false)
-                                        setHistoryActive(false)
-                                    }}
-                                    className={cn(
-                                        'rounded-full px-3 py-1 text-xs transition-all',
-                                        statusFilter === value
-                                            ? 'bg-card text-foreground shadow-xs font-medium'
-                                            : 'text-muted-foreground hover:text-foreground',
-                                    )}
-                                >
-                                    {label}
-                                </button>
-                            ))}
-                        </div>
-                        {statusFilter === 'archived' && !searching && (items?.length ?? 0) > 0 && (
-                            <button
-                                onClick={() => setPurgeArchivedOpen(true)}
-                                className="text-destructive/80 hover:bg-destructive/10 hover:text-destructive ml-1.5 flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs transition-colors"
-                            >
-                                <Trash2 className="size-3" /> 清空归档
-                            </button>
-                        )}
-                    </>
-                )}
-            </div>
+            <LibrarySearchToolbar
+                q={q}
+                onQueryChange={setQ}
+                onSearch={() => void doSearch()}
+                checkedCount={checked.size}
+                allPageChecked={allPageChecked}
+                statusFilter={statusFilter}
+                inboxView={inboxView}
+                inboxNode={inboxNode}
+                processing={processing}
+                itemsCount={items?.length ?? 0}
+                onToggleAll={toggleAllPage}
+                onClearChecked={() => setChecked(new Set())}
+                onBatchMove={() => {
+                    setBatchTarget('')
+                    setBatchMoveOpen(true)
+                }}
+                onBatchArchive={() =>
+                    void batchPatch({ status: 'archived' }, n => `已归档 ${n} 条（软归档可恢复）`)
+                }
+                onBatchDelete={() => setBatchDeleteOpen(true)}
+                onStatusChange={value => {
+                    setStatusFilter(value)
+                    setSearching(false)
+                    setHistoryActive(false)
+                }}
+                onPurgeArchived={() => setPurgeArchivedOpen(true)}
+                onProcessInbox={() => inboxNode && void processInbox(inboxNode.id)}
+            />
 
             {/* 移动端目录 chips（桌面端用左侧树） */}
             <div className="relative mb-2 md:hidden">
