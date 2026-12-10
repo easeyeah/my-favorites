@@ -22,6 +22,7 @@ import { reconcileInboxMaterials } from '../src/lib/inbox-material'
 const MENU_SAVE_ID = 'mf-save'
 const MENU_INBOX_ID = 'mf-save-inbox'
 const MENU_SNAPSHOT_ID = 'mf-snapshot'
+const MENU_MATERIAL_ID = 'mf-save-material'
 /** 浏览器书签栏收纳盒文件夹名（D36；与服务端 /inbox/setup 同名） */
 const INBOX_TITLE = INBOX_FOLDER_TITLE
 
@@ -68,6 +69,27 @@ function toastInPage(title: string, folderName: string, bookmarkId: string, dupl
     void title
 }
 
+function materialToastInPage(title: string, ok: boolean, detail: string): void {
+    try {
+        const old = document.getElementById('mf-material-toast')
+        old?.remove()
+        const el = document.createElement('div')
+        el.id = 'mf-material-toast'
+        el.style.cssText =
+            'position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:360px;' +
+            "background:#1c1c1f;color:#f3f4f6;padding:10px 14px;border-radius:12px;font:13px/1.5 -apple-system,'PingFang SC',sans-serif;" +
+            'box-shadow:0 8px 24px rgba(0,0,0,.25)'
+        const text = document.createElement('span')
+        text.textContent = ok ? `资料已保存：${title}` : `资料保存失败：${detail}`
+        el.append(text)
+        document.documentElement.append(el)
+        setTimeout(() => el.remove(), 5000)
+    } catch {
+        /* 受限页面静默 */
+    }
+    void title
+}
+
 interface PageCapture {
     title: string
     description: string | null
@@ -100,7 +122,7 @@ function captureInPage(): PageCapture {
 async function saveFromTab(
     tab: chrome.tabs.Tab | undefined,
     overrideUrl?: string,
-    opts: { folderId?: string; note?: string; snapshot?: boolean } = {},
+    opts: { folderId?: string; note?: string; snapshot?: boolean; userChoice?: boolean } = {},
 ): Promise<{ saved: boolean; bookmarkId?: string; folderName?: string } | null> {
     if (!tab?.id) return null
     const url = overrideUrl ?? tab.url
@@ -159,6 +181,7 @@ async function saveFromTab(
                 title: capture?.title || tab.title || url,
                 ...(opts.folderId ? { folderId: opts.folderId } : {}),
                 ...(opts.note ? { description: opts.note } : {}),
+                ...(opts.userChoice ? { userChoice: true } : {}),
             }),
         },
     )
@@ -470,6 +493,11 @@ export default defineBackground((): void => {
             title: '📸 给当前页拍快照',
             contexts: ['page'],
         })
+        browser.contextMenus.create({
+            id: MENU_MATERIAL_ID,
+            title: '收藏到资料',
+            contexts: ['page', 'link'],
+        })
         void sendEvent('install')
         // A1-2：安装即拉取隐私规则（服务端不可达时保留本地缓存；unknown/stale 一律保守拒绝敏感动作）
         void (async () => {
@@ -561,6 +589,50 @@ export default defineBackground((): void => {
             })()
         } else if (info.menuItemId === MENU_SNAPSHOT_ID) {
             void snapshotCurrentTab(tab)
+        } else if (info.menuItemId === MENU_MATERIAL_ID) {
+            void (async () => {
+                try {
+                    const target = info.linkUrl ?? info.pageUrl ?? tab?.url
+                    if (!target || !/^https?:/.test(target)) return
+                    const created = await api<BookmarkDto>('/bookmarks', {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ url: target, title: tab?.title ?? target }),
+                    })
+                    const result = await api<{ status: 'created' | 'already'; type: string }>(
+                        '/materials/convert',
+                        {
+                            method: 'POST',
+                            headers: { 'content-type': 'application/json' },
+                            body: JSON.stringify({ bookmarkId: created.id }),
+                        },
+                    )
+                    if (tab?.id) {
+                        await browser.scripting.executeScript({
+                            target: { tabId: tab.id },
+                            func: materialToastInPage,
+                            args: [created.title, true, result.type],
+                        }).catch(() => undefined)
+                    }
+                } catch (err) {
+                    const message = err instanceof Error ? err.message : String(err)
+                    let detail = '请稍后重试'
+                    if (message.includes('privacy_domain')) detail = '该页面受隐私规则保护'
+                    else if (message.includes('insufficient_text')) detail = '未能提取到足够正文'
+                    else if (message.includes('crawl_failed')) detail = '页面抓取失败'
+                    else if (message.includes('material_dismissed')) detail = '该资料已移出，可从资料页恢复'
+                    else if (message.includes('bookmark_archived')) detail = '书签已归档'
+                    else if (message.includes('invalid_url')) detail = '链接格式不受支持'
+                    if (tab?.id) {
+                        await browser.scripting.executeScript({
+                            target: { tabId: tab.id },
+                            func: materialToastInPage,
+                            args: [tab.title ?? info.linkUrl ?? info.pageUrl ?? '当前页面', false, detail],
+                        }).catch(() => undefined)
+                    }
+                    console.warn('[bg] material save failed:', message)
+                }
+            })()
         }
     })
 
@@ -659,12 +731,13 @@ export default defineBackground((): void => {
                 if (msg.type === 'save-current') {
                     const tab = (await browser.tabs.query({ active: true, currentWindow: true }))[0]
                     // 原型 02 变体 A：popup 指定目录 + 备注 + 快照开关
-                    const opts = msg as { folderId?: string; note?: string; snapshot?: boolean }
+                    const opts = msg as { folderId?: string; note?: string; snapshot?: boolean; userChoice?: boolean }
                     sendResponse(
                         (await saveFromTab(tab, undefined, {
                             folderId: opts.folderId,
                             note: opts.note,
                             snapshot: opts.snapshot,
+                            userChoice: opts.userChoice,
                         })) ?? { saved: false },
                     )
                 } else if (msg.type === 'undo-bookmark') {

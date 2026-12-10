@@ -4,7 +4,7 @@
  * 用户拍板：就留一个按钮 + 一个页面信息——
  *  · 顶部仅一条品牌栏（图形标 + ⚙ 设置），无页签；
  *  · 页面信息（真实站点图标 + 标题 + host）在最上；
- *  · 其他信息一律沉到下方滚动区，且「有才显示」：收纳盒待处理 / 最近自动归位（可撤销）/ 整理版本；
+ *  · 其他信息一律沉到下方滚动区，且「有才显示」：收纳盒待处理 / 整理版本；
  *  · 唯一主按钮固定底部，颜色弱化为浅靛底深靛字（用户：原实色太强烈）；快照/备注/改目录收进按钮上方「更多」。
  * 与浏览器融合：贴边交由原生气泡裁切；定高 320×518（黄金比），切内容窗体不跳。
  *
@@ -19,7 +19,6 @@ import {
     getConfig,
     type FolderDto,
     type InboxItemDto,
-    type InboxPlacedDto,
     type SuggestDto,
     type VersionDto,
 } from '../../src/lib/api'
@@ -52,7 +51,6 @@ function Popup() {
     const rollbackBusy = useRef(false)
 
     const [inboxItems, setInboxItems] = useState<InboxItemDto[]>([])
-    const [placed, setPlaced] = useState<InboxPlacedDto[]>([])
     const [versions, setVersions] = useState<VersionDto[]>([])
     const [deviceId, setDeviceId] = useState<string>('')
 
@@ -62,10 +60,9 @@ function Popup() {
     }
 
     const loadInbox = useCallback(() => {
-        void api<{ items: InboxItemDto[]; placed: InboxPlacedDto[]; ambiguousCount: number }>('/inbox/items', {})
+        void api<{ items: InboxItemDto[]; placed: unknown[]; ambiguousCount: number }>('/inbox/items', {})
             .then(r => {
                 setInboxItems(r.items)
-                setPlaced(r.placed)
             })
             .catch(() => undefined)
     }, [])
@@ -125,7 +122,7 @@ function Popup() {
         setBusy(true)
         setStatus('收藏中…')
         void browser.runtime.sendMessage(
-            { type: 'save-current', folderId, note: note || undefined, snapshot: snapshotOn },
+            { type: 'save-current', folderId, note: note || undefined, snapshot: snapshotOn, userChoice: true },
             (res: { saved?: boolean; folderName?: string; error?: string } | undefined) => {
                 setBusy(false)
                 setStatus(
@@ -186,10 +183,18 @@ function Popup() {
     const hit = suggest && suggest.source !== 'none' && suggestFolder
     const currentUrl = tabInfo?.url ?? ''
     const savable = /^https?:/.test(currentUrl)
-    // 唯一主按钮的目标与文案：手动改选 > AI 建议 > 无（走收纳盒异步）
-    const targetId = folderChoice || (hit ? suggestFolder : '')
+    const candidates =
+        suggest?.candidates?.filter(c => folderOptions.some(f => f.id === c.folderId)).slice(0, 3) ??
+        []
+    const candidateFolders =
+        candidates.length > 0
+            ? candidates.map(c => ({ id: c.folderId, name: c.name }))
+            : folderOptions.slice(0, 3).map(f => ({ id: f.id, name: f.name }))
+    // 唯一主按钮的目标：用户点选候选 > 最可能候选 > 收纳盒兜底
+    const targetId = folderChoice || candidateFolders[0]?.id || (hit ? suggestFolder : '')
     const targetName =
         folders.find(f => f.id === folderChoice)?.name ??
+        candidateFolders.find(f => f.id === targetId)?.name ??
         (hit ? suggest!.folderPath.join(' / ') || suggest!.category : '')
 
     return (
@@ -280,37 +285,29 @@ function Popup() {
                                                     AI 倾向「{it.suggestCategory}」
                                                 </span>
                                             )}
-                                            <select
-                                                className="rounded-md border px-1.5 py-1 text-[11px] dark:border-neutral-700"
-                                                value=""
-                                                onChange={e =>
-                                                    e.target.value && assign(it.id, e.target.value, it.is_private === 1)
-                                                }
-                                            >
-                                                <option value="">选目录归位…</option>
-                                                {folderOptions.map(f => (
-                                                    <option key={f.id} value={f.id}>
-                                                        {f.name}
-                                                    </option>
-                                                ))}
-                                            </select>
+                                            {folderOptions.slice(0, 3).map(f => (
+                                                <button
+                                                    key={f.id}
+                                                    className="h-7 rounded-md bg-neutral-100 px-2 text-[11px] text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                                                    onClick={() => assign(it.id, f.id, it.is_private === 1)}
+                                                >
+                                                    {f.name}
+                                                </button>
+                                            ))}
                                         </div>
                                     )}
                                     {it.state === 'privacy_hold' && (
                                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                                             <span className="text-[11px] text-red-600">🛡 仅存 URL</span>
-                                            <select
-                                                className="rounded-md border px-1.5 py-1 text-[11px] dark:border-neutral-700"
-                                                value=""
-                                                onChange={e => e.target.value && assign(it.id, e.target.value, true)}
-                                            >
-                                                <option value="">手动选目录…</option>
-                                                {folderOptions.map(f => (
-                                                    <option key={f.id} value={f.id}>
-                                                        {f.name}
-                                                    </option>
-                                                ))}
-                                            </select>
+                                            {folderOptions.slice(0, 3).map(f => (
+                                                <button
+                                                    key={f.id}
+                                                    className="h-7 rounded-md bg-neutral-100 px-2 text-[11px] text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                                                    onClick={() => assign(it.id, f.id, true)}
+                                                >
+                                                    {f.name}
+                                                </button>
+                                            ))}
                                             {folderOptions.length > 0 && (
                                                 <button
                                                     className="rounded-md bg-neutral-100 px-1.5 py-1 text-[11px] hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700"
@@ -328,56 +325,6 @@ function Popup() {
                                             )}
                                         </div>
                                     )}
-                                </li>
-                            ))}
-                        </ul>
-                    </section>
-                )}
-
-                {placed.length > 0 && (
-                    <section className="mb-3">
-                        <p className="mb-1 text-[11px] text-neutral-400">最近自动归位</p>
-                        <ul className="space-y-1 text-xs">
-                            {placed.map(p => (
-                                <li
-                                    key={p.bookmark_id}
-                                    className="flex items-center gap-2 rounded-lg bg-neutral-100 px-2 py-1.5 dark:bg-neutral-800"
-                                    title={p.reason ?? undefined}
-                                >
-                                    <span className="min-w-0 flex-1 truncate">{p.title}</span>
-                                    {p.materialized === 1 ? (
-                                        <span className="shrink-0 text-[10px] text-neutral-500 dark:text-neutral-300">
-                                            →「资料库」
-                                        </span>
-                                    ) : (
-                                        p.folder_name && (
-                                            <span className="shrink-0 text-[10px] text-neutral-500 dark:text-neutral-300">
-                                                →「{p.folder_name}」
-                                            </span>
-                                        )
-                                    )}
-                                    {p.materialized !== 1 && (
-                                        <span className="shrink-0 text-[10px] text-neutral-400">{p.reason}</span>
-                                    )}
-                                    {p.materialized === 1 && p.convert_version_id ? (
-                                        <button
-                                            className="shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[10px] hover:bg-neutral-50 dark:bg-neutral-600 dark:hover:bg-neutral-500"
-                                            title="恢复为书签（资料保留；启用同步的设备会重建节点）"
-                                            aria-label={`撤销自动转资料：${p.title}`}
-                                            disabled={rollingBack}
-                                            onClick={() => void rollback(p.convert_version_id!, '已恢复为书签')}
-                                        >
-                                            撤销
-                                        </button>
-                                    ) : p.version_id ? (
-                                        <button
-                                            className="shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[10px] hover:bg-neutral-50 dark:bg-neutral-600 dark:hover:bg-neutral-500"
-                                            disabled={rollingBack}
-                                            onClick={() => void rollback(p.version_id!, '已撤销')}
-                                        >
-                                            撤销
-                                        </button>
-                                    ) : null}
                                 </li>
                             ))}
                         </ul>
@@ -415,7 +362,7 @@ function Popup() {
                     </section>
                 )}
 
-                {inboxItems.length === 0 && placed.length === 0 && versions.length === 0 && (
+                {inboxItems.length === 0 && versions.length === 0 && (
                     <p className="pt-4 text-center text-[11px] text-neutral-400">一切就绪——收藏后 AI 在后台自动整理</p>
                 )}
             </div>
@@ -423,41 +370,31 @@ function Popup() {
             {/* 底部固定：唯一主按钮（弱化为浅靛底深靛字）+ 低频「更多」 */}
             <footer className="shrink-0 px-4 pt-2">
                 {status && <p className="mb-1.5 text-center text-xs text-emerald-600">{status}</p>}
-                {privacy && savable && (
-                    <select
-                        className="mb-2 w-full rounded-lg border px-2 py-1.5 text-xs dark:border-neutral-700"
-                        value={folderChoice}
-                        onChange={e => setFolderChoice(e.target.value)}
-                    >
-                        <option value="">选择目录…</option>
-                        {folderOptions.map(f => (
-                            <option key={f.id} value={f.id}>
-                                {f.name}
-                            </option>
+                {savable && candidateFolders.length > 0 && (
+                    <div className="mb-2 flex gap-1.5 overflow-x-auto">
+                        {candidateFolders.map((candidate, index) => (
+                            <button
+                                key={candidate.id}
+                                type="button"
+                                className={`h-7 shrink-0 rounded-md px-2 text-xs ${
+                                    folderChoice === candidate.id
+                                        ? 'bg-indigo-600 text-white'
+                                        : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700'
+                                }`}
+                                title={index === 0 ? '最可能分类' : '可选分类'}
+                                onClick={() => setFolderChoice(candidate.id)}
+                            >
+                                {candidate.name}
+                            </button>
                         ))}
-                    </select>
+                    </div>
                 )}
                 {savable && !privacy && (
                     <details className="mb-2 text-xs text-neutral-500">
                         <summary className="list-none cursor-pointer text-[11px] text-neutral-400 [&::-webkit-details-marker]:hidden">
                             更多 · 快照{snapshotOn ? '开' : '关'}
                             {note ? ' · 已写备注' : ''}
-                            {hit ? ' · 可改目录' : ''}
                         </summary>
-                        {hit && (
-                            <select
-                                className="mb-2 w-full rounded-lg border px-2 py-1.5 text-xs dark:border-neutral-700"
-                                value={folderChoice}
-                                onChange={e => setFolderChoice(e.target.value)}
-                            >
-                                <option value="">收藏目录：跟随 AI 建议「{targetName}」</option>
-                                {folderOptions.map(f => (
-                                    <option key={f.id} value={f.id}>
-                                        改存「{f.name}」
-                                    </option>
-                                ))}
-                            </select>
-                        )}
                         <label className="flex items-center justify-between">
                             同时保存页面快照（防失效回看）
                             <input
@@ -475,7 +412,7 @@ function Popup() {
                             value={note}
                             onChange={e => setNote(e.target.value)}
                         />
-                        {hit && (
+                        {savable && (
                             <button
                                 className="mt-2 w-full rounded-lg bg-neutral-100 px-3 py-1.5 text-xs hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700"
                                 onClick={() => send('save-to-inbox', '已放入收纳盒', '已收藏过')}

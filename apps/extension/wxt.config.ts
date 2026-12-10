@@ -5,7 +5,7 @@ export default defineConfig({
     modules: ['@wxt-dev/module-react'],
     vite: () => ({ plugins: [tailwindcss()] }),
     manifest: {
-        name: 'my-favorites — 智能书签导航',
+        name: 'my-favorites',
         description: 'AI 整理书签，生成你的个人导航主页',
         // 品牌图标：透明底 + 图形撑满（母版 assets/brand/svg/icon-extension-transparent.svg，2026-11-20 用户反馈改造：白底方块不融合、图形小一圈）
         icons: {

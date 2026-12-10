@@ -235,8 +235,9 @@ export async function api<T>(pathname: string, init?: RequestInit & { idempotenc
         // 读响应体里的校验详情（zod 400 会带 issues），错误信息可诊断
         let detail = ''
         try {
-            const body = (await res.json()) as { detail?: unknown; error?: string }
+            const body = (await res.json()) as { detail?: unknown; error?: string; hint?: string }
             if (body.error) detail = body.error
+            if (body.hint) detail += ` ${body.hint}`
             if (Array.isArray(body.detail)) {
                 detail +=
                     ' ' +
@@ -269,6 +270,13 @@ export interface SuggestDto {
     folderId: string | null
     folderPath: string[]
     privacy: boolean
+    candidates?: Array<{
+        folderId: string
+        name: string
+        path: string[]
+        confidence: number
+        source: 'domain_cache' | 'domain_map' | 'keyword' | 'folder_match'
+    }>
 }
 export interface FolderDto {
     id: string
