@@ -145,6 +145,8 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
             folderPath?: string[]
             /** 原型 02 popup「为什么收藏它？」备注 */
             description?: string
+            /** 用户在 popup 候选分类中明确点选；用于本机分类学习反馈 */
+            userChoice?: boolean
         }
         if (!body.url) return c.json({ error: 'url_required' }, 400)
         const canon = canonicalizeUrl(body.url)
@@ -166,6 +168,15 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
             title: body.title ?? body.url,
             ...(body.description ? { description: body.description.slice(0, 500) } : {}),
         })
+        if (body.userChoice && body.folderId && store.getPref('learning_enabled') !== false) {
+            store.recordLearningSignal({
+                bookmarkId: bm.id,
+                fromFolderId: null,
+                toFolderId: body.folderId,
+                kind: 'explicit',
+                source: 'extension',
+            })
+        }
         // D33 出站 Hook（异步不阻塞；隐私命中永不外发）
         dispatchWebhooks(store, 'bookmark.added', {
             bookmarkId: bm.id,

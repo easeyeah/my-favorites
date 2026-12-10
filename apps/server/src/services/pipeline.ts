@@ -35,6 +35,13 @@ export interface SuggestResult {
     folderId: string | null
     folderPath: string[]
     privacy: boolean
+    candidates: Array<{
+        folderId: string
+        name: string
+        path: string[]
+        confidence: number
+        source: 'domain_cache' | 'domain_map' | 'keyword' | 'folder_match'
+    }>
 }
 
 /** 封面抓取函数签名（fetchMaterialCover 的注入缝：测试替身用） */
@@ -121,6 +128,59 @@ export class Pipeline {
     }
 
     /** F1.4 即时归位：仅缓存+规则（<50ms 路径，不调 LLM） */
+    private popupCandidates(category: string, primaryFolderId: string | null, title: string, confidence: number):
+        SuggestResult['candidates'] {
+        const folders = this.store.listFolders().filter(f =>
+            f.is_system_inbox !== 1 &&
+            f.name !== '私人收藏',
+        )
+        const out: SuggestResult['candidates'] = []
+        const used = new Set<string>()
+        const add = (
+            folder: FolderRow | undefined,
+            candidateConfidence: number,
+            source: SuggestResult['candidates'][number]['source'],
+        ) => {
+            if (!folder || used.has(folder.id)) return
+            used.add(folder.id)
+            out.push({
+                folderId: folder.id,
+                name: folder.name,
+                path: this.store.folderPath(folder.id),
+                confidence: candidateConfidence,
+                source,
+            })
+        }
+
+        const primary = primaryFolderId ? this.store.getFolder(primaryFolderId) : undefined
+        add(primary, confidence, primaryFolderId ? 'folder_match' : 'folder_match')
+        if (category) add(this.resolveCategoryFolder(category), confidence * 0.95, 'folder_match')
+
+        const haystack = `${category} ${title}`.toLowerCase()
+        const ranked = folders
+            .filter(f => !used.has(f.id))
+            .map(f => {
+                const name = f.name.toLowerCase()
+                let score = 0
+                if (haystack.includes(name) && name.length >= 2) score += 3
+                if (name.includes(category.toLowerCase()) && category.length >= 2) score += 2
+                const path = this.store.folderPath(f.id).join('/').toLowerCase()
+                if (path.includes(category.toLowerCase()) && category.length >= 2) score += 1
+                return { folder: f, score }
+            })
+            .filter(x => x.score > 0)
+            .sort((a, b) => b.score - a.score)
+        for (const item of ranked.slice(0, 3 - out.length)) {
+            add(item.folder, Math.max(0.55, confidence * 0.7), 'folder_match')
+        }
+
+        for (const f of folders) {
+            if (out.length >= 3) break
+            add(f, 0.5, 'folder_match')
+        }
+        return out.slice(0, 3)
+    }
+
     suggest(url: string, title: string): SuggestResult {
         const privacy = this.privacyCheck(url)
         const parsed = canonicalizeUrl(url)
@@ -132,6 +192,7 @@ export class Pipeline {
                 folderId: null,
                 folderPath: [],
                 privacy,
+                candidates: [],
             }
         }
         if (privacy) {
@@ -143,6 +204,7 @@ export class Pipeline {
                 folderId: null,
                 folderPath: [],
                 privacy,
+                candidates: [],
             }
         }
 
@@ -150,13 +212,15 @@ export class Pipeline {
         const cached = this.store.lookupDomain(parsed.registrableDomain)
         if (cached) {
             const folder = this.resolveCategoryFolder(cached)
+            const resultConfidence = 0.9
             return {
                 category: folder?.name ?? cached,
-                confidence: 0.9,
+                confidence: resultConfidence,
                 source: 'domain_cache',
                 folderId: folder?.id ?? null,
                 folderPath: folder ? [folder.name] : [],
                 privacy,
+                candidates: this.popupCandidates(folder?.name ?? cached, folder?.id ?? null, title, resultConfidence),
             }
         }
 
@@ -173,15 +237,29 @@ export class Pipeline {
                 folderId: folder?.id ?? null,
                 folderPath: folder ? [folder.name] : [rule.category],
                 privacy,
+                candidates: this.popupCandidates(
+                    folder?.name ?? rule.category,
+                    folder?.id ?? null,
+                    title,
+                    rule.confidence,
+                ),
             }
         }
+        const keywordConfidence = rule.confidence
+        const ruleFolder = this.resolveCategoryFolder(rule.category)
         return {
             category: rule.category,
-            confidence: rule.confidence,
+            confidence: keywordConfidence,
             source: rule.source,
-            folderId: null,
-            folderPath: [],
+            folderId: ruleFolder?.id ?? null,
+            folderPath: ruleFolder ? [ruleFolder.name] : [],
             privacy,
+            candidates: this.popupCandidates(
+                ruleFolder?.name ?? rule.category,
+                ruleFolder?.id ?? null,
+                title,
+                keywordConfidence,
+            ),
         }
     }
 
