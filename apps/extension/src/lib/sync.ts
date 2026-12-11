@@ -558,7 +558,15 @@ async function resortFolder(appFolderId: string, bmMap: Record<string, string>, 
 }
 
 // ---------- 库侧删除保险丝 ----------
-const guardHit = (count: number, known: number): boolean => count > 30 && count > Math.max(1, known) * 0.25
+/** D137⑤-2：删除保险丝阈值（常数即决策，D102④）——单点命名，书签/目录两侧消费共用口径。
+ *  灾难形态（浏览器资料被重置、库被误清）单轮删除量异常 → 挂起待确认（D49/D56 大规模删除保护）。
+ *  书签侧：绝对量 > 30 且占已知书签 > 25%；目录侧：绝对量 > 3 且占已知目录 > 50%。 */
+export const DELETE_GUARD_BOOKMARK_MIN = 30
+export const DELETE_GUARD_BOOKMARK_RATIO = 0.25
+export const DELETE_GUARD_FOLDER_MIN = 3
+export const DELETE_GUARD_FOLDER_RATIO = 0.5
+const guardHit = (count: number, known: number): boolean =>
+    count > DELETE_GUARD_BOOKMARK_MIN && count > Math.max(1, known) * DELETE_GUARD_BOOKMARK_RATIO
 
 // ---------- pull 事件应用器（首拉与重试队列重放共用同一路径） ----------
 interface PullCtx extends PlaceCtx {
@@ -1453,8 +1461,8 @@ async function doTick(confirmDeletes: boolean): Promise<SyncInfo> {
     const { deletedFolderIds } = computeDeletedSets(snapshot, walk.snapshot)
     const folderGuard =
         !confirmDeletes &&
-        deletedFolderIds.size > 3 &&
-        deletedFolderIds.size > Object.keys(snapshot.folders).length * 0.5
+        deletedFolderIds.size > DELETE_GUARD_FOLDER_MIN &&
+        deletedFolderIds.size > Object.keys(snapshot.folders).length * DELETE_GUARD_FOLDER_RATIO
     if (deleteEvents.length > 0 || folderDeletes.length > 0) {
         const bookmarkGuard = !confirmDeletes && guardHit(deleteEvents.length, Object.keys(snapshot.leaves).length)
         if (bookmarkGuard || folderGuard) {
