@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { type Db } from './connection'
 import { type FolderRow, type BookmarkRow, type MaterialConversionCandidate, type ClassificationSignalRow, type ClassificationModelRow, type TaxonomyCandidateRow, type LinkCheckTaskRow, type OrganizeTaskScope, type OrganizeTaskRow, type OrganizeTaskItemRow, type MaterialFilter, type DuplicateSuggestion } from './store/rows'
 import { foldersMethods } from './store/folders'
-import { bookmarksMethods } from './store/bookmarks'
+import { bookmarksMethods, type BookmarkListFilter } from './store/bookmarks'
 import { materialsMethods } from './store/materials'
 import { sensitiveMethods } from './store/sensitive'
 import { contentMethods } from './store/content'
@@ -172,17 +172,9 @@ export interface Store {
         materialized: number
         url_raw: string | null
     }>
-    listBookmarks(filter?: {
-        folderId?: string
-        /** D89：子树范围（IN 查询，目录级整理/资料扫描用；与 folderId 互斥选择） */
-        folderIds?: string[]
-        status?: string
-        siteType?: string
-        hasSnapshot?: boolean
-        /** D104："all" = 全库无截断（整理/查重这类承诺全库的操作专用）；缺省 1000 供分页列表 */
-        limit?: number | 'all'
-        offset?: number
-    }): BookmarkRow[]
+    listBookmarks(filter?: BookmarkListFilter): BookmarkRow[]
+    /** D135：与 listBookmarks 同一过滤口径的 COUNT（页码分页 total；区别于统计口径 countBookmarks） */
+    countBookmarksPage(filter?: BookmarkListFilter): number
     batchMoveBookmarks(ids: string[], toFolderId: string): { moved: number; versionId: string | null }
     storeMoveWithinBatch(id: string, toFolderId: string): void
     search(q: string, limit?: number, opts?: { includePrivate?: boolean }): BookmarkRow[]

@@ -55,16 +55,17 @@ export function createRouteContext(deps: AppDeps): RouteContext {
     const listVisibleBookmarks = (c: {
         req: { header: (n: string) => string | undefined; query: (n: string) => string | undefined }
     }): BookmarkRow[] => {
-        const rows = store.listBookmarks({
+        // D135：私密过滤进 SQL（此前 LIMIT 后 JS 过滤，含私密库的页实际条数缩水）
+        return store.listBookmarks({
             folderId: c.req.query('folderId'),
             status: c.req.query('status'),
             // 原型 11：站点类型 / 有快照筛选（切片 B 分析标注后可用）
             siteType: c.req.query('siteType') || undefined,
             hasSnapshot: c.req.query('hasSnapshot') === '1',
+            includePrivate: privateVisible(c),
             limit: c.req.query('limit') ? Math.min(Number(c.req.query('limit')), 1000) : undefined,
             offset: c.req.query('offset') ? Math.max(Number(c.req.query('offset')), 0) : undefined,
         })
-        return privateVisible(c) ? rows : rows.filter(b => !b.is_private)
     }
 
     return { ...deps, registry, userDbs, guardConfig, hub, adminRequired, listVisibleBookmarks }

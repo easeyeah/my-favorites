@@ -107,24 +107,31 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
     })
 
     // D127：带总数的页码分页（管理台主列表）。/bookmarks 保持数组契约给存量调用方。
-    // 总数口径与列表完全一致：同一组过滤条件 + 私密可见性，先全量取再切片（个人库规模 1e4 内可接受）。
+    // D135：SQL 层 LIMIT/OFFSET + 同口径 COUNT（此前 limit:'all' 全表取回 JS 过滤切片，O(N)/请求）；
+    // 私密可见性进 WHERE（此前 LIMIT 后 JS 过滤，含私密库的页实际条数缩水）。
     api.get('/bookmarks/page', c => {
-        const all = store.listBookmarks({
+        const filter = {
             folderId: c.req.query('folderId'),
             status: c.req.query('status'),
             siteType: c.req.query('siteType') || undefined,
             hasSnapshot: c.req.query('hasSnapshot') === '1',
-            limit: 'all',
+            includePrivate: privateVisible(c),
+        }
+        const rawLimit = Number(c.req.query('limit'))
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 200) : 10
+        const rawOffset = Number(c.req.query('offset'))
+        const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0
+        return c.json({
+            items: store.listBookmarks({ ...filter, limit, offset }),
+            total: store.countBookmarksPage(filter),
         })
-        const visible = privateVisible(c) ? all : all.filter(b => !b.is_private)
-        const limit = Math.min(Math.max(Number(c.req.query('limit')) || 10, 1), 200)
-        const offset = Math.max(Number(c.req.query('offset')) || 0, 0)
-        return c.json({ items: visible.slice(offset, offset + limit), total: visible.length })
     })
 
     // 注意：必须先于 /bookmarks/:id 注册，否则 "top" 会被当作 id 匹配（404）
     api.get('/bookmarks/top', c => {
-        const limit = Math.min(Number(c.req.query('limit') ?? 8), 24)
+        // D135：非数字 limit 兜底默认值（此前 Number('abc')=NaN 直进 SQL）
+        const raw = Number(c.req.query('limit') ?? 8)
+        const limit = Number.isFinite(raw) && raw > 0 ? Math.min(Math.floor(raw), 24) : 8
         return c.json(store.ntpTiles(limit))
     })
 

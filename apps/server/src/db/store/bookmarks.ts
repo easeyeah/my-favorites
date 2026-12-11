@@ -2,6 +2,71 @@ import { newId, now } from '../connection'
 import { type BookmarkRow, INVALID_SUSPECT_COND, INVALID_DEAD_COND, INVALID_BASE_WHERE } from './rows'
 import type { Store } from '../store'
 
+/** D135：列表过滤口径单点——listBookmarks 与 countBookmarksPage 共用，分页 total 与 items 永远同口径 */
+export interface BookmarkListFilter {
+    folderId?: string
+    /** D89：子树范围（IN 查询，目录级整理/资料扫描用；与 folderId 互斥选择） */
+    folderIds?: string[]
+    status?: string
+    siteType?: string
+    hasSnapshot?: boolean
+    /** D135：私密可见性进 SQL（undefined = 不过滤，保持存量调用方行为；false = 排除私密；true = 含私密） */
+    includePrivate?: boolean
+    /** D104："all" = 全库无截断（整理/查重这类承诺全库的操作专用）；缺省 1000 供分页列表 */
+    limit?: number | 'all'
+    offset?: number
+}
+
+function buildBookmarkFilter(filter?: BookmarkListFilter): {
+    where: string
+    args: (string | number)[]
+    joined: boolean
+    wantInvalid: boolean
+} {
+    const conds: string[] = []
+    const args: (string | number)[] = []
+    if (filter?.folderId) {
+        conds.push('folder_id = ?')
+        args.push(filter.folderId)
+    }
+    if (filter?.folderIds && filter.folderIds.length > 0) {
+        const ids = filter.folderIds.slice(0, 500)
+        // 极端子树（>500 目录）截断保护 SQL 变量上限——超出的深层分支本轮不进作用域，下轮续扫
+        if (filter.folderIds.length > 500) {
+            console.warn(`[listBookmarks] folderIds truncated 500/${filter.folderIds.length}`)
+        }
+        conds.push(`folder_id IN (${ids.map(() => '?').join(',')})`)
+        args.push(...ids)
+    }
+    // 疑似失效：未被确认失效、抓取被 403 反爬拦截（保守规则仅标注，见功能文档 D 系列）
+    const wantSuspect = filter?.status === 'suspect'
+    // D108：「失效」页合并视图（确认失效在前、疑似在后）——一条查询一次取，列表才能真正翻页
+    // （此前 web 各取 200 条硬拼、无翻页：597 条疑似只能看到 200 条）
+    const wantInvalid = filter?.status === 'invalid'
+    const joined = wantSuspect || wantInvalid
+    if (wantInvalid) {
+        conds.push(`(${INVALID_DEAD_COND} OR ${INVALID_SUSPECT_COND})`)
+    } else if (wantSuspect) {
+        conds.push(INVALID_SUSPECT_COND)
+    } else if (filter?.status) {
+        conds.push('status = ?')
+        args.push(filter.status)
+    }
+    // 站点类型 / 有快照筛选（原型 11；与 suspect 探测路径不同 SQL 形态，互斥使用）
+    if (!joined && filter?.siteType) {
+        conds.push('site_type = ?')
+        args.push(filter.siteType)
+    }
+    if (!joined && filter?.hasSnapshot) {
+        conds.push('id IN (SELECT bookmark_id FROM snapshot)')
+    }
+    // D135：私密过滤进 WHERE——此前在 LIMIT 之后 JS 过滤，含私密库的页实际条数缩水
+    if (filter?.includePrivate === false) {
+        conds.push('is_private = 0')
+    }
+    return { where: conds.length ? `WHERE ${conds.join(' AND ')}` : '', args, joined, wantInvalid }
+}
+
 export const bookmarksMethods = {
     // ---------- bookmarks ----------
     getBookmark(this: Store, id: string): BookmarkRow | undefined {
@@ -213,55 +278,8 @@ export const bookmarksMethods = {
         }>
     },
 
-    listBookmarks(this: Store, filter?: {
-        folderId?: string
-        /** D89：子树范围（IN 查询，目录级整理/资料扫描用；与 folderId 互斥选择） */
-        folderIds?: string[]
-        status?: string
-        siteType?: string
-        hasSnapshot?: boolean
-        /** D104："all" = 全库无截断（整理/查重这类承诺全库的操作专用）；缺省 1000 供分页列表 */
-        limit?: number | 'all'
-        offset?: number
-    }): BookmarkRow[] {
-        const conds: string[] = []
-        const args: (string | number)[] = []
-        if (filter?.folderId) {
-            conds.push('folder_id = ?')
-            args.push(filter.folderId)
-        }
-        if (filter?.folderIds && filter.folderIds.length > 0) {
-            const ids = filter.folderIds.slice(0, 500)
-            // 极端子树（>500 目录）截断保护 SQL 变量上限——超出的深层分支本轮不进作用域，下轮续扫
-            if (filter.folderIds.length > 500) {
-                console.warn(`[listBookmarks] folderIds truncated 500/${filter.folderIds.length}`)
-            }
-            conds.push(`folder_id IN (${ids.map(() => '?').join(',')})`)
-            args.push(...ids)
-        }
-        // 疑似失效：未被确认失效、抓取被 403 反爬拦截（保守规则仅标注，见功能文档 D 系列）
-        const wantSuspect = filter?.status === 'suspect'
-        // D108：「失效」页合并视图（确认失效在前、疑似在后）——一条查询一次取，列表才能真正翻页
-        // （此前 web 各取 200 条硬拼、无翻页：597 条疑似只能看到 200 条）
-        const wantInvalid = filter?.status === 'invalid'
-        const joined = wantSuspect || wantInvalid
-        if (wantInvalid) {
-            conds.push(`(${INVALID_DEAD_COND} OR ${INVALID_SUSPECT_COND})`)
-        } else if (wantSuspect) {
-            conds.push(INVALID_SUSPECT_COND)
-        } else if (filter?.status) {
-            conds.push('status = ?')
-            args.push(filter.status)
-        }
-        // 站点类型 / 有快照筛选（原型 11；与 suspect 探测路径不同 SQL 形态，互斥使用）
-        if (!joined && filter?.siteType) {
-            conds.push('site_type = ?')
-            args.push(filter.siteType)
-        }
-        if (!joined && filter?.hasSnapshot) {
-            conds.push('id IN (SELECT bookmark_id FROM snapshot)')
-        }
-        const where = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
+    listBookmarks(this: Store, filter?: BookmarkListFilter): BookmarkRow[] {
+        const { where, args, joined, wantInvalid } = buildBookmarkFilter(filter)
         const limit = filter?.limit ?? 1000
         // 追加 id 保证分页稳定排序（同 added_at 时不错位）；A3-5：软归档书签不出现在常规列表
         const offset = filter?.offset ?? 0
@@ -271,6 +289,16 @@ export const bookmarksMethods = {
             ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE} ORDER BY ${wantInvalid ? "(b.status = 'dead') DESC, " : ''}b.pinned DESC, b.added_at DESC, b.id${page}`
             : `SELECT * FROM bookmarks ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL ORDER BY pinned DESC, added_at DESC, id${page}`
         return this.db.prepare(sql).all(...args) as unknown as BookmarkRow[]
+    },
+
+    /** D135：与 listBookmarks 同一过滤构建器的 COUNT——页码分页的 total 不再全表取回 JS 数 */
+    countBookmarksPage(this: Store, filter?: BookmarkListFilter): number {
+        const { where, args, joined } = buildBookmarkFilter(filter)
+        const sql = joined
+            ? `SELECT COUNT(*) AS n FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE}`
+            : `SELECT COUNT(*) AS n FROM bookmarks ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL`
+        const row = this.db.prepare(sql).get(...args) as { n: number }
+        return Number(row.n)
     },
 
     /**

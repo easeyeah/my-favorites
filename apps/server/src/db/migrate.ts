@@ -1030,6 +1030,21 @@ export const MIGRATION_V28_USER_CLASSIFICATION: Migration = {
     },
 }
 
+/**
+ * v29（D135 性能批索引）：
+ *  - idx_bookmarks_page：主列表/磁贴排序键 (pinned DESC, added_at DESC, id)——此前全库只有
+ *    idx_bookmarks_folder，每次分页全表扫描+排序；
+ *  - idx_events_name：/analytics/summary 按事件名聚合（此前 11 个名字各发一条 COUNT 全表扫描）。
+ */
+export const MIGRATION_V29_PERF_INDEXES: Migration = {
+    version: 29,
+    name: 'perf_indexes',
+    up: db => {
+        db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_page ON bookmarks(pinned DESC, added_at DESC, id)')
+        db.exec('CREATE INDEX IF NOT EXISTS idx_events_name ON events(name)')
+    },
+}
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
     BASELINE_MIGRATION,
@@ -1060,6 +1075,7 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V26_SENSITIVE_GOVERNANCE,
     MIGRATION_V27_ORGANIZE_TAXONOMY,
     MIGRATION_V28_USER_CLASSIFICATION,
+    MIGRATION_V29_PERF_INDEXES,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {
