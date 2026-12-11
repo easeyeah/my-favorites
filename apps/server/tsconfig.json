@@ -5,5 +5,8 @@
         "types": ["node"],
         "lib": ["ES2022"]
     },
-    "include": ["src", "test", "scripts"]
+    "include": ["src", "test", "scripts"],
+    // D139：mock-parity 跨应用导入 web 源码（浏览器全局 location/window），
+    // 服务端无 DOM lib 不适用——该文件由 vitest 执行、web 侧 typecheck 覆盖其导入链
+    "exclude": ["test/app/mock-parity.test.ts"]
 }

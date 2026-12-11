@@ -34,9 +34,14 @@ interface BookmarkDetailLike {
         } else if (status) {
             list = list.filter(b => b.status === status)
         }
+        // D139 parity：列表/分页与真实 BookmarkRow 同形——cache 只在详情出口（真实列表无 cache）
+        const stripCache = (b: Bookmark): Bookmark => {
+            const { cache: _cache, ...rest } = b as Bookmark & { cache?: unknown }
+            return rest as Bookmark
+        }
         return paged
-            ? { items: list.slice(offset, offset + limit), total: list.length }
-            : list.slice(offset, offset + limit)
+            ? { items: list.slice(offset, offset + limit).map(stripCache), total: list.length }
+            : list.slice(offset, offset + limit).map(stripCache)
     }
 
     if (method === 'GET' && seg[0] === 'bookmarks' && seg.length === 2) {
@@ -47,12 +52,17 @@ interface BookmarkDetailLike {
     if (method === 'GET' && path === '/search') {
         const q = (ctx.query.get('q') ?? '').toLowerCase()
         return {
-            results: db.bookmarks.filter(
-                b =>
-                    !(b as DemoBookmark).materialized &&
-                    (privateVisibleIn(ctx) || b.is_private !== 1) &&
-                    (b.title.toLowerCase().includes(q) || b.url_canonical.toLowerCase().includes(q)),
-            ),
+            results: db.bookmarks
+                .filter(
+                    b =>
+                        !(b as DemoBookmark).materialized &&
+                        (privateVisibleIn(ctx) || b.is_private !== 1) &&
+                        (b.title.toLowerCase().includes(q) || b.url_canonical.toLowerCase().includes(q)),
+                )
+                .map(b => {
+                    const { cache: _cache, ...rest } = b as Bookmark & { cache?: unknown }
+                    return rest
+                }),
         }
     }
 

@@ -2,7 +2,9 @@ import { db, nid, type MockCtx } from '../db'
 import { folderTree, subtreeIds } from '../helpers'
 
 export function handleFolders(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
-    if (method === 'GET' && (path === '/folders/tree' || path === '/folders')) return folderTree()
+    // D139 parity：/folders 扁平（与真实 listFolders 同形，无计数）；/folders/tree 才带 directCount/totalCount
+    if (method === 'GET' && path === '/folders/tree') return folderTree()
+    if (method === 'GET' && path === '/folders') return db.folders.map(f => ({ ...f }))
 
     if (method === 'POST' && path === '/folders') {
         const body = (ctx.body ?? {}) as { name: string; parentId?: string }
