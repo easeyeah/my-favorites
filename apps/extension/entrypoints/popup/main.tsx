@@ -21,6 +21,7 @@ import {
     type InboxItemDto,
     type SuggestDto,
 } from '../../src/lib/api'
+import { isConfidentCandidate, pickDefaultFolderId } from '../../src/lib/suggest-confidence'
 import './popup.css'
 
 const POPUP_SUGGEST_TIMEOUT_MS = 14_000
@@ -88,7 +89,8 @@ function Popup() {
                 setFolderChoice(prev =>
                     prev && next.candidates?.some(c => c.folderId === prev)
                         ? prev
-                        : (next.candidates?.[0]?.folderId ?? ''),
+                        : // D142 B：低置信不默认选中（拿不准时不替用户做主）
+                          pickDefaultFolderId(next.candidates),
                 )
                 setNewCategoryChoice('')
             } catch (err) {
@@ -236,8 +238,15 @@ function Popup() {
     const privacyChoices = folderOptions.slice(0, 3)
     const llmNewCategorySuggestions = privacy ? [] : (suggest?.newCategorySuggestions ?? [])
     const llmFreeSuggestion = privacy ? null : suggest?.llmCategorySuggestion ?? null
-    // 唯一主按钮的目标：用户点选候选 > 最可能候选 > 收纳盒兜底
-    const targetId = folderChoice || candidates[0]?.folderId || (hit ? suggestFolder : '')
+    // 唯一主按钮的目标：用户点选候选 > 高置信首选 > 收纳盒兜底
+    // D142 B：自动落点必须过置信门槛——低置信候选（含被 cap 的兜底目录）不默认选中，
+    // 主按钮退回「确定收藏到收纳盒」（异步分类有正文取证，比 popup 元数据猜测更准）
+    const confidentTop = isConfidentCandidate(candidates[0]) ? candidates[0]!.folderId : ''
+    const confidentHit = hit && isConfidentCandidate(suggest)
+    const targetId = folderChoice || confidentTop || (confidentHit ? suggestFolder : '')
+    // 拿不准态：有候选但无一过阈且用户未选 → 候选区明示「请你选」，不给任何默认
+    const unsure =
+        !privacy && candidates.length > 0 && !folderChoice && !newCategoryChoice && !confidentTop && !confidentHit
     const targetName =
         folders.find(f => f.id === folderChoice)?.name ??
         candidates.find(f => f.folderId === targetId)?.name ??
@@ -388,7 +397,7 @@ function Popup() {
                 {savable && !privacy && (
                     <section className="mb-2 rounded-xl border border-neutral-200/70 bg-white/80 p-2 shadow-sm backdrop-blur dark:border-neutral-700/70 dark:bg-neutral-900/60">
                         <p className="mb-1 text-[11px] text-neutral-500">
-                            自动分类候选（默认已选最匹配）
+                            自动分类候选（{unsure ? '拿不准，请你选' : '默认已选最匹配'}）
                             {suggesting ? ' · 识别中…' : ''}
                         </p>
                         {candidates.length > 0 ? (
@@ -409,7 +418,7 @@ function Popup() {
                                     >
                                         <div className="flex items-center justify-between gap-2">
                                             <span className="truncate">
-                                                {index === 0 ? '⭐ ' : ''}
+                                                {index === 0 && !unsure ? '⭐ ' : ''}
                                                 {candidate.name}
                                             </span>
                                             <span className="shrink-0 text-[11px] text-neutral-500">
