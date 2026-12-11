@@ -1,20 +1,8 @@
+import { cosineSimilarity } from '@mf/shared'
 import type { Store } from '../../db/store'
 
 export const CANDIDATE_MIN_ITEMS = 8
 export const CANDIDATE_COHESION = 0.78
-
-function cosine(a: number[], b: number[]): number {
-    if (!a.length || !b.length || a.length !== b.length) return 0
-    let dot = 0,
-        aa = 0,
-        bb = 0
-    for (let i = 0; i < a.length; i++) {
-        dot += a[i]! * b[i]!
-        aa += a[i]! * a[i]!
-        bb += b[i]! * b[i]!
-    }
-    return aa && bb ? dot / Math.sqrt(aa * bb) : 0
-}
 
 export function discoverCandidates(store: Store): number {
     const rows = store.db
@@ -34,7 +22,7 @@ export function discoverCandidates(store: Store): number {
         if (!emb?.vec?.length) continue
         let joined: { ids: string[]; repVec: number[] } | undefined
         for (const g of groups) {
-            if (cosine(emb.vec, g.repVec) >= CANDIDATE_COHESION) {
+            if (cosineSimilarity(emb.vec, g.repVec) >= CANDIDATE_COHESION) {
                 joined = g
                 break
             }

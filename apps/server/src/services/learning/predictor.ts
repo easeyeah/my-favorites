@@ -1,3 +1,4 @@
+import { cosineSimilarity } from '@mf/shared'
 import type { Store } from '../../db/store'
 
 export const MEMORY_K = 8
@@ -11,19 +12,6 @@ export interface LearningPrediction {
     confidence: number
     margin: number
     evidence: Array<{ bookmarkId: string; title: string; sim: number }>
-}
-
-function cosine(a: number[], b: number[]): number {
-    if (!a.length || !b.length || a.length !== b.length) return 0
-    let dot = 0
-    let normA = 0
-    let normB = 0
-    for (let i = 0; i < a.length; i++) {
-        dot += a[i]! * b[i]!
-        normA += a[i]! * a[i]!
-        normB += b[i]! * b[i]!
-    }
-    return normA && normB ? dot / Math.sqrt(normA * normB) : 0
 }
 
 export function predictForBookmark(store: Store, bookmarkId: string): LearningPrediction | null {
@@ -47,7 +35,7 @@ export function predictForBookmark(store: Store, bookmarkId: string): LearningPr
     for (const s of signals) {
         const other = embeddings.get(s.bookmark_id)
         if (!other?.vec?.length) continue
-        const sim = cosine(emb.vec, other.vec)
+        const sim = cosineSimilarity(emb.vec, other.vec)
         if (sim < MEMORY_SIM_FLOOR) continue
         const cur = scores.get(s.to_folder_id) ?? { score: 0, evidence: [] }
         cur.score += sim

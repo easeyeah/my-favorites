@@ -7,6 +7,7 @@
  *  - top-3 覆盖 73.5% → 候选缩圈（LLM 从 70 选 1 变 3 选 1）；
  *  - 成员 <5 的小目录原型学不出（准确率 13%）→ 不参与直出。
  */
+import { cosineSimilarity } from '@mf/shared'
 
 export interface PrototypeEntry {
     folderId: string
@@ -48,18 +49,10 @@ export function isExcludedPrototype(name: string): boolean {
     return name === '私人收藏'
 }
 
+/** D137①：余弦收口到 shared cosineSimilarity（truncate 策略——维度不一致截断到较短向量）；
+ * 本出口保留兼容 semantic.ts / embed-proto.ts 消费方。 */
 export function cosine(a: number[], b: number[]): number {
-    const n = Math.min(a.length, b.length)
-    let dot = 0
-    let na = 0
-    let nb = 0
-    for (let i = 0; i < n; i++) {
-        dot += a[i]! * b[i]!
-        na += a[i]! * a[i]!
-        nb += b[i]! * b[i]!
-    }
-    const denom = Math.sqrt(na) * Math.sqrt(nb)
-    return denom > 0 ? dot / denom : 0
+    return cosineSimilarity(a, b, 'truncate')
 }
 
 export function classifyByPrototypes(

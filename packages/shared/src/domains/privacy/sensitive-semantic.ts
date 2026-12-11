@@ -17,6 +17,7 @@
  *
  * 常数即决策（D102④）：每个阈值都写清依据，需要语境差异时改这里，不在调用点复制。
  */
+import { cosineSimilarity } from '../content/cosine'
 
 /** 直出余量阈值：沿用 D97 在真实库验证过的 0.05（margin ≥ 0.05 时 93% 精度） */
 export const SEMANTIC_MARGIN_THRESHOLD = 0.05
@@ -62,21 +63,10 @@ export interface SemanticThresholds {
     minMembers?: number
 }
 
-/** 余弦相似度（维度不一致时截断到较短向量——模型换版本时旧向量仍可比较） */
+/** 余弦相似度（维度不一致时截断到较短向量——模型换版本时旧向量仍可比较）。
+ * D137①：实现收口到 content/cosine 单点（truncate 策略），本出口保留兼容消费方。 */
 export function cosine(a: readonly number[], b: readonly number[]): number {
-    const n = Math.min(a.length, b.length)
-    let dot = 0
-    let na = 0
-    let nb = 0
-    for (let i = 0; i < n; i++) {
-        const x = a[i] ?? 0
-        const y = b[i] ?? 0
-        dot += x * y
-        na += x * x
-        nb += y * y
-    }
-    const denom = Math.sqrt(na) * Math.sqrt(nb)
-    return denom > 0 ? dot / denom : 0
+    return cosineSimilarity(a, b, 'truncate')
 }
 
 /** 质心 = 向量和归一化（与 folder_prototype 同一算法，D97；空集返回 null） */
