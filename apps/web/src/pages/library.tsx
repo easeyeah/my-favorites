@@ -433,7 +433,8 @@ export function Library() {
         if (multiFolders.size >= 2) return // 多目录并集视图由下方 effect 负责
         const view = selected
         void loadPage(view, 1, statusFilter)
-    }, [selected, statusFilter, loadPage, multiFolders])
+        // D136：privateVisible 进依赖——开关切换必须真正重新取数（此前只递增 epoch 无人加载）
+    }, [selected, statusFilter, loadPage, multiFolders, privateVisible])
 
     // 多目录并集：Ctrl/Cmd 多选 ≥2 个目录时，列表 = 各目录前 PAGE 条拼接（配合框选批量操作）
     useEffect(() => {
@@ -456,7 +457,7 @@ export function Library() {
                 setItems(dedupeById(lists.flat()))
             })
             .catch(() => setItems([]))
-    }, [multiFolders, statusFilter, cfg])
+    }, [multiFolders, statusFilter, cfg, privateVisible])
 
     // 视图切换即清空已选（目录 / 状态 / 搜索任一变化）
     useEffect(() => {
