@@ -6,12 +6,23 @@
 import type { Hono } from 'hono'
 import { deliverHook } from '../services/hooks'
 import { guardedFetch } from '../security/fetch-guard'
+import { keyForUse } from '../security/secret-box'
 import {
     ORGANIZE_CATEGORY_COUNT_DEFAULT,
     ORGANIZE_CATEGORY_COUNT_MAX,
     ORGANIZE_CATEGORY_COUNT_MIN,
 } from '../services/organize/organize-task-plan'
 import { clientKeyOf, type RouteContext } from './context'
+
+/** D134：生产未配 MF_SECRET_KEY 的保存失败 → 统一可解释响应（Provider Key 与 hook secret 共用） */
+function secretKeyErrorBody(err: unknown): { error: string; hint: string } | null {
+    return String(err).includes('MF_SECRET_KEY_required_for_provider_keys')
+        ? {
+              error: 'MF_SECRET_KEY_required_for_provider_keys',
+              hint: '在部署环境中设置 MF_SECRET_KEY（≥16 字符）后再保存密钥',
+          }
+        : null
+}
 
 export function mountSettings(api: Hono, ctx: RouteContext): void {
     const { store, guardConfig } = ctx
@@ -43,15 +54,8 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
             })
         } catch (err) {
             // A4-2：生产未配置 MF_SECRET_KEY → 明确指引（不静默明文落库）
-            if (String(err).includes('MF_SECRET_KEY_required_for_provider_keys')) {
-                return c.json(
-                    {
-                        error: 'MF_SECRET_KEY_required_for_provider_keys',
-                        hint: '在部署环境中设置 MF_SECRET_KEY（≥16 字符）后再保存 Provider Key',
-                    },
-                    400,
-                )
-            }
+            const mapped = secretKeyErrorBody(err)
+            if (mapped) return c.json(mapped, 400)
             throw err
         }
         // D58：配置变更入审计——detail 只落 providerId 与启停，绝不落 apiKey
@@ -277,15 +281,22 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
         }
         // label 可省略：此前 web 只传 url/events，服务端强制 label 导致「添加必 400」（D127）。
         const label = hookLabel(body.label, url)
-        const { id } = store.saveHook({
-            id: body.id,
-            label,
-            url,
-            events,
-            granularity: body.granularity === 'full' ? 'full' : 'meta',
-            secret: body.secret ?? undefined,
-            enabled: body.enabled,
-        })
+        let id: string
+        try {
+            id = store.saveHook({
+                id: body.id,
+                label,
+                url,
+                events,
+                granularity: body.granularity === 'full' ? 'full' : 'meta',
+                secret: body.secret ?? undefined,
+                enabled: body.enabled,
+            }).id
+        } catch (err) {
+            const mapped = secretKeyErrorBody(err)
+            if (mapped) return c.json(mapped, 400)
+            throw err
+        }
         store.audit('webhook.saved', `保存 Webhook「${label}」（${events.join('/')}）`, clientKeyOf(c))
         return c.json({ ok: true, id }, body.id ? 200 : 201)
     })
@@ -308,16 +319,22 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
             return c.json({ error: 'invalid_request', hint: '需要 http(s) 地址与至少一种事件' }, 400)
         }
         const label = hookLabel(body.label ?? existing.label, url)
-        store.saveHook({
-            id: existing.id,
-            label,
-            url,
-            events,
-            granularity: body.granularity === 'full' ? 'full' : existing.granularity,
-            // undefined = 保持原 secret；null = 显式清除
-            secret: body.secret === undefined ? undefined : body.secret,
-            enabled: body.enabled ?? existing.enabled === 1,
-        })
+        try {
+            store.saveHook({
+                id: existing.id,
+                label,
+                url,
+                events,
+                granularity: body.granularity === 'full' ? 'full' : existing.granularity,
+                // undefined = 保持原 secret；null = 显式清除
+                secret: body.secret === undefined ? undefined : body.secret,
+                enabled: body.enabled ?? existing.enabled === 1,
+            })
+        } catch (err) {
+            const mapped = secretKeyErrorBody(err)
+            if (mapped) return c.json(mapped, 400)
+            throw err
+        }
         store.audit('webhook.saved', `更新 Webhook「${label}」`, clientKeyOf(c))
         return c.json({ ok: true })
     })
@@ -333,7 +350,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
     api.post('/settings/webhooks/:id/test', async c => {
         const hook = store.getHook(c.req.param('id'))
         if (!hook) return c.json({ error: 'not_found' }, 404)
-        const result = await deliverHook(hook.url, hook.secret, {
+        const result = await deliverHook(hook.url, keyForUse(hook.secret), {
             event: 'checkup.done',
             ts: new Date().toISOString(),
             data: { test: true, source: 'my-favorites' },

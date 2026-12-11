@@ -399,7 +399,9 @@ export const settingsMethods = {
             const current = this.db.prepare('SELECT secret FROM hook WHERE id = ?').get(input.id) as
                 { secret: string | null } | undefined
             if (!current) throw new Error('hook_not_found')
-            const secret = input.secret === undefined ? current.secret : input.secret
+            // D134：签名密钥与 Provider Key 同一加密层（此前明文落库，DB/备份泄露即凭据泄露）；
+            // 存量明文由 keyForUse 兼容读取，下次保存即升级为密文
+            const secret = input.secret === undefined ? current.secret : protectKeyForStorage(input.secret)
             this.db
                 .prepare('UPDATE hook SET label=?, url=?, events=?, granularity=?, secret=?, enabled=? WHERE id=?')
                 .run(input.label, input.url, JSON.stringify(input.events), granularity, secret, enabled, id)
@@ -413,7 +415,7 @@ export const settingsMethods = {
                     input.label,
                     input.url,
                     JSON.stringify(input.events),
-                    input.secret ?? null,
+                    protectKeyForStorage(input.secret ?? null),
                     granularity,
                     enabled,
                     now(),

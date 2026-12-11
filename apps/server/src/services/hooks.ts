@@ -13,6 +13,7 @@ import { createHmac } from 'node:crypto'
 import { isPrivacyDomain } from '@mf/shared'
 import type { Store } from '../db/store'
 import { fetchGuardConfigFromEnv, guardFetchTarget } from '../security/fetch-guard'
+import { keyForUse } from '../security/secret-box'
 
 export type HookEvent = 'bookmark.added' | 'bookmark.organized' | 'checkup.done'
 
@@ -96,7 +97,8 @@ export function dispatchWebhooks(store: Store, event: HookEvent, data: Record<st
                 const payload = buildPayload(store, event, data, h.granularity === 'full' ? 'full' : 'meta')
                 if (!payload) continue // 隐私命中：仅本地记录（不外发）
                 const hook = store.getHook(h.id)
-                await deliverHook(h.url, hook?.secret ?? null, payload)
+                // D134：secret 密文落库，签名仅在投递时内存解密（存量明文 keyForUse 兼容）
+                await deliverHook(h.url, keyForUse(hook?.secret ?? null), payload)
             }
         } catch (err) {
             console.warn('[hooks] dispatch failed:', String(err).slice(0, 200))
