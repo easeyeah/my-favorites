@@ -6,7 +6,7 @@
 import { browser } from 'wxt/browser'
 import { INBOX_FOLDER_TITLE } from '@mf/shared'
 import { api, fetchWeeklyReport, getConfig, getServerNotifyStyle, saveConfig, sendEvent } from '../src/lib/api'
-import type { BookmarkDto, ExtensionConfig } from '../src/lib/api'
+import type { BookmarkDto, ExtensionConfig, SuggestDto } from '../src/lib/api'
 import { decidePrivacy } from '../src/lib/privacy'
 import { drainQueue, pendingOpsCount, enqueueOp, getDeviceId, isMirrorMove, runMirrorOps } from '../src/lib/device'
 import {
@@ -18,6 +18,7 @@ import {
     startEventStream,
 } from '../src/lib/sync'
 import { reconcileInboxMaterials } from '../src/lib/inbox-material'
+import { createSuggestCache, SUGGEST_CACHE_KEY, type SuggestCacheStore } from '../src/lib/suggest-cache'
 
 const MENU_SAVE_ID = 'mf-save'
 const MENU_INBOX_ID = 'mf-save-inbox'
@@ -262,6 +263,24 @@ async function ensureInboxFolder(): Promise<InboxInfo> {
 }
 
 let lastSavedBookmarkId: string | null = null
+
+// D133：建议缓存逻辑在 lib/suggest-cache.ts（注入缝可单测）；此处只装配 browser/api 依赖。
+// '/bookmarks/suggest' 路径契约锁见 src/lib/suggest-contract.test.ts（读本文件）。
+const getSuggestCached = createSuggestCache({
+    request: (url, title, signal) =>
+        api<SuggestDto>('/bookmarks/suggest', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url, title }),
+            signal,
+        }),
+    load: async () => {
+        const raw = await browser.storage.local.get(SUGGEST_CACHE_KEY)
+        const value = raw[SUGGEST_CACHE_KEY]
+        return value && typeof value === 'object' && !Array.isArray(value) ? (value as SuggestCacheStore) : {}
+    },
+    save: cache => browser.storage.local.set({ [SUGGEST_CACHE_KEY]: cache }),
+})
 
 /** 就地捕获当前标签页 MHTML（A4-3 base64 解码；隐私校验由调用方完成） */
 async function captureTabMhtml(tabId: number): Promise<ArrayBuffer | null> {
@@ -827,6 +846,15 @@ export default defineBackground((): void => {
                 } else if (msg.type === 'snapshot-current') {
                     const tab = (await browser.tabs.query({ active: true, currentWindow: true }))[0]
                     sendResponse(await snapshotCurrentTab(tab))
+                } else if (msg.type === 'popup-suggest') {
+                    const payload = msg as { url?: string; title?: string }
+                    if (!payload.url) return sendResponse({ error: 'url_required' })
+                    try {
+                        const suggest = await getSuggestCached(payload.url, payload.title ?? '')
+                        sendResponse({ suggest })
+                    } catch (err) {
+                        sendResponse({ error: String(err).slice(0, 200) })
+                    }
                 }
             } catch (err) {
                 // 兜底回包：任何未捕获异常都回 {error}，popup 不再卡死、SW 不产生未处理拒绝

@@ -95,7 +95,7 @@ test('扩展 popup：单面化——页面信息 + 底部唯一主按钮，无�
     await expect(page.locator('h1')).toHaveText('my-favorites')
     await expect(page.getByRole('tab')).toHaveCount(0)
     // 底部固定按钮：headless 直开（无活动标签页）时为「此页不支持」置灰态；真实 http 页为收藏主操作
-    await expect(page.getByRole('button', { name: /✓ 收藏/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: /确定/ })).toBeVisible()
     await page.close()
 })
 

@@ -4,14 +4,14 @@
  * 用户拍板：就留一个按钮 + 一个页面信息——
  *  · 顶部仅一条品牌栏（图形标 + ⚙ 设置），无页签；
  *  · 页面信息（真实站点图标 + 标题 + host）在最上；
- *  · 其他信息一律沉到下方滚动区，且「有才显示」：收纳盒待处理 / 整理版本；
- *  · 唯一主按钮固定底部，颜色弱化为浅靛底深靛字（用户：原实色太强烈）；快照/备注/改目录收进按钮上方「更多」。
- * 与浏览器融合：贴边交由原生气泡裁切；定高 320×518（黄金比），切内容窗体不跳。
+ *  · 其他信息一律沉到下方滚动区，且「有才显示」：收纳盒待处理；
+ *  · 唯一主按钮固定底部（D133 改实色蓝「确定…」口径，取代 D46 浅靛弱化）；快照/备注/改目录收进按钮上方「更多」。
+ * 与浏览器融合：贴边交由原生气泡裁切；定高 320×450，切内容窗体不跳。
  *
- * 收藏语义不变（D37/D27）：A=缓存命中「收藏到「X」」；B=未命中「交给 AI 归位」先落收纳盒异步分类；
+ * 收藏语义不变（D37/D27）：A=自动分类命中（规则/LLM，D133）「确定收藏到「X」」；B=无候选「确定收藏到收纳盒」异步分类；
  * 隐私域名仅存 URL 手动选目录；D42 起无聊天面，歧义处理在收纳盒条目内。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browser } from 'wxt/browser'
 import {
@@ -20,9 +20,10 @@ import {
     type FolderDto,
     type InboxItemDto,
     type SuggestDto,
-    type VersionDto,
 } from '../../src/lib/api'
 import './popup.css'
+
+const POPUP_SUGGEST_TIMEOUT_MS = 14_000
 
 function hostOf(url: string): string {
     try {
@@ -41,17 +42,16 @@ function Popup() {
         r === 'privacy_domain' || r === 'private_bookmark' || r === 'policy_not_loaded' ? r : 'policy_not_loaded'
     const [folders, setFolders] = useState<FolderDto[]>([])
     const [folderChoice, setFolderChoice] = useState<string>('')
+    const [newCategoryChoice, setNewCategoryChoice] = useState<string>('')
+    const [manualCategoryInput, setManualCategoryInput] = useState('')
     // 站点图标加载失败（内网页/坏链接）时回退首字母色块
     const [iconOk, setIconOk] = useState(true)
     const [snapshotOn, setSnapshotOn] = useState(true)
     const [note, setNote] = useState('')
     const [status, setStatus] = useState('')
     const [busy, setBusy] = useState(false)
-    const [rollingBack, setRollingBack] = useState(false)
-    const rollbackBusy = useRef(false)
-
+    const [suggesting, setSuggesting] = useState(false)
     const [inboxItems, setInboxItems] = useState<InboxItemDto[]>([])
-    const [versions, setVersions] = useState<VersionDto[]>([])
     const [deviceId, setDeviceId] = useState<string>('')
 
     const flash = (t: string) => {
@@ -66,6 +66,50 @@ function Popup() {
             })
             .catch(() => undefined)
     }, [])
+
+    const refreshSuggest = useCallback(
+        async (url: string, title: string) => {
+            if (!/^https?:/.test(url)) return
+            setSuggesting(true)
+            try {
+                const res = (await Promise.race([
+                    browser.runtime.sendMessage({
+                        type: 'popup-suggest',
+                        url,
+                        title,
+                    }),
+                    new Promise<{ error: string }>(resolve =>
+                        setTimeout(() => resolve({ error: 'popup_suggest_timeout' }), POPUP_SUGGEST_TIMEOUT_MS),
+                    ),
+                ])) as { suggest?: SuggestDto; error?: string } | undefined
+                if (!res?.suggest) throw new Error(res?.error ?? 'no_response')
+                const next = res.suggest
+                setSuggest(next)
+                setFolderChoice(prev =>
+                    prev && next.candidates?.some(c => c.folderId === prev)
+                        ? prev
+                        : (next.candidates?.[0]?.folderId ?? ''),
+                )
+                setNewCategoryChoice('')
+            } catch (err) {
+                setSuggest(null)
+                setFolderChoice('')
+                setNewCategoryChoice('')
+                const msg = String(err ?? '')
+                if (msg.includes('timeout')) {
+                    setStatus('分类识别超时，已回退最近结果或可先收藏到收纳盒')
+                    setTimeout(() => setStatus(''), 3500)
+                } else {
+                    // D62③ 失败可观测：非超时失败不再静默，主按钮退回「确定收藏到收纳盒」
+                    setStatus('自动分类暂不可用，可先收藏到收纳盒')
+                    setTimeout(() => setStatus(''), 3500)
+                }
+            } finally {
+                setSuggesting(false)
+            }
+        },
+        [],
+    )
 
     useEffect(() => {
         void (async () => {
@@ -87,32 +131,22 @@ function Popup() {
                 )
                 // §10① 契约修正：服务端注册的是 /bookmarks/suggest（routes/bookmarks.ts）——
                 // 旧路径 /pipeline/suggest 是 404，被下方 catch 静默吞掉，「✓ 收藏到「X」」从未出现
-                void api<SuggestDto>('/bookmarks/suggest', {
-                    method: 'POST',
-                    body: JSON.stringify({ url: t.url, title: t.title ?? '' }),
-                })
-                    .then(setSuggest)
-                    .catch(() => setSuggest(null))
+                void refreshSuggest(t.url, t.title ?? '')
             }
             void api<FolderDto[]>('/folders', {})
                 .then(setFolders)
                 .catch(() => undefined)
             loadInbox()
-            refreshVersions()
         })()
-    }, [loadInbox])
-
-    const refreshVersions = () => {
-        void api<{ versions: VersionDto[] }>('/organize/versions', {})
-            .then(r => setVersions(r.versions.slice(0, 8)))
-            .catch(() => undefined)
-    }
+    }, [loadInbox, refreshSuggest])
 
     const send = (type: string, okText: string, dupText: string) => {
         setStatus('处理中…')
         void browser.runtime.sendMessage({ type }, (res: { saved: boolean } | undefined) => {
+            const done = res?.saved === true || res?.saved === false
             setStatus(res?.saved ? okText : res?.saved === false ? dupText : '失败：请检查服务端设置')
             setTimeout(() => setStatus(''), 3000)
+            if (done) setTimeout(() => window.close(), 180)
         })
     }
 
@@ -125,6 +159,7 @@ function Popup() {
             { type: 'save-current', folderId, note: note || undefined, snapshot: snapshotOn, userChoice: true },
             (res: { saved?: boolean; folderName?: string; error?: string } | undefined) => {
                 setBusy(false)
+                const done = Boolean(res && !res.error)
                 setStatus(
                     res?.error
                         ? `❌ 收藏失败：${res.error.slice(0, 60)}`
@@ -135,8 +170,37 @@ function Popup() {
                             : '❌ 收藏失败：后台无响应（服务端不可达？）',
                 )
                 setTimeout(() => setStatus(''), 3500)
+                if (done) setTimeout(() => window.close(), 180)
             },
         )
+    }
+
+    const createFolderAndSave = async (rawName: string) => {
+        const name = rawName.trim().slice(0, 60)
+        if (!name) return
+        const existing = folders.find(f => f.name.trim() === name)
+        if (existing) {
+            setFolderChoice(existing.id)
+            setNewCategoryChoice('')
+            setManualCategoryInput('')
+            saveToFolder(existing.id)
+            return
+        }
+        setBusy(true)
+        try {
+            const created = await api<FolderDto>('/folders', {
+                method: 'POST',
+                body: JSON.stringify({ name }),
+            })
+            setFolders(prev => [...prev, created])
+            setFolderChoice(created.id)
+            setNewCategoryChoice('')
+            setManualCategoryInput('')
+            saveToFolder(created.id)
+        } catch (err) {
+            setBusy(false)
+            flash(`❌ 新建目录失败：${String(err).slice(0, 60)}`)
+        }
     }
 
     /** 手动选目录（收纳盒条目 assign；隐私条目可按域名记忆） */
@@ -161,23 +225,6 @@ function Popup() {
             .catch((err: unknown) => flash(`❌ 重试失败：${String(err).slice(0, 60)}`))
     }
 
-    const rollback = async (versionId: string, word: string) => {
-        if (rollbackBusy.current) return
-        rollbackBusy.current = true
-        setRollingBack(true)
-        try {
-            const r = await api<{ reversed: number }>(`/organize/rollback/${versionId}`, { method: 'POST' })
-            flash(r.reversed > 0 ? `↩️ ${word} ${r.reversed} 项` : '条目已有其他改动，本次没有覆盖')
-            loadInbox()
-            refreshVersions()
-        } catch (err) {
-            flash(`❌ 撤销失败：${String(err).slice(0, 60)}`)
-        } finally {
-            rollbackBusy.current = false
-            setRollingBack(false)
-        }
-    }
-
     const folderOptions = folders.filter(f => f.is_system_inbox !== 1)
     const suggestFolder = suggest?.folderId ?? ''
     const hit = suggest && suggest.source !== 'none' && suggestFolder
@@ -186,19 +233,18 @@ function Popup() {
     const candidates =
         suggest?.candidates?.filter(c => folderOptions.some(f => f.id === c.folderId)).slice(0, 3) ??
         []
-    const candidateFolders =
-        candidates.length > 0
-            ? candidates.map(c => ({ id: c.folderId, name: c.name }))
-            : folderOptions.slice(0, 3).map(f => ({ id: f.id, name: f.name }))
+    const privacyChoices = folderOptions.slice(0, 3)
+    const llmNewCategorySuggestions = privacy ? [] : (suggest?.newCategorySuggestions ?? [])
+    const llmFreeSuggestion = privacy ? null : suggest?.llmCategorySuggestion ?? null
     // 唯一主按钮的目标：用户点选候选 > 最可能候选 > 收纳盒兜底
-    const targetId = folderChoice || candidateFolders[0]?.id || (hit ? suggestFolder : '')
+    const targetId = folderChoice || candidates[0]?.folderId || (hit ? suggestFolder : '')
     const targetName =
         folders.find(f => f.id === folderChoice)?.name ??
-        candidateFolders.find(f => f.id === targetId)?.name ??
+        candidates.find(f => f.folderId === targetId)?.name ??
         (hit ? suggest!.folderPath.join(' / ') || suggest!.category : '')
 
     return (
-        <main className="flex h-[518px] w-[320px] flex-col pb-3">
+        <main className="flex h-[450px] w-[320px] flex-col bg-neutral-50/95 pb-3 dark:bg-neutral-950/95">
             {/* 顶栏：品牌标 + 设置（页签制已取消） */}
             <header className="flex shrink-0 items-center px-4 pb-1 pt-3">
                 <img src="/brand/mark-color.svg" alt="" aria-hidden draggable={false} className="size-5 shrink-0" />
@@ -331,38 +377,7 @@ function Popup() {
                     </section>
                 )}
 
-                {versions.length > 0 && (
-                    <section className="mb-3">
-                        <p className="mb-1 text-[11px] text-neutral-400">整理版本（历史永不删除，可回滚）</p>
-                        <ul className="space-y-1 text-[11px] text-neutral-500">
-                            {versions.slice(0, 3).map(v => (
-                                <li key={v.id} className="flex items-center gap-2">
-                                    <span className="min-w-0 flex-1 truncate">
-                                        {v.label === 'material_convert'
-                                            ? '收入资料库'
-                                            : v.kind === 'undo'
-                                              ? '撤销'
-                                              : v.session_id
-                                                ? '整理'
-                                                : '自动归位'}{' '}
-                                        · {v.actionCount} 项 · {v.created_at.slice(5, 16).replace('T', ' ')}
-                                    </span>
-                                    {v.reverted === 0 && (
-                                        <button
-                                            className="shrink-0 rounded-md px-1.5 py-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                                            disabled={rollingBack}
-                                            onClick={() => void rollback(v.id, '已回滚')}
-                                        >
-                                            回滚
-                                        </button>
-                                    )}
-                                </li>
-                            ))}
-                        </ul>
-                    </section>
-                )}
-
-                {inboxItems.length === 0 && versions.length === 0 && (
+                {inboxItems.length === 0 && (
                     <p className="pt-4 text-center text-[11px] text-neutral-400">一切就绪——收藏后 AI 在后台自动整理</p>
                 )}
             </div>
@@ -370,15 +385,136 @@ function Popup() {
             {/* 底部固定：唯一主按钮（弱化为浅靛底深靛字）+ 低频「更多」 */}
             <footer className="shrink-0 px-4 pt-2">
                 {status && <p className="mb-1.5 text-center text-xs text-emerald-600">{status}</p>}
-                {savable && candidateFolders.length > 0 && (
+                {savable && !privacy && (
+                    <section className="mb-2 rounded-xl border border-neutral-200/70 bg-white/80 p-2 shadow-sm backdrop-blur dark:border-neutral-700/70 dark:bg-neutral-900/60">
+                        <p className="mb-1 text-[11px] text-neutral-500">
+                            自动分类候选（默认已选最匹配）
+                            {suggesting ? ' · 识别中…' : ''}
+                        </p>
+                        {candidates.length > 0 ? (
+                            <div className="space-y-1">
+                                {candidates.map((candidate, index) => (
+                                    <button
+                                        key={candidate.folderId}
+                                        type="button"
+                                        className={`w-full rounded-xl px-2 py-1.5 text-left text-xs ${
+                                            folderChoice === candidate.folderId
+                                                ? 'bg-[#007AFF]/15 text-[#007AFF] dark:bg-[#007AFF]/25 dark:text-[#8ec2ff]'
+                                                : 'bg-white text-neutral-700 hover:bg-neutral-100 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700'
+                                        }`}
+                                        onClick={() => {
+                                            setFolderChoice(candidate.folderId)
+                                            setNewCategoryChoice('')
+                                        }}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="truncate">
+                                                {index === 0 ? '⭐ ' : ''}
+                                                {candidate.name}
+                                            </span>
+                                            <span className="shrink-0 text-[11px] text-neutral-500">
+                                                匹配度 {Math.round((candidate.confidence ?? 0) * 100)}%
+                                            </span>
+                                        </div>
+                                        <div className="truncate text-[11px] text-neutral-500">{candidate.reason}</div>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="text-[11px] text-neutral-500">暂无可用目录候选</p>
+                        )}
+                        {llmNewCategorySuggestions.length > 0 && (
+                            <div className="mt-2">
+                                <p className="mb-1 text-[11px] text-neutral-500">LLM 建议新目录（优先）</p>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {llmNewCategorySuggestions.map(name => (
+                                        <button
+                                            key={name}
+                                            type="button"
+                                            className={`rounded-xl px-2 py-1 text-[11px] ${
+                                                newCategoryChoice === name
+                                                    ? 'bg-[#007AFF]/15 text-[#007AFF] dark:bg-[#007AFF]/25 dark:text-[#8ec2ff]'
+                                                    : 'bg-white text-neutral-600 hover:bg-neutral-100 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700'
+                                            }`}
+                                            onClick={() => {
+                                                setNewCategoryChoice(name)
+                                                setFolderChoice('')
+                                            }}
+                                        >
+                                            新建「{name}」
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                        {llmFreeSuggestion && (
+                            <div className="mt-2">
+                                <p className="mb-1 text-[11px] text-neutral-500">
+                                    LLM 推荐新分类（不参考本地目录）
+                                </p>
+                                <button
+                                    type="button"
+                                    className={`w-full rounded-xl px-2 py-1.5 text-left text-xs ${
+                                        newCategoryChoice === llmFreeSuggestion.name
+                                            ? 'bg-[#007AFF]/15 text-[#007AFF] dark:bg-[#007AFF]/25 dark:text-[#8ec2ff]'
+                                            : 'bg-white text-neutral-700 hover:bg-neutral-100 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700'
+                                    }`}
+                                    onClick={() => {
+                                        setNewCategoryChoice(llmFreeSuggestion.name)
+                                        setFolderChoice('')
+                                    }}
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="truncate">新建「{llmFreeSuggestion.name}」</span>
+                                        <span className="shrink-0 text-[11px] text-neutral-500">
+                                            匹配度 {Math.round(llmFreeSuggestion.confidence * 100)}%
+                                        </span>
+                                    </div>
+                                    <div className="text-[11px] text-neutral-500">由页面语义直接推荐（不沿用本地目录）</div>
+                                    {llmFreeSuggestion.tags?.length ? (
+                                        <div className="mt-1 truncate text-[11px] text-neutral-500">
+                                            标签：{llmFreeSuggestion.tags.join('、')}
+                                        </div>
+                                    ) : null}
+                                </button>
+                            </div>
+                        )}
+                        <details className="mt-2 text-[11px] text-neutral-500">
+                            <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+                                以上都不合适？再手动输入（兜底）
+                            </summary>
+                            <div className="mt-1.5 flex gap-1.5">
+                                <input
+                                    className="min-w-0 flex-1 rounded-xl border px-2 py-1.5 text-xs dark:border-neutral-700"
+                                    placeholder="新目录名（仅兜底）"
+                                    value={manualCategoryInput}
+                                    onChange={e => setManualCategoryInput(e.target.value)}
+                                />
+                                <button
+                                    type="button"
+                                    className="rounded-xl bg-neutral-100 px-2 py-1 text-[11px] text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                                    onClick={() => {
+                                        const v = manualCategoryInput.trim()
+                                        if (!v) return
+                                        setNewCategoryChoice(v)
+                                        setFolderChoice('')
+                                    }}
+                                >
+                                    使用
+                                </button>
+                            </div>
+                        </details>
+                    </section>
+                )}
+                {savable && privacy && privacyChoices.length > 0 && (
                     <div className="mb-2 flex gap-1.5 overflow-x-auto">
-                        {candidateFolders.map((candidate, index) => (
+                        {privacyChoices.map((candidate, index) => (
                             <button
                                 key={candidate.id}
                                 type="button"
-                                className={`h-7 shrink-0 rounded-md px-2 text-xs ${
+                                className={`h-7 shrink-0 rounded-xl px-2 text-xs ${
                                     folderChoice === candidate.id
-                                        ? 'bg-indigo-600 text-white'
+                                        ? 'bg-[#007AFF] text-white'
                                         : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700'
                                 }`}
                                 title={index === 0 ? '最可能分类' : '可选分类'}
@@ -414,7 +550,7 @@ function Popup() {
                         />
                         {savable && (
                             <button
-                                className="mt-2 w-full rounded-lg bg-neutral-100 px-3 py-1.5 text-xs hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700"
+                                className="mt-2 w-full rounded-xl bg-neutral-100 px-3 py-1.5 text-xs hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700"
                                 onClick={() => send('save-to-inbox', '已放入收纳盒', '已收藏过')}
                             >
                                 不想了，先丢收纳盒
@@ -435,11 +571,13 @@ function Popup() {
                     </details>
                 )}
                 <button
-                    className="w-full rounded-lg bg-indigo-100 px-3 py-2.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-200 disabled:opacity-40 dark:bg-indigo-950 dark:text-indigo-200 dark:hover:bg-indigo-900"
+                    className="w-full rounded-2xl bg-[#007AFF] px-3 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#0062CC] disabled:opacity-40"
                     disabled={!savable || busy || (privacy !== false && !folderChoice)}
-                    title={hit ? `AI 建议 · 缓存命中：${targetName}` : 'AI 将读取页面自动分类，拿不准才会问你'}
+                    title={hit ? `自动分类建议：${targetName}` : 'AI 将读取页面自动分类，拿不准才会问你'}
                     onClick={() =>
-                        targetId
+                        newCategoryChoice && privacy === false
+                            ? void createFolderAndSave(newCategoryChoice)
+                            : targetId
                             ? void saveToFolder(targetId)
                             : send('save-to-inbox', '已放入收纳盒，AI 分类中…', '已收藏过')
                     }
@@ -447,12 +585,14 @@ function Popup() {
                     {busy
                         ? '收藏中…'
                         : !savable
-                          ? '✓ 收藏（此页不支持）'
+                          ? '确定（此页不支持）'
                           : privacy !== false
-                            ? '✓ 收藏'
-                            : targetId
-                              ? `✓ 收藏到「${targetName}」`
-                              : '✓ 收藏，交给 AI 归位'}
+                            ? '确定收藏'
+                            : newCategoryChoice
+                              ? `确定并新建「${newCategoryChoice}」`
+                              : targetId
+                                ? `确定收藏到「${targetName}」`
+                                : '确定收藏到收纳盒'}
                 </button>
             </footer>
         </main>

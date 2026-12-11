@@ -275,8 +275,11 @@ export interface SuggestDto {
         name: string
         path: string[]
         confidence: number
-        source: 'domain_cache' | 'domain_map' | 'keyword' | 'folder_match'
+        source: 'domain_cache' | 'domain_map' | 'keyword' | 'folder_match' | 'llm'
+        reason: string
     }>
+    newCategorySuggestions?: string[]
+    llmCategorySuggestion?: { name: string; confidence: number; tags?: string[] } | null
 }
 export interface FolderDto {
     id: string
