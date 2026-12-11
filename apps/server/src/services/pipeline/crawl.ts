@@ -5,6 +5,27 @@ import { bookmarkGate } from '../sensitive/sensitive'
 import type { MaterialConversionCandidate } from '../../db/store'
 import type { Pipeline } from '../pipeline'
 
+/** D142：HTML → 页面 snippet 共享提取（crawlOne 取证与 suggest 内容增强共用，D102 收口）。
+ *  粗取口径：title + meta/og description + 剥脚本样式标签后的正文摘录（maxChars 截断）。 */
+export function extractPageSnippet(
+    html: string,
+    maxChars: number,
+): { title: string | null; description: string | null; text: string } {
+    const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim() || null
+    const description =
+        /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i.exec(html)?.[1] ??
+        /<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i.exec(html)?.[1] ??
+        null
+    const text = html
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxChars)
+    return { title, description, text }
+}
+
 export const crawlMethods = {
     async crawlOne(this: Pipeline, 
         bookmarkId: string,
@@ -56,16 +77,7 @@ export const crawlMethods = {
                 throw new Error(`HTTP ${res.status}`)
             }
             const html = (await res.readBody(budget.maxBytes)).toString('utf8')
-            const description =
-                /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i.exec(html)?.[1] ??
-                /<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i.exec(html)?.[1]
-            const text = html
-                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-                .replace(/<[^>]+>/g, ' ')
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, 20_000)
+            const { description, text } = extractPageSnippet(html, 20_000)
             if (opts.expected && !this.store.materialCandidateMatches(opts.expected))
                 return { ok: false, reason: 'stale_candidate' }
             // 即使显式 crawl，也不能把异步旧 URL 的正文写进已被修改的实体。

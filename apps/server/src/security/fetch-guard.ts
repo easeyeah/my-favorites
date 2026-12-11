@@ -384,14 +384,15 @@ const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-api-key', 'prox
  *    GitHub 仓库页等全部挡死，用户显式动作反而失败——体验灾难）。
  * 内存瞬时占用 = maxBytes 上限（峰值 5MB、单条串行），NAS 资源红线内。
  */
-export function crawlBudget(grade: 'background' | 'explicit'): {
+export function crawlBudget(grade: 'background' | 'explicit' | 'suggest'): {
     maxBytes: number
     timeoutMs: number
     totalTimeoutMs: number
 } {
-    return grade === 'explicit'
-        ? { maxBytes: 5 * 1024 * 1024, timeoutMs: 20_000, totalTimeoutMs: 45_000 }
-        : { maxBytes: 500_000, timeoutMs: 10_000, totalTimeoutMs: 25_000 }
+    if (grade === 'explicit') return { maxBytes: 5 * 1024 * 1024, timeoutMs: 20_000, totalTimeoutMs: 45_000 }
+    // D142：suggest 内容增强档——popup 即时建议有界抓取（配合 popup 12s 超时 + LLM 8s，留余量）
+    if (grade === 'suggest') return { maxBytes: 300_000, timeoutMs: 5_000, totalTimeoutMs: 6_000 }
+    return { maxBytes: 500_000, timeoutMs: 10_000, totalTimeoutMs: 25_000 }
 }
 
 export async function guardedFetch(
