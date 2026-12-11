@@ -124,6 +124,8 @@ export function Library() {
     const routeQ = useRoute().params.get('q') ?? ''
     const [tree, setTree] = useState<FolderTreeNode[]>([])
     const [items, setItems] = useState<Bookmark[] | null>(null)
+    // D135：主列表加载失败不再渲染成「空库」（D62③ 失败可观测）——错误态 + 重试
+    const [listError, setListError] = useState<string | null>(null)
     const [selected, setSelected] = useState<string | 'all'>('all')
     const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
     // 版本历史：激活时右栏列表区切换为历史面板（D110 起整理全部书签走任务弹窗，不再占用右栏）
@@ -380,9 +382,22 @@ export function Library() {
                 limit: PAGE,
                 offset: (pageNumber - 1) * PAGE,
             }
-            const r = await fetchers.bookmarksPage(cfg, query).catch(() => ({ items: [] as Bookmark[], total: 0 }))
+            const r = await fetchers.bookmarksPage(cfg, query).catch((err: unknown) => {
+                if (!staleGen()) {
+                    setListError(String(err instanceof Error ? err.message : err).slice(0, 120))
+                }
+                return null
+            })
             if (staleGen()) return
             listGenRef.current++
+            if (r === null) {
+                // 失败：错误态 + 重试入口，不冒充「空库」
+                setItems([])
+                setTotal(0)
+                setPage(pageNumber)
+                return
+            }
+            setListError(null)
             setItems(r.items)
             setTotal(r.total)
             setPage(pageNumber)
@@ -1920,6 +1935,21 @@ export function Library() {
                             {items === null ? (
                                 <div className="py-2">
                                     <RowsSkeleton rows={6} />
+                                </div>
+                            ) : listError ? (
+                                <div className="py-6 text-center">
+                                    <p className="text-sm text-red-600">列表加载失败：{listError}</p>
+                                    <p className="text-muted-foreground mt-1 text-xs">
+                                        数据仍安全存放在服务端——这通常是网络或服务端临时问题
+                                    </p>
+                                    <Button
+                                        size="xs"
+                                        variant="outline"
+                                        className="mt-3"
+                                        onClick={() => void loadPage(selected, page, statusFilter)}
+                                    >
+                                        重试
+                                    </Button>
                                 </div>
                             ) : items.length === 0 ? (
                                 <div>
