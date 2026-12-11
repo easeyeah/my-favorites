@@ -82,7 +82,7 @@
 | 行为 | 说明 |
 |---|---|
 | `POST /settings/webhooks` | 校验 `label/url(^https?:\/\/)/events(非空数组)`；`granularity` 仅接受 `'full'`（否则 meta）；`saveHook` 落库后审计 `webhook.saved`（detail = label + 事件列表） |
-| secret 语义 | 新建存原值；更新时 `secret: undefined` = 保持原值，`null` = 清除——`store.saveHook` 读旧行实现 |
+| secret 语义 | 新建/更新经 `protectKeyForStorage` 加密（D134）；更新时 `secret: undefined` = 保持原值，`null` = 清除——`store.saveHook` 读旧行实现 |
 | 列表脱敏 | `store.listHooks()` 返回 `has_secret` 布尔，**永不回 secret 原值** |
 | `DELETE /settings/webhooks/:id` | 删行 + 审计 `webhook.removed`；不存在 404 |
 | `POST /settings/webhooks/:id/test` | 发一条 `checkup.done` 测试事件（走同一签名/SSRF/重试链路）；目标不可达时 HTTP 200 + `{ok:false, error}`（不抛 500） |
@@ -167,7 +167,7 @@
 
 | 存储 | 字段 | 说明 |
 |---|---|---|
-| 表 `hook`（迁移 v8） | `id` PK、`label`、`url`、`events`（JSON 数组）、`secret`（TEXT，**明文落库**）、`granularity`（默认 meta）、`enabled`（默认 1）、`created_at` | 出站 Webhook 配置 |
+| 表 `hook`（迁移 v8） | `id` PK、`label`、`url`、`events`（JSON 数组）、`secret`（TEXT，**D134 起密文落库** `v1:` AES-256-GCM，存量明文兼容）、`granularity`（默认 meta）、`enabled`（默认 1）、`created_at` | 出站 Webhook 配置 |
 | 表 `audit_log`（迁移 v9） | `id` AUTOINCREMENT、`kind`、`detail`（≤300 字摘要）、`source`（≤100 字客户端标识）、`created_at` | 认证/令牌/配置/发布/系统管理/数据操作；主库与用户库各一份 |
 | 外发头 | `X-MF-Signature: sha256=<hex>`、`X-MF-Timestamp`（= payload.ts） | HMAC-SHA256(secret, body) |
 | 消息名/存储键 | 不适用（无扩展端参与；`?mock` 演示数据在 `apps/web/src/lib/mock.ts` `db.webhooks`） | — |
@@ -207,7 +207,7 @@
 3. **hooks.ts 文件头注释「失败退避重试 ×3（1s/4s/9s）」与实现不符**：3 次尝试只有 2 段等待（1s、4s），「9s」不存在。
 4. **`X-MF-Timestamp` 只是透传时间戳**：无接收方可校验的新鲜度窗口/重放防护实现，「时间戳防重放」是文件头注释的说法，代码只有签名 + 时间戳头。
 5. **Hook 投递失败不可观测**：无逐 Hook 落库/审计/重试队列（§5）；产品与 D62③ 口径下应视为 🚧。
-6. **hook.secret 明文落库（代码盘点发现，未登记 §10）**：`saveHook` 直存原值，未走 `secret-box` AES-256-GCM（对比 `provider_config.api_key` 密文）；数据库/备份即签名凭据泄露面。列表出口已脱敏（`has_secret`）。
+6. ~~**hook.secret 明文落库**~~ **已修复（D134）**：`saveHook` 走 `protectKeyForStorage`（与 Provider Key 同一 AES-256-GCM 加密层；生产无 MF_SECRET_KEY → 400 明确指引），投递/测试端点 `keyForUse` 内存解密；存量明文兼容读取、下次保存升级密文。回归 `hook-secret-encryption.test.ts`（密文落库 / 签名用原文 / 存量兼容 / 生产拒绝）。
 7. **granularity / secret 无管理台 UI**：仅 API 可配；web 添加弹窗与行内都不露（产品.md §8.2 第 10 项未提，功能面窄于 API）。
 8. **事件名无白名单校验**：POST 接受任意事件字符串，未知事件永不触发（死配置无提示）。
 9. **系统管理四类审计落发起管理员自己的库**（18 篇已登记）：`admin.ts` 用 `store.audit` 而非 `registry.audit`，多管理员部署互不可见。
