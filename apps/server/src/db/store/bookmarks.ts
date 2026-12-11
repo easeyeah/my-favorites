@@ -565,7 +565,7 @@ export const bookmarksMethods = {
                         str(m.updated_at) ?? now(),
                         str(m.category),
                     )
-                materials += res.changes
+                materials += Number(res.changes)
             }
             for (const s of payload.inbox ?? []) {
                 const bid = str(s.bookmark_id)

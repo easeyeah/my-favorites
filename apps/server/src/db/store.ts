@@ -586,6 +586,7 @@ export interface Store {
         summary: string | null
         site_type: string | null
         has_snapshot: boolean
+        added_at: string
     }>
     navSites(): Array<{
         slug: string
