@@ -150,23 +150,36 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
                 name: string
                 source?: string
                 is_system_inbox?: number
+                sort?: number
+                root?: string
+                rev?: number
             }>
             bookmarks?: Array<Record<string, unknown>>
+            caches?: Array<Record<string, unknown>>
+            materials?: Array<Record<string, unknown>>
+            inbox?: Array<Record<string, unknown>>
         } | null
         if (!body?.bookmarks || !Array.isArray(body.bookmarks)) {
             return c.json({ error: 'invalid_export_format' }, 400)
         }
+        const str = (v: unknown): string | null => (v === undefined || v === null ? null : String(v))
         let restored = 0
         let skipped = 0
         let invalidUrls = 0
+        let inboxConflicts = 0
         for (const f of body.folders ?? []) {
-            store.insertImportedFolder({
+            // D136：保留 sort/root/rev；系统收纳盒唯一（第二个拒收，不再造出双盒）
+            const status = store.insertImportedFolder({
                 id: String(f.id),
                 parent_id: f.parent_id ?? null,
                 name: String(f.name),
                 source: f.source ?? 'imported',
                 is_system_inbox: f.is_system_inbox ?? 0,
+                sort: f.sort,
+                root: f.root,
+                rev: f.rev,
             })
+            if (status === 'inbox_conflict') inboxConflicts++
         }
         for (const b of body.bookmarks) {
             // D134：导入通道与 POST /bookmarks 同一 scheme 边界——非 http(s) 不得入库：
@@ -181,31 +194,74 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
                 url_raw: String(b.url_raw),
                 url_canonical: String(b.url_canonical),
                 title: String(b.title),
-                description: (b.description as string | null) ?? null,
-                status: (b.status as string) ?? 'normal',
-                favicon_url: (b.favicon_url as string | null) ?? null,
-                cover_url: (b.cover_url as string | null) ?? null,
+                description: str(b.description),
+                status: str(b.status) ?? 'normal',
+                favicon_url: str(b.favicon_url),
+                cover_url: str(b.cover_url),
                 added_at: String(b.added_at),
-                last_checked_at: (b.last_checked_at as string | null) ?? null,
+                last_checked_at: str(b.last_checked_at),
                 pinned: Number(b.pinned ?? 0),
                 is_private: Number(b.is_private ?? 0),
                 created_at: String(b.created_at ?? now()),
+                // D136：生命周期列原样回灌——软归档/已转资料书签不再复活、修订基线不归零
+                archived_into: str(b.archived_into),
+                materialized_at: str(b.materialized_at),
+                materialized_from_folder_id: str(b.materialized_from_folder_id),
+                materialized_generation: Number(b.materialized_generation ?? 0),
+                materialized_version_id: str(b.materialized_version_id),
+                content_revision: Number(b.content_revision ?? 1),
+                site_type: str(b.site_type),
+                suspect_streak: Number(b.suspect_streak ?? 0),
+                last_fail_reason: str(b.last_fail_reason),
+                url_key_version: Number(b.url_key_version ?? 2),
             })
             if (inserted) restored++
             else skipped++
         }
-        return c.json({ restored, skipped, invalid_urls: invalidUrls })
+        // D136：caches/materials/inbox_state 随导出回灌（只接受书签已存在的行）
+        const extras = store.restoreImportedExtras({
+            caches: body.caches,
+            materials: body.materials,
+            inbox: body.inbox,
+        })
+        // 不在回灌范围的类别如实报告（凭据绝不导出；版本/偏好跨库语义复杂，见 01 篇 §2.10）
+        const raw = body as Record<string, unknown>
+        const skippedCategories = [
+            'organize_versions',
+            'organize_sessions',
+            'preferences',
+            'privacy_domains',
+            'providers',
+        ].filter(k => Array.isArray(raw[k]) && (raw[k] as unknown[]).length > 0)
+        return c.json({
+            restored,
+            skipped,
+            invalid_urls: invalidUrls,
+            ...(inboxConflicts > 0 ? { inbox_conflicts: inboxConflicts } : {}),
+            caches_restored: extras.caches,
+            materials_restored: extras.materials,
+            inbox_restored: extras.inbox,
+            ...(skippedCategories.length > 0 ? { skipped_categories: skippedCategories } : {}),
+        })
     })
 
     api.get('/export/html', c => {
-        const folders = store.listFolders()
-        const folderName = (id: string) => folders.find(f => f.id === id)?.name ?? '未整理'
-        const items = store.listBookmarks({ limit: 'all' }).map(b => ({
-            url: b.url_raw,
-            title: b.title,
-            folderPath: [folderName(b.folder_id)],
-            addedAt: b.added_at,
-        }))
+        // D136：完整目录层级（此前单层 folderPath + 时间序打散成上千段同名 H3，
+        // 与「可直接导入任何浏览器」承诺落差）；按路径聚组排序；默认滤私密（与 /export/json 同口径，
+        // 完整备份走 /export/user）；无条数窗口（D104）
+        const items = store
+            .listBookmarks({ limit: 'all', includePrivate: false })
+            .map(b => ({
+                url: b.url_raw,
+                title: b.title,
+                folderPath: store.folderPath(b.folder_id),
+                addedAt: b.added_at,
+            }))
+            .sort(
+                (a, b) =>
+                    a.folderPath.join('/').localeCompare(b.folderPath.join('/')) ||
+                    a.addedAt.localeCompare(b.addedAt),
+            )
         c.header('content-type', 'text/html; charset=utf-8')
         c.header('content-disposition', 'attachment; filename=bookmarks.html')
         return c.body(exportNetscapeHtml(items))

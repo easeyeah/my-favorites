@@ -187,7 +187,10 @@ export interface Store {
         name: string
         source?: string
         is_system_inbox?: number
-    }): void
+        sort?: number
+        root?: string
+        rev?: number
+    }): 'inserted' | 'exists' | 'inbox_conflict'
     insertImportedBookmark(b: {
         id: string
         folder_id: string
@@ -203,7 +206,22 @@ export interface Store {
         pinned: number
         is_private: number
         created_at: string
+        archived_into?: string | null
+        materialized_at?: string | null
+        materialized_from_folder_id?: string | null
+        materialized_generation?: number
+        materialized_version_id?: string | null
+        content_revision?: number
+        site_type?: string | null
+        suspect_streak?: number
+        last_fail_reason?: string | null
+        url_key_version?: number
     }): boolean
+    restoreImportedExtras(payload: {
+        caches?: Array<Record<string, unknown>>
+        materials?: Array<Record<string, unknown>>
+        inbox?: Array<Record<string, unknown>>
+    }): { caches: number; materials: number; inbox: number }
     upsertCache(input: {
         bookmarkId: string
         l1Summary?: string | null

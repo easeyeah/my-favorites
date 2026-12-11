@@ -91,13 +91,17 @@ export function exportNetscapeHtml(items: Array<ParsedBookmark & { folderPath: s
         for (let j = i; j < item.folderPath.length; j++) {
             const name = item.folderPath[j]
             if (name === undefined) continue
-            lines.push(`<DT><H3>${name}</H3>`)
+            // D136：目录名转义（标题/URL 早已转义，H3 此前裸拼——目录名含 <>& 会破坏文件结构）
+            lines.push(
+                `<DT><H3>${name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</H3>`,
+            )
             lines.push('<DL><p>')
             lastPath.push(name)
         }
-        const date = item.addedAt ? ` ADD_DATE="${Math.floor(new Date(item.addedAt).getTime() / 1000)}"` : ''
+        const ts = item.addedAt ? Math.floor(new Date(item.addedAt).getTime() / 1000) : NaN
+        const date = Number.isFinite(ts) && ts >= 0 ? ` ADD_DATE="${ts}"` : ''
         lines.push(
-            `<DT><A HREF="${item.url.replace(/"/g, '&quot;')}"${date}>${item.title
+            `<DT><A HREF="${item.url.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"${date}>${item.title
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')}</A>`,

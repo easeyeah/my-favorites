@@ -397,20 +397,39 @@ export const bookmarksMethods = {
         return { total: row.total, dead: row.dead ?? 0, suspect: row.suspect ?? 0 }
     },
 
-    /** D73 迁移回灌：目录按导出原样直插（保留原 id；已存在跳过，sort 用时间片保持导入顺序） */
-    insertImportedFolder(this: Store, f: {
-        id: string
-        parent_id: string | null
-        name: string
-        source?: string
-        is_system_inbox?: number
-    }): void {
-        if (this.getFolder(f.id)) return
+    /** D73 迁移回灌：目录按导出原样直插（保留原 id；已存在跳过）。
+     * D136：保留 sort/root/rev（此前 root 恒落 bar、rev 归零）；系统收纳盒唯一——第二个拒收 */
+    insertImportedFolder(
+        this: Store,
+        f: {
+            id: string
+            parent_id: string | null
+            name: string
+            source?: string
+            is_system_inbox?: number
+            sort?: number
+            root?: string
+            rev?: number
+        },
+    ): 'inserted' | 'exists' | 'inbox_conflict' {
+        if (this.getFolder(f.id)) return 'exists'
+        if (f.is_system_inbox === 1 && this.inboxFolder()) return 'inbox_conflict'
         this.db
             .prepare(
-                'INSERT OR IGNORE INTO folders (id, parent_id, name, sort, source, is_system_inbox, created_at) VALUES (?,?,?,?,?,?,?)',
+                'INSERT OR IGNORE INTO folders (id, parent_id, name, sort, source, is_system_inbox, root, rev, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
             )
-            .run(f.id, f.parent_id, f.name, Date.now() % 1e9, f.source ?? 'imported', f.is_system_inbox ?? 0, now())
+            .run(
+                f.id,
+                f.parent_id,
+                f.name,
+                f.sort ?? Date.now() % 1e9,
+                f.source ?? 'imported',
+                f.is_system_inbox ?? 0,
+                f.root ?? 'bar',
+                f.rev ?? 0,
+                now(),
+            )
+        return 'inserted'
     },
 
     /** D73 迁移回灌：书签按导出原样直插（保留原 id/时间；主键或约束冲突 = 已存在，返回 false 由调用方计 skipped） */
@@ -429,11 +448,24 @@ export const bookmarksMethods = {
         pinned: number
         is_private: number
         created_at: string
+        /** D136：生命周期列随导出原样回灌（此前丢失 → 软归档/已转资料书签复活、修订基线归零） */
+        archived_into?: string | null
+        materialized_at?: string | null
+        materialized_from_folder_id?: string | null
+        materialized_generation?: number
+        materialized_version_id?: string | null
+        content_revision?: number
+        site_type?: string | null
+        suspect_streak?: number
+        last_fail_reason?: string | null
+        url_key_version?: number
     }): boolean {
         try {
             this.db
                 .prepare(
-                    'INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, description, status, favicon_url, cover_url, added_at, last_checked_at, pinned, is_private, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    `INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, description, status, favicon_url, cover_url, added_at, last_checked_at, pinned, is_private, created_at,
+                     archived_into, materialized_at, materialized_from_folder_id, materialized_generation, materialized_version_id, content_revision, site_type, suspect_streak, last_fail_reason, url_key_version)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
                 )
                 .run(
                     b.id,
@@ -450,11 +482,122 @@ export const bookmarksMethods = {
                     b.pinned,
                     b.is_private,
                     b.created_at,
+                    b.archived_into ?? null,
+                    b.materialized_at ?? null,
+                    b.materialized_from_folder_id ?? null,
+                    b.materialized_generation ?? 0,
+                    b.materialized_version_id ?? null,
+                    b.content_revision ?? 1,
+                    b.site_type ?? null,
+                    b.suspect_streak ?? 0,
+                    b.last_fail_reason ?? null,
+                    b.url_key_version ?? 2,
                 )
             return true
         } catch {
             return false
         }
+    },
+
+    /** D136：JSON 回灌补全——caches/materials/inbox_state 随导出回灌（只接受书签已存在的行）。
+     * 封面文件不在导出载荷内：material 行恢复元数据与 cover_url，cover_path 留空（封面可经后续抓取补齐）。
+     * organize_versions/sessions/preferences/privacy/providers 不在回灌范围（凭据绝不导出；
+     * 版本/偏好跨库语义复杂），路由响应如实报 skipped_categories。 */
+    restoreImportedExtras(
+        this: Store,
+        payload: {
+            caches?: Array<Record<string, unknown>>
+            materials?: Array<Record<string, unknown>>
+            inbox?: Array<Record<string, unknown>>
+        },
+    ): { caches: number; materials: number; inbox: number } {
+        let caches = 0
+        let materials = 0
+        let inbox = 0
+        const str = (v: unknown): string | null => (v === undefined || v === null ? null : String(v))
+        this.db.exec('BEGIN')
+        try {
+            for (const c of payload.caches ?? []) {
+                const bid = str(c.bookmark_id)
+                if (!bid || !this.getBookmark(bid)) continue
+                this.db
+                    .prepare(
+                        `INSERT INTO content_cache (bookmark_id, l1_summary, l1_tags, keywords, l2_text, lang, fetched_via, fetched_at, fail_reason)
+                         VALUES (?,?,?,?,?,?,?,?,?)
+                         ON CONFLICT(bookmark_id) DO UPDATE SET
+                           l1_summary=excluded.l1_summary, l1_tags=excluded.l1_tags, keywords=excluded.keywords,
+                           l2_text=excluded.l2_text, lang=excluded.lang, fetched_via=excluded.fetched_via,
+                           fetched_at=excluded.fetched_at, fail_reason=excluded.fail_reason`,
+                    )
+                    .run(
+                        bid,
+                        str(c.l1_summary),
+                        str(c.l1_tags),
+                        str(c.keywords),
+                        str(c.l2_text),
+                        str(c.lang),
+                        str(c.fetched_via),
+                        str(c.fetched_at),
+                        str(c.fail_reason),
+                    )
+                caches++
+            }
+            for (const m of payload.materials ?? []) {
+                const id = str(m.id)
+                const bid = str(m.bookmark_id)
+                if (!id || !bid || !this.getBookmark(bid)) continue
+                const res = this.db
+                    .prepare(
+                        `INSERT OR IGNORE INTO material (id, bookmark_id, type, status, cover_mime, cover_size, cover_url, meta, signals, created_at, updated_at, category)
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+                    )
+                    .run(
+                        id,
+                        bid,
+                        str(m.type) ?? 'article',
+                        str(m.status) ?? 'active',
+                        str(m.cover_mime),
+                        Number(m.cover_size ?? 0),
+                        str(m.cover_url),
+                        str(m.meta) ?? '{}',
+                        str(m.signals) ?? '[]',
+                        str(m.created_at) ?? now(),
+                        str(m.updated_at) ?? now(),
+                        str(m.category),
+                    )
+                materials += res.changes
+            }
+            for (const s of payload.inbox ?? []) {
+                const bid = str(s.bookmark_id)
+                if (!bid || !this.getBookmark(bid)) continue
+                this.db
+                    .prepare(
+                        `INSERT INTO inbox_state (bookmark_id, state, confidence, reason, attempts, updated_at, version_id, reviewed_at, convert_version_id)
+                         VALUES (?,?,?,?,?,?,?,?,?)
+                         ON CONFLICT(bookmark_id) DO UPDATE SET
+                           state=excluded.state, confidence=excluded.confidence, reason=excluded.reason,
+                           attempts=excluded.attempts, updated_at=excluded.updated_at, version_id=excluded.version_id,
+                           reviewed_at=excluded.reviewed_at, convert_version_id=excluded.convert_version_id`,
+                    )
+                    .run(
+                        bid,
+                        str(s.state) ?? 'pending',
+                        s.confidence === undefined || s.confidence === null ? null : Number(s.confidence),
+                        str(s.reason),
+                        Number(s.attempts ?? 0),
+                        str(s.updated_at) ?? now(),
+                        str(s.version_id),
+                        str(s.reviewed_at),
+                        str(s.convert_version_id),
+                    )
+                inbox++
+            }
+            this.db.exec('COMMIT')
+        } catch (err) {
+            this.db.exec('ROLLBACK')
+            throw err
+        }
+        return { caches, materials, inbox }
     },
 
     // ---------- domain_cache ----------
