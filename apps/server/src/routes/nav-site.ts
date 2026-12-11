@@ -14,6 +14,29 @@ import { esc, clientKeyOf, type RouteContext } from './context'
 export function mountNavSite(root: Hono, ctx: RouteContext): void {
     const { store, registry } = ctx
 
+    // D134：公开页专属 CSP（全局基线刻意跳过 /s/，此前公开页完全无 CSP）。
+    // 模板含内联搜索脚本/样式 → script/style 保留 unsafe-inline；外部脚本/插件/基址劫持仍被禁。
+    // favicon 来自任意站点 → img-src 放开；javascript: 链接由渲染侧 isHttpUrl 白名单拦（CSP 不拦导航）。
+    root.use('/s/*', async (c, next) => {
+        await next()
+        if (!c.res.headers.get('content-security-policy')) {
+            c.header(
+                'content-security-policy',
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src * data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+            )
+        }
+    })
+
+    /** D134：Secure cookie 判定——反代终止 TLS 时服务端看到的是 http，
+     * MF_TRUST_PROXY=1 时采信 X-Forwarded-Proto（与 clientKeyOf 采信 XFF 同一口径） */
+    const requestIsHttps = (c: { req: { url: string; header: (n: string) => string | undefined } }): boolean => {
+        if (process.env.MF_TRUST_PROXY === '1') {
+            const proto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim()
+            if (proto) return proto === 'https'
+        }
+        return new URL(c.req.url).protocol === 'https:'
+    }
+
     // DEV-01：全局 /s/search 已关闭（曾可匿名搜全库，包括私密书签）。
     // 公开搜索必须携带站点标识：/s/:slug/search 且仅覆盖该站显式发布集合。
     root.get('/s/search', c => {
@@ -72,7 +95,7 @@ export function mountNavSite(root: Hono, ctx: RouteContext): void {
         }
         clearLoginFailures(key)
         const token = signNavAccess(store, registry, site.slug, site.revision)
-        c.header('set-cookie', navAccessCookieHeader(site.slug, token, new URL(c.req.url).protocol === 'https:'))
+        c.header('set-cookie', navAccessCookieHeader(site.slug, token, requestIsHttps(c)))
         c.header('cache-control', 'no-store')
         return c.redirect(`/s/${site.slug}`, 303)
     })

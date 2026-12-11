@@ -1,4 +1,5 @@
 /** 导航站生成与公开渲染（F4：4 套模板 + 页脚水印 + 密码访问） */
+import { isHttpUrl } from '@mf/shared'
 import type { Store } from '../db/store'
 
 export interface NavItem {
@@ -248,8 +249,16 @@ export function renderNavHtml(
 ): string {
     const template = opts.template ?? 'grid'
     const themeColor = opts.config?.themeColor
-    // 原型 13：自定义卡片（📌 常用组置顶）——唯一允许任意 URL 的手动例外
-    const custom = opts.config?.customCards ?? []
+    // D134：公开渲染只允许 http(s) 链接（纵深防御：存量 config / 导入带入的非 http URL；
+    // esc() 只转义字符不过滤 scheme，javascript: href 会原样进公开页）
+    data = {
+        ...data,
+        groups: data.groups
+            .map(g => ({ ...g, items: g.items.filter(it => isHttpUrl(it.url)) }))
+            .filter(g => g.items.length > 0),
+    }
+    // 原型 13：自定义卡片（📌 常用组置顶）——唯一允许任意 URL 的手动例外（仍限 http(s)）
+    const custom = (opts.config?.customCards ?? []).filter(c => isHttpUrl(c.url))
     if (custom.length > 0) {
         data = {
             ...data,

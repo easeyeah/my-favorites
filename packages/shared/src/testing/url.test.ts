@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canonicalizeUrl, isPrivacyDomain, URL_KEY_RULES_VERSION } from '../index'
+import { canonicalizeUrl, isHttpUrl, isPrivacyDomain, URL_KEY_RULES_VERSION } from '../index'
 
 describe('canonicalizeUrl（规则 v2：保守查重键）', () => {
     it('域名小写；不再强制 https、不再去 www', () => {
@@ -100,5 +100,26 @@ describe('isPrivacyDomain（红线 2：抓取/AI 前强制校验）', () => {
     it('大写/带空白清单条目同口径命中（用户录入 *.Alipay.COM 不失效）', () => {
         expect(isPrivacyDomain('https://m.alipay.com/x', { patterns: ['*.Alipay.COM'] })).toBe(true)
         expect(isPrivacyDomain('https://m.alipay.com/x', { patterns: [' ALIPAY.COM '] })).toBe(true)
+    })
+})
+
+describe('isHttpUrl（D134：公开渲染/导入/自定义卡共用的 scheme 安全闸）', () => {
+    it('http(s) 放行；javascript:/data:/file: 等一律拒绝', () => {
+        expect(isHttpUrl('https://example.com/a')).toBe(true)
+        expect(isHttpUrl('http://example.com')).toBe(true)
+        expect(isHttpUrl('  https://example.com  ')).toBe(true)
+        expect(isHttpUrl('javascript:alert(1)')).toBe(false)
+        expect(isHttpUrl('JaVaScRiPt:alert(1)')).toBe(false)
+        expect(isHttpUrl('data:text/html,<script>1</script>')).toBe(false)
+        expect(isHttpUrl('file:///etc/passwd')).toBe(false)
+        expect(isHttpUrl('chrome://settings')).toBe(false)
+    })
+
+    it('非字符串/空串/坏 URL 拒绝（不抛错）', () => {
+        expect(isHttpUrl(undefined)).toBe(false)
+        expect(isHttpUrl(null)).toBe(false)
+        expect(isHttpUrl(123)).toBe(false)
+        expect(isHttpUrl('')).toBe(false)
+        expect(isHttpUrl('not a url')).toBe(false)
     })
 })

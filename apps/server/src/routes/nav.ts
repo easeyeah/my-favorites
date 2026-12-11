@@ -3,6 +3,7 @@
  * 默认私有：发布必须显式给出书签或目录集合（DEV-01）；公开渲染在 ./nav-site.ts。
  */
 import type { Hono } from 'hono'
+import { isHttpUrl } from '@mf/shared'
 import { Store } from '../db/store'
 import { currentUserId } from '../db/tenancy'
 import { analyzeSiteProjection, type SiteProjection } from '../services/site-analysis'
@@ -138,6 +139,13 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
                 }
                 return c.json({ error: 'empty_publication_scope', hint: '发布前必须显式选择书签或目录' }, 400)
             }
+            if (String(err).includes('inbox_not_publishable')) {
+                // D134：收纳盒永不公开（服务端强制，不再只靠 web 过滤）
+                if (!body.slug) {
+                    store.deleteNavSiteRow(slug)
+                }
+                return c.json({ error: 'inbox_not_publishable', hint: '收纳盒内容不能发布到公开导航站' }, 400)
+            }
             throw err
         }
     })
@@ -192,7 +200,32 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
                 : {}),
             ...(passwordHash !== undefined ? { passwordHash } : {}),
         })
-        if (body.config !== undefined) store.setNavSiteConfig(c.req.param('slug'), body.config)
+        if (body.config !== undefined) {
+            // D134：自定义卡是公开页唯一允许任意 URL 的手动例外——必须 http(s)，
+            // 否则属主可写入 javascript: href 渲染进公开页（对第三方访问者的存储型 XSS 向量）
+            const cards = (body.config as { customCards?: unknown }).customCards
+            if (cards !== undefined) {
+                const valid =
+                    Array.isArray(cards) &&
+                    cards.every(card => {
+                        if (!card || typeof card !== 'object') return false
+                        const c = card as { title?: unknown; url?: unknown; favicon?: unknown }
+                        if (typeof c.title !== 'string' || !isHttpUrl(c.url)) return false
+                        if (c.favicon !== undefined && c.favicon !== null) {
+                            if (typeof c.favicon !== 'string') return false
+                            if (!isHttpUrl(c.favicon) && !c.favicon.startsWith('data:image/')) return false
+                        }
+                        return true
+                    })
+                if (!valid) {
+                    return c.json(
+                        { error: 'invalid_custom_cards', hint: '自定义卡需要标题与 http(s) 链接（favicon 仅限 http(s) 或 data:image）' },
+                        400,
+                    )
+                }
+            }
+            store.setNavSiteConfig(c.req.param('slug'), body.config)
+        }
         const updated = store.getNavSiteFull(c.req.param('slug'))!
         return c.json({
             slug: updated.slug,

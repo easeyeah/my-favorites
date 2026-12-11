@@ -6,6 +6,7 @@ import type { Hono } from 'hono'
 import {
     ingestRequest,
     canonicalizeUrl,
+    isHttpUrl,
     parseNetscapeBookmarks,
     exportNetscapeHtml,
     normalizeFolderPath,
@@ -157,6 +158,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         }
         let restored = 0
         let skipped = 0
+        let invalidUrls = 0
         for (const f of body.folders ?? []) {
             store.insertImportedFolder({
                 id: String(f.id),
@@ -167,6 +169,12 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             })
         }
         for (const b of body.bookmarks) {
+            // D134：导入通道与 POST /bookmarks 同一 scheme 边界——非 http(s) 不得入库：
+            // 公开导航渲染用 url_raw，恶意/损坏导出文件不能把 javascript: 等带进公开页与浏览器镜像
+            if (!isHttpUrl(b.url_raw) || !isHttpUrl(b.url_canonical)) {
+                invalidUrls++
+                continue
+            }
             const inserted = store.insertImportedBookmark({
                 id: String(b.id),
                 folder_id: String(b.folder_id),
@@ -186,7 +194,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             if (inserted) restored++
             else skipped++
         }
-        return c.json({ restored, skipped })
+        return c.json({ restored, skipped, invalid_urls: invalidUrls })
     })
 
     api.get('/export/html', c => {

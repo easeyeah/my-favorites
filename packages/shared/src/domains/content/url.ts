@@ -58,6 +58,19 @@ function normalizeEncoding(pathname: string): string {
     }
 }
 
+/** D134：轻量 http(s) scheme 判定——公开渲染/导入/自定义卡共用的安全闸。
+ * 与 canonicalizeUrl 的区别：不做归一/查重键计算，只答「这个 URL 能否作为链接公开渲染」。
+ * javascript:/data: 等 scheme 一律 false（esc() 只转义字符，不过滤 scheme）。 */
+export function isHttpUrl(raw: unknown): boolean {
+    if (typeof raw !== 'string' || raw.length === 0) return false
+    try {
+        const u = new URL(raw.trim())
+        return u.protocol === 'http:' || u.protocol === 'https:'
+    } catch {
+        return false
+    }
+}
+
 export interface CanonicalUrlResult {
     /** 精确查重键（UNIQUE 约束用；不承担网络打开语义） */
     canonical: string

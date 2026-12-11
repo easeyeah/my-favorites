@@ -82,6 +82,21 @@ export const navMethods = {
         if (selection.folderIds.length === 0 && selection.bookmarkIds.length === 0) {
             throw new Error('empty_publication_scope')
         }
+        // D134：收纳盒永不公开（红线④的服务端强制）——此前仅 web 过滤，直接调 API 可公开盒内书签。
+        // 目录与书签两条选择通道都校验；子树判定防收纳盒被移进已发布目录后的间接泄露。
+        const inbox = this.inboxFolder()
+        if (inbox) {
+            const inboxIds = new Set(this.folderSubtreeIds(inbox.id))
+            if (selection.folderIds.some(id => inboxIds.has(id))) throw new Error('inbox_not_publishable')
+            if (
+                selection.bookmarkIds.some(id => {
+                    const b = this.getBookmark(id)
+                    return b !== undefined && inboxIds.has(b.folder_id)
+                })
+            ) {
+                throw new Error('inbox_not_publishable')
+            }
+        }
         const db = this.db
         db.exec('BEGIN')
         try {
@@ -178,17 +193,22 @@ export const navMethods = {
             l1_summary: string | null
             has_snapshot: number
         }>
-        return rows.map(r => ({
-            id: r.id,
-            folder_id: r.folder_id,
-            title: r.title,
-            url_raw: r.url_raw,
-            favicon_url: r.favicon_url,
-            dead: r.status === 'dead',
-            summary: r.l1_summary,
-            site_type: r.site_type,
-            has_snapshot: r.has_snapshot === 1,
-        }))
+        // D134：纵深防御——展开结果排除收纳盒子树（存量发布集合/收纳盒被移进已发布目录都兜住）
+        const inbox = this.inboxFolder()
+        const inboxIds = inbox ? new Set(this.folderSubtreeIds(inbox.id)) : new Set<string>()
+        return rows
+            .filter(r => !inboxIds.has(r.folder_id))
+            .map(r => ({
+                id: r.id,
+                folder_id: r.folder_id,
+                title: r.title,
+                url_raw: r.url_raw,
+                favicon_url: r.favicon_url,
+                dead: r.status === 'dead',
+                summary: r.l1_summary,
+                site_type: r.site_type,
+                has_snapshot: r.has_snapshot === 1,
+            }))
     },
 
     navSites(this: Store): Array<{
