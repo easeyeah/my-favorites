@@ -174,15 +174,20 @@ export async function loginAccount(username: string, password: string): Promise<
     return { token: body.token!, username: body.username }
 }
 
-/** 统一注册：是否可用由目标实例管理员的注册开关决定；成功即签发首令牌。 */
+/** 统一注册：是否可用由目标实例管理员的注册开关决定；成功即签发首令牌。
+ * D134：全新生产实例首账号需引导凭据（setupToken → x-mf-setup-token，与 setup 同口径）。 */
 export async function registerAccount(
     username: string,
     password: string,
+    setupToken?: string,
 ): Promise<{ token: string; username?: string }> {
     const { serverUrl } = await getConfig()
     const res = await fetch(`${serverUrl}/auth/register`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+            'content-type': 'application/json',
+            ...(setupToken ? { 'x-mf-setup-token': setupToken } : {}),
+        },
         body: JSON.stringify({ username, password, label: 'extension' }),
     })
     const body = (await res.json().catch(() => ({}))) as { token?: string; username?: string; error?: string }

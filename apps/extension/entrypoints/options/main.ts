@@ -23,6 +23,8 @@ const CLOUD_ERR: Record<string, string> = {
     invalid_username: '用户名需 3-32 位字母、数字、- 或 _',
     password_too_short_min_8: '密码至少 8 位',
     register_closed: '当前服务未开放注册，请联系系统管理员',
+    setup_token_required: '全新实例的第一个账号需要部署引导凭据（服务器 data/bootstrap-token.txt 或 MF_SETUP_TOKEN）',
+    user_limit_reached: '该实例用户数已达上限，请联系管理员',
     account_disabled: '该账号已被停用，请联系系统管理员',
     rate_limited: '尝试过于频繁，已被限速，稍后再试',
 }
@@ -142,7 +144,7 @@ async function paintConnStatus(): Promise<void> {
     }
     try {
         const res = await fetch(`${cfg.serverUrl.replace(/\/$/, '')}/healthz`, { signal: AbortSignal.timeout(3000) })
-        const body = (await res.json()) as { ok: boolean; registrationOpen?: boolean }
+        const body = (await res.json()) as { ok: boolean; registrationOpen?: boolean; setupRequired?: boolean }
         const current = await getConfig()
         if (current.serverUrl !== cfg.serverUrl || current.token !== cfg.token) return
         const online = res.ok && body.ok === true
@@ -150,6 +152,8 @@ async function paintConnStatus(): Promise<void> {
         state.textContent = online ? '已连接' : '服务异常'
         // D73：与管理台同一注册策略；旧服务端无此字段时保持入口可见（服务端仍最终校验）。
         ;($('cloud-show-register') as HTMLElement).style.display = body.registrationOpen === false ? 'none' : ''
+        // D134：全新生产实例首账号注册需引导凭据（与 setup 同等保护）
+        ;($('cloud-setup-token-field') as HTMLElement).style.display = body.setupRequired === true ? '' : 'none'
         if (body.registrationOpen === false) {
             ;($('cloud-register') as HTMLElement).style.display = 'none'
             ;($('cloud-login-row') as HTMLElement).style.display = ''
@@ -405,7 +409,10 @@ $('cloud-register-btn').addEventListener('click', async () => {
     }
     msg(el, '注册中…')
     try {
-        const r = await registerAccount(username, password)
+        const tokenField = $('cloud-setup-token-field') as HTMLElement
+        const setupToken =
+            tokenField.style.display !== 'none' ? ($('cloud-setup-token') as HTMLInputElement).value.trim() : undefined
+        const r = await registerAccount(username, password, setupToken || undefined)
         const cfg0 = await getConfig()
         await saveConfig({ serverTokens: { ...(cfg0.serverTokens ?? {}), [cfg0.serverUrl]: r.token } })
         await renderAccount()
