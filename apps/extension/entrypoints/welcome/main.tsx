@@ -20,7 +20,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browser } from 'wxt/browser'
 import { parseNetscapeBookmarks } from '@mf/shared'
-import { api, getConfig, type FolderDto } from '../../src/lib/api'
+import { api, getConfig, sendEvent, type FolderDto } from '../../src/lib/api'
 import { getDeviceId } from '../../src/lib/device'
 import {
     flattenBookmarkTree,
@@ -128,6 +128,23 @@ function Welcome() {
     const [source, setSource] = useState<ImportSource>('tree')
     /** 当前导入尝试（ref 而非 state：重试要复用同一份条目与幂等键，不该因它触发额外渲染） */
     const attemptRef = useRef<ImportAttempt | null>(null)
+    /** D136：连接前置检查——未连接时导入必 401，先给可行动入口而不是裸错误 */
+    const [connected, setConnected] = useState<boolean | null>(null)
+    useEffect(() => {
+        void (async () => {
+            const cfg = await getConfig()
+            if (!cfg.serverUrl || !cfg.token) {
+                setConnected(false)
+                return
+            }
+            try {
+                await api('/auth/me', {})
+                setConnected(true)
+            } catch {
+                setConnected(false)
+            }
+        })()
+    }, [])
     /** 已确认进度（重试续传用：ref 保证回调里读到最新值，不受 useCallback 闭包快照影响） */
     const statRef = useRef<ImportStat | null>(null)
     const applyStat = useCallback((next: ImportStat): void => {
@@ -175,12 +192,12 @@ function Welcome() {
         setPhase('organizing')
         setOrganizeError('')
         try {
-            setOrganize(
-                await api<OrganizeResult>('/organize/sessions', {
-                    method: 'POST',
-                    body: JSON.stringify({ message: '整理' }),
-                }),
-            )
+            const result = await api<OrganizeResult>('/organize/sessions', {
+                method: 'POST',
+                body: JSON.stringify({ message: '整理' }),
+            })
+            setOrganize(result)
+            void sendEvent('organize_applied', { applied: result.applied ?? 0, via: 'welcome' })
         } catch (err) {
             setOrganize(null)
             setOrganizeError(String(err).slice(0, 160))
@@ -202,12 +219,20 @@ function Welcome() {
             const final = await importItems(attempt.items, attempt.key, applyStat, statRef.current)
             statRef.current = final
             attemptRef.current = null // 全部批次已确认：下次点击是全新导入（URL 查重仍兜底）
+            void sendEvent('import_completed', { imported: final.imported, skipped: final.skipped, via: 'welcome' })
             await runStage1()
             setStep(3)
+            void sendEvent('stage1_result_viewed')
         } catch (err) {
             // 停在第 2 步：进度、重试入口与 attempt 全部保留
             setPhase('uploading')
-            setError(String(err).slice(0, 200))
+            const msg = String(err)
+            if (msg.includes('401') || msg.includes('unauthorized')) {
+                setConnected(false)
+                setError('未登录或登录已失效——请到扩展设置页重新登录后再重试')
+            } else {
+                setError(msg.slice(0, 200))
+            }
         }
     }, [applyStat, runStage1])
 
@@ -344,10 +369,21 @@ function Welcome() {
                                 把失控的书签堆，变成你每天使用的个人导航主页。全程约 1 分钟。
                             </p>
                         </div>
+                        {connected === false && (
+                            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+                                <b>先连接服务</b>——导入需要登录你的自建服务或官方云账号。到扩展设置页完成连接后回到本页即可导入。
+                                <button
+                                    className="ml-2 rounded-lg border border-amber-400 px-2.5 py-1 font-medium"
+                                    onClick={() => void browser.runtime.openOptionsPage()}
+                                >
+                                    打开扩展设置 →
+                                </button>
+                            </div>
+                        )}
                         <div className="flex items-stretch gap-4">
                             <button
                                 onClick={startTreeImport}
-                                disabled={busy}
+                                disabled={busy || connected === false}
                                 className="flex-1 rounded-2xl border-[1.5px] border-indigo-500 bg-white p-5 text-left shadow-sm ring-indigo-100 transition hover:ring-4 disabled:opacity-60 dark:bg-neutral-900"
                             >
                                 <div className="text-2xl">⚡</div>
@@ -375,7 +411,7 @@ function Welcome() {
                             <label
                                 className={
                                     'flex-1 cursor-pointer rounded-2xl border-[1.5px] border-neutral-200 bg-white p-5 text-left transition hover:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900 ' +
-                                    (busy ? 'pointer-events-none opacity-60' : '')
+                                    (busy || connected === false ? 'pointer-events-none opacity-60' : '')
                                 }
                             >
                                 <div className="text-2xl">📄</div>
@@ -536,13 +572,12 @@ function Welcome() {
                             </div>
                         )}
 
-                        <div className="mt-5 grid grid-cols-4 gap-3 text-center">
+                        <div className="mt-5 grid grid-cols-3 gap-3 text-center">
                             {(
                                 [
                                     [stat?.imported ?? 0, '书签已导入'],
                                     [organizeOk ? (organize?.applied ?? 0) : '—', '已移动位置 · 可撤销'],
                                     [organizeOk ? `${mergeGroupsOf(organize)} 组` : '—', '已合并重复 · 可拆回'],
-                                    ['0', '归档建议（首次体检后给出）'],
                                 ] as Array<[string | number, string]>
                             ).map(([v, l]) => (
                                 <div key={l} className="rounded-xl bg-white p-3 shadow-sm dark:bg-neutral-900">

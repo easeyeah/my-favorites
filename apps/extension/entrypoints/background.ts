@@ -123,16 +123,20 @@ function captureInPage(): PageCapture {
 async function saveFromTab(
     tab: chrome.tabs.Tab | undefined,
     overrideUrl?: string,
-    opts: { folderId?: string; note?: string; snapshot?: boolean; userChoice?: boolean } = {},
+    opts: { folderId?: string; note?: string; snapshot?: boolean; userChoice?: boolean; titleHint?: string } = {},
 ): Promise<{ saved: boolean; bookmarkId?: string; folderName?: string } | null> {
     if (!tab?.id) return null
     const url = overrideUrl ?? tab.url
     if (!url || !/^https?:/.test(url)) return null
+    // D136：右键收藏【链接】时目标页并未打开——不能拿当前标签页的正文/标题/快照冒充目标页
+    // （此前隐私判定用链接 URL、捕获却读当前页，标题/正文来自错误页面）。链接上下文只存元数据，
+    // 正文由服务端后续抓取/资料候选链路按目标 URL 补齐。
+    const isLinkContext = Boolean(overrideUrl && tab.url && overrideUrl !== tab.url)
 
     // A1-2 隐私前置校验：在读取正文【前】判定（规则未加载 → 保守禁止，仅元数据）
     const readDecision = await decidePrivacy('read_content', url)
     let capture: PageCapture | null = null
-    if (readDecision.allowed) {
+    if (readDecision.allowed && !isLinkContext) {
         // 就地捕获（通道A：用户正在页面上，登录墙/内网/反爬全覆盖）
         // D97：优先 Readability 文件注入——MV3 隔离世界禁 eval，库代码不能经 func 序列化；
         // 未列出脚本写 data-mf-capture 属性回传，第二步 func 注入读取；失败回退 legacy func（innerText 全页兜底）
@@ -179,7 +183,7 @@ async function saveFromTab(
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
                 url,
-                title: capture?.title || tab.title || url,
+                title: capture?.title || (isLinkContext ? opts.titleHint || url : tab.title || url),
                 ...(opts.folderId ? { folderId: opts.folderId } : {}),
                 ...(opts.note ? { description: opts.note } : {}),
                 ...(opts.userChoice ? { userChoice: true } : {}),
@@ -225,8 +229,8 @@ async function saveFromTab(
         // 受限页面静默
     }
 
-    // 原型 02 变体 A：「同时保存页面快照」开关（默认开）
-    if (opts.snapshot) {
+    // 原型 02 变体 A：「同时保存页面快照」开关（默认开）；链接上下文不快照（当前页 ≠ 目标页）
+    if (opts.snapshot && !isLinkContext) {
         void snapshotById(tab, created.id).catch(() => undefined)
     }
 
@@ -574,7 +578,9 @@ export default defineBackground((): void => {
     // 右键收藏（activeTab 已由用户点击授予 → 可就地捕获）
     browser.contextMenus.onClicked.addListener((info, tab) => {
         if (info.menuItemId === MENU_SAVE_ID) {
-            void saveFromTab(tab, info.linkUrl ?? info.pageUrl ?? undefined)
+            void saveFromTab(tab, info.linkUrl ?? info.pageUrl ?? undefined, {
+                titleHint: (info as { linkText?: string }).linkText,
+            })
         } else if (info.menuItemId === MENU_INBOX_ID) {
             void (async () => {
                 try {
@@ -584,7 +590,11 @@ export default defineBackground((): void => {
                     const created = await api<BookmarkDto>('/bookmarks', {
                         method: 'POST',
                         headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({ url: target, title: tab?.title ?? target, folderId: inbox.serverId }),
+                        body: JSON.stringify({
+                            url: target,
+                            title: (info as { linkText?: string }).linkText || tab?.title || target,
+                            folderId: inbox.serverId,
+                        }),
                     })
                     const { inboxExtId } = await getConfig()
                     if (inboxExtId) {
