@@ -89,6 +89,7 @@ import { InboxPlacedHistory } from '@/components/library-inbox-history'
 import { LibraryHeader, LibrarySearchToolbar } from '@/components/library-page-controls'
 import { LibraryDetailPanel } from '@/components/library-detail-panel'
 import { FolderTreeRow, type FolderTreeCtx } from '@/components/library-folder-tree'
+import { BookmarkRow, type BookmarkRowCtx } from '@/components/library-bookmark-row'
 import { useLibraryMarquee } from '@/lib/use-library-marquee'
 import {
     apiStatus,
@@ -1378,6 +1379,48 @@ export function Library() {
         deleteFolder,
     }
 
+    // D137③：列表行渲染抽 BookmarkRow；失效/疑似分组计数与 rowCtx 在此组装（原 IIFE 内计算提升）
+    const rowItems = items ?? []
+    const isSuspectRow = (b: Bookmark) => b.status !== 'dead'
+    const firstSuspect = statusFilter === 'dead' ? rowItems.findIndex(isSuspectRow) : -1
+    const firstDead = statusFilter === 'dead' ? rowItems.findIndex(b => !isSuspectRow(b)) : -1
+    const suspectCount =
+        statusFilter === 'dead'
+            ? (invalidSummary?.suspect ?? (firstSuspect >= 0 ? rowItems.length - firstSuspect : 0))
+            : 0
+    const deadCount =
+        statusFilter === 'dead'
+            ? (invalidSummary?.dead ??
+              (firstDead >= 0 ? (firstSuspect >= 0 ? firstSuspect : rowItems.length) - firstDead : 0))
+            : 0
+    const rowCtx: BookmarkRowCtx = {
+        cfg,
+        failById,
+        firstDead,
+        deadCount,
+        firstSuspect,
+        suspectCount,
+        itemsLength: rowItems.length,
+        checked,
+        detailId,
+        detailPanel,
+        tree,
+        convertingId,
+        suppressRowClick,
+        setDragId,
+        setCtxMenu,
+        setPendingDelete,
+        setMoveDialogs,
+        toggleChecked,
+        openDetail,
+        archiveBookmark,
+        convertMaterial,
+        patch,
+        openSnapshot,
+        folderPath,
+        folderName,
+    }
+
 
     // 整理预览模式（§3.4）：替换书签库的表头和正文（左树 + 右列表），顶部导航不变；
     // 刷新回到同一份预览（地址参数）；退出（Esc 同义）回正常视图，预览保留为待评估
@@ -1735,236 +1778,9 @@ export function Library() {
                                         style={{ display: 'none' }}
                                     />
                                     <ul className="p-1">
-                                        {(() => {
-                                            // 「失效」视图里两类分组：确认打不开 / 疑似（反爬拦截，未必失效）。
-                                            // 服务端已按「失效在前」排序，故非确认失效即疑似（疑似含检测标注与 403 拦截两种来源）
-                                            const isSuspect = (b: Bookmark) => b.status !== 'dead'
-                                            const firstSuspect =
-                                                statusFilter === 'dead' ? items.findIndex(isSuspect) : -1
-                                            const firstDead =
-                                                statusFilter === 'dead' ? items.findIndex(b => !isSuspect(b)) : -1
-                                            // findIndex 未命中返回 -1：无疑似项时计数须归 0（否则 减 -1 得负数）
-                                            // 分组计数取实时总数（未加载的页也算在内）；摘要尚未回传时退回本页计数
-                                            const suspectCount =
-                                                statusFilter === 'dead'
-                                                    ? (invalidSummary?.suspect ??
-                                                      (firstSuspect >= 0 ? items.length - firstSuspect : 0))
-                                                    : 0
-                                            const deadCount =
-                                                statusFilter === 'dead'
-                                                    ? (invalidSummary?.dead ??
-                                                      (firstDead >= 0
-                                                          ? (firstSuspect >= 0 ? firstSuspect : items.length) -
-                                                            firstDead
-                                                          : 0))
-                                                    : 0
-                                            return items.map((b, i) => {
-                                                const f = failById.get(b.id)
-                                                const suspectRow = f?.verdict === 'suspect' || b.status === 'suspect'
-                                                // D89：正常状态收敛为图标左上角绿点（满屏「正常」文字是噪音）；
-                                                // 失效/疑似/已归档仍保留行尾文字徽章（那才是需要被看见的信号）
-                                                const isNormal = !suspectRow && b.status === 'normal'
-                                                // D108：失败原因优先取书签行自带的 last_fail_reason（检测写回、实时），报告快照只作兜底
-                                                const failDetail = b.last_fail_reason || f?.detail
-                                                const showFail =
-                                                    Boolean(failDetail) && (b.status === 'dead' || suspectRow)
-                                                return (
-                                                    <Fragment key={b.id}>
-                                                        {i === firstDead && (
-                                                            <li
-                                                                aria-hidden
-                                                                className="mb-1 mt-3 flex items-baseline gap-2 px-3 first:mt-0"
-                                                            >
-                                                                <span className="flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400">
-                                                                    <span className="size-1.5 rounded-full bg-red-500" />{' '}
-                                                                    打不开
-                                                                </span>
-                                                                <span className="text-muted-foreground text-[11px]">
-                                                                    确认失效 · {deadCount} 条
-                                                                </span>
-                                                            </li>
-                                                        )}
-                                                        {i === firstSuspect && (
-                                                            <li
-                                                                aria-hidden
-                                                                className="mb-1 mt-5 flex items-baseline gap-2 px-3 first:mt-0"
-                                                            >
-                                                                <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
-                                                                    <span className="size-1.5 rounded-full bg-amber-500" />{' '}
-                                                                    疑似失效
-                                                                </span>
-                                                                <span className="text-muted-foreground text-[11px]">
-                                                                    被反爬 / 限流 / 登录墙挡住，未必真失效 ·{' '}
-                                                                    {suspectCount} 条
-                                                                </span>
-                                                            </li>
-                                                        )}
-                                                        <li
-                                                            data-bid={b.id}
-                                                            draggable
-                                                            onDragStart={e => {
-                                                                e.dataTransfer.setData('text/plain', b.id)
-                                                                e.dataTransfer.effectAllowed = 'move'
-                                                                setDragId(b.id)
-                                                            }}
-                                                            onDragEnd={() => setDragId(null)}
-                                                            onContextMenu={e => {
-                                                                // D52：行右键 = 操作菜单（复用现有单点动作）
-                                                                if (e.ctrlKey) return
-                                                                e.preventDefault()
-                                                                setCtxMenu({ x: e.clientX, y: e.clientY, b })
-                                                            }}
-                                                            className={cn(
-                                                                'group hover:bg-accent/40 m-1 cursor-pointer rounded-xl px-3 py-2.5 transition-colors',
-                                                                checked.has(b.id) && 'bg-primary/5',
-                                                                // 展开时行与详情融合为一张卡：去下圆角与下边距，详情接下半段
-                                                                detailId === b.id && 'bg-accent/40 mb-0 rounded-b-none',
-                                                            )}
-                                                            onClick={e => {
-                                                                if (suppressRowClick.current) return
-                                                                if (e.ctrlKey || e.metaKey) {
-                                                                    // Ctrl/Cmd+点击行 = 加入/移出选择（详情抽屉走普通点击）
-                                                                    toggleChecked(b.id)
-                                                                    return
-                                                                }
-                                                                void openDetail(b)
-                                                            }}
-                                                        >
-                                                            <div className="flex items-center gap-3">
-                                                                <button
-                                                                    role="checkbox"
-                                                                    aria-checked={checked.has(b.id)}
-                                                                    title={checked.has(b.id) ? '取消选择' : '选择'}
-                                                                    className={cn(
-                                                                        'border-border/70 hover:border-foreground/40 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[5px] border transition-all',
-                                                                        checked.has(b.id)
-                                                                            ? 'border-primary bg-primary text-primary-foreground'
-                                                                            : 'bg-background',
-                                                                        checked.has(b.id) || checked.size > 0
-                                                                            ? 'opacity-100'
-                                                                            : 'opacity-0 group-hover:opacity-100',
-                                                                    )}
-                                                                    onClick={e => {
-                                                                        e.stopPropagation()
-                                                                        toggleChecked(b.id)
-                                                                    }}
-                                                                >
-                                                                    {checked.has(b.id) && (
-                                                                        <Check className="size-3" strokeWidth={3} />
-                                                                    )}
-                                                                </button>
-                                                                <span className="relative shrink-0">
-                                                                    <SiteIcon
-                                                                        title={b.title}
-                                                                        url={b.url_canonical}
-                                                                        size="md"
-                                                                    />
-                                                                    {isNormal && (
-                                                                        <span
-                                                                            role="img"
-                                                                            title="正常（可访问）"
-                                                                            aria-label="正常"
-                                                                            className="bg-emerald-500 ring-background absolute -top-0.5 -left-0.5 size-2 rounded-full ring-2"
-                                                                        />
-                                                                    )}
-                                                                </span>
-                                                                <div className="min-w-0 flex-1">
-                                                                    <div className="flex items-center gap-1.5">
-                                                                        {b.is_private === 1 && (
-                                                                            <span
-                                                                                title="隐私域名：只存元数据，不抓正文 / 不送 AI / 不生成快照（红线②）"
-                                                                                className="shrink-0 text-xs"
-                                                                            >
-                                                                                🛡
-                                                                            </span>
-                                                                        )}
-                                                                        <a
-                                                                            href={b.url_canonical}
-                                                                            target="_blank"
-                                                                            rel="noreferrer"
-                                                                            className="truncate text-sm font-medium underline-offset-2 hover:text-primary hover:underline"
-                                                                            title={`${b.title}（点击打开原页，点行其余位置展开详情）`}
-                                                                            onClick={e => {
-                                                                                e.stopPropagation()
-                                                                                void fetchers.recordBookmarkClick(cfg, b.id)
-                                                                            }}
-                                                                        >
-                                                                            {b.title}
-                                                                        </a>
-                                                                    </div>
-                                                                    <div
-                                                                        className={cn(
-                                                                            'truncate font-mono text-[11px]',
-                                                                            showFail
-                                                                                ? b.status === 'dead'
-                                                                                    ? 'text-red-600/90 dark:text-red-400/90'
-                                                                                    : 'text-amber-600/90 dark:text-amber-400/90'
-                                                                                : 'text-muted-foreground/80',
-                                                                        )}
-                                                                    >
-                                                                        {showFail && failDetail
-                                                                            ? failDetail
-                                                                            : hostOf(b.url_canonical)}
-                                                                    </div>
-                                                                </div>
-                                                                {!isNormal && (
-                                                                    <StatusBadge
-                                                                        status={suspectRow ? 'suspect' : b.status}
-                                                                    />
-                                                                )}
-                                                                <span
-                                                                    className="text-muted-foreground/60 hidden shrink-0 text-xs tabular xl:block"
-                                                                    title={`入库于 ${fmtDate(b.added_at)}`}
-                                                                >
-                                                                    {libraryAge(b.added_at)}
-                                                                </span>
-                                                                <div
-                                                                    className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
-                                                                    onClick={e => e.stopPropagation()}
-                                                                >
-                                                                    {b.status === 'dead' && (
-                                                                        <button
-                                                                            className="text-muted-foreground hover:bg-accent hover:text-foreground rounded-lg p-1.5 transition-colors"
-                                                                            title="归档（软归档可恢复）"
-                                                                            onClick={() => void archiveBookmark(b)}
-                                                                        >
-                                                                            <Archive className="size-3.5" />
-                                                                        </button>
-                                                                    )}
-                                                                    <button
-                                                                        className="text-destructive hover:bg-destructive/10 rounded-lg p-1.5 transition-colors"
-                                                                        title="删除（手动 · 二次确认）"
-                                                                        onClick={() => setPendingDelete(b)}
-                                                                    >
-                                                                        <Trash2 className="size-3.5" />
-                                                                    </button>
-                                                                </div>
-                                                            </div>
-                                                        </li>
-                                                        {/* 行内展开详情（替代抽屉）：点行展开/收起，嵌在选中书签下方便于对照操作 */}
-                                                        <LibraryDetailPanel
-                                                            b={b}
-                                                            panel={detailPanel}
-                                                            tree={tree}
-                                                            patch={patch}
-                                                            convertingId={convertingId}
-                                                            convertMaterial={convertMaterial}
-                                                            setPendingDelete={setPendingDelete}
-                                                            setMoveDialogs={setMoveDialogs}
-                                                            openSnapshot={openSnapshot}
-                                                            folderPath={folderPath}
-                                                            folderName={folderName}
-                                                        />
-                                                        {i < items.length - 1 && (
-                                                            <li
-                                                                aria-hidden
-                                                                className="border-border/40 mx-4 border-t"
-                                                            />
-                                                        )}
-                                                    </Fragment>
-                                                )
-                                            })
-                                        })()}
+                                        {items.map((b, i) => (
+                                            <BookmarkRow key={b.id} b={b} i={i} ctx={rowCtx} />
+                                        ))}
                                     </ul>
                                     {!searching && total > 0 && (
                                         <NumberedPagination
