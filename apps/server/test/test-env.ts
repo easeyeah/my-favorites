@@ -64,7 +64,7 @@ export function makeEnv(
     })
     const organize = new OrganizeService(store, llmFor)
     const organizeTasks = new OrganizeTaskService(store, llmFor, pipeline, organize)
-    const semantic = new SemanticService(store, opts.embedClient ?? null, opts.embedClient ? 'mock-embedding' : null)
+    const semantic = new SemanticService(store, () => opts.embedClient ?? null)
     // DEV-04：维护探测走统一网络守卫。测试环境显式放行回环段（本地 mock 站点所在），
     // 与"自建显式开启才放行内网"的生产语义一致——此处等价于部署时设置 MF_ALLOW_INTRANET_FETCH。
     const guardForProbes = { mode: 'selfhosted_allowlist' as const, allowedCidrs: ['127.0.0.0/8', '::1/128'] }
