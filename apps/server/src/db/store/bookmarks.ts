@@ -482,6 +482,22 @@ export const bookmarksMethods = {
             .run(bookmarkId, now())
     },
 
+    /** D136：按 id 批量取点击数（公开导航 home「常用」接真实计数；分块保护 SQL 变量上限） */
+    bookmarkClickCounts(this: Store, bookmarkIds: string[]): Map<string, number> {
+        const out = new Map<string, number>()
+        const ids = [...new Set(bookmarkIds)]
+        for (let i = 0; i < ids.length; i += 500) {
+            const chunk = ids.slice(i, i + 500)
+            const rows = this.db
+                .prepare(
+                    `SELECT bookmark_id, clicks FROM bookmark_click WHERE bookmark_id IN (${chunk.map(() => '?').join(',')})`,
+                )
+                .all(...chunk) as Array<{ bookmark_id: string; clicks: number }>
+            for (const r of rows) out.set(r.bookmark_id, r.clicks)
+        }
+        return out
+    },
+
     topClickedBookmarks(this: Store, 
         limit = 8,
     ): Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }> {

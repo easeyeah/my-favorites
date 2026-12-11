@@ -171,10 +171,11 @@ export const navMethods = {
         summary: string | null
         site_type: string | null
         has_snapshot: boolean
+        added_at: string
     }> {
         const rows = this.db
             .prepare(
-                `SELECT DISTINCT b.id, b.folder_id, b.title, b.url_raw, b.favicon_url, b.status, b.site_type, c.l1_summary,
+                `SELECT DISTINCT b.id, b.folder_id, b.title, b.url_raw, b.favicon_url, b.status, b.site_type, b.added_at, c.l1_summary,
                 (b.id IN (SELECT bookmark_id FROM snapshot)) AS has_snapshot
          FROM bookmarks b
          LEFT JOIN content_cache c ON c.bookmark_id = b.id
@@ -190,6 +191,7 @@ export const navMethods = {
             favicon_url: string | null
             status: string
             site_type: string | null
+            added_at: string
             l1_summary: string | null
             has_snapshot: number
         }>
@@ -208,6 +210,7 @@ export const navMethods = {
                 summary: r.l1_summary,
                 site_type: r.site_type,
                 has_snapshot: r.has_snapshot === 1,
+                added_at: r.added_at,
             }))
     },
 

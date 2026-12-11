@@ -669,6 +669,7 @@ export interface Store {
     setOrganizeRules(rules: string[]): void
     addOrganizeRule(rule: string): void
     recordBookmarkClick(bookmarkId: string): void
+    bookmarkClickCounts(bookmarkIds: string[]): Map<string, number>
     topClickedBookmarks(
         limit?: number,
     ): Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }>

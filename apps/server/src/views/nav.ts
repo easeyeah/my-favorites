@@ -12,6 +12,9 @@ export interface NavItem {
     siteType?: string | null
     /** 失效≠丢失：公开/私有导航卡上仅显示「📸 有快照」状态标识（红线④） */
     hasSnapshot?: boolean
+    /** D136：应用内点击数与添加时间（home 模板「常用/最近添加」诚实标签的数据源；不渲染进 HTML） */
+    clicks?: number
+    addedAt?: string
 }
 
 export type NavTemplate = 'grid' | 'list' | 'cards' | 'home'
@@ -30,6 +33,8 @@ export interface NavData {
 export function navData(store: Store, slug: string, titleOverride?: string): NavData {
     const folders = new Map(store.listFolders().map(f => [f.id, f]))
     const items = store.navSiteItems(slug)
+    // D136：接真实点击计数（D132 跨面计数同源）——home「常用」不再拿前 8 条冒充
+    const clicks = store.bookmarkClickCounts(items.map(i => i.id))
     const groups = new Map<string, NavItem[]>()
     for (const it of items) {
         const name = folders.get(it.folder_id)?.name ?? '未整理'
@@ -42,6 +47,8 @@ export function navData(store: Store, slug: string, titleOverride?: string): Nav
             summary: it.summary,
             siteType: it.site_type,
             hasSnapshot: it.has_snapshot,
+            clicks: clicks.get(it.id) ?? 0,
+            addedAt: it.added_at,
         })
         groups.set(name, arr)
     }
@@ -136,13 +143,21 @@ function templateBody(
     }
 
     if (template === 'home') {
-        const recent = [...allItems].slice(0, 8)
+        // D136：有点击 = 最常访问（按点击降序）；零点击 = 最近添加播种（D132 诚实标签原则，
+        // 不再拿发布集合前 8 条冒充「常用」）
+        const clicked = allItems.filter(it => (it.clicks ?? 0) > 0)
+        const basis: 'clicks' | 'recent' = clicked.length > 0 ? 'clicks' : 'recent'
+        const recent =
+            basis === 'clicks'
+                ? [...clicked].sort((a, b) => (b.clicks ?? 0) - (a.clicks ?? 0)).slice(0, 8)
+                : [...allItems].sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? '')).slice(0, 8)
+        const topLabel = basis === 'clicks' ? '常用' : '最近添加'
         return `<main id="main">
     <div style="text-align:center;margin:8px 0 24px">
       <div id="greet" style="font-size:22px;font-weight:600"></div>
       <div style="color:var(--muted);margin-top:4px">今天也始于你的收藏 ✦</div>
     </div>
-    <section class="group"><h2>常用</h2>
+    <section class="group"><h2>${topLabel}</h2>
       <div class="grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px">
         ${recent
             .map(
