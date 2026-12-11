@@ -227,6 +227,7 @@ export interface Store {
     setBookmarkEmbedding(bookmarkId: string, vec: number[], fingerprint: string, model: string): void
     setBookmarkEmbeddingFail(bookmarkId: string, reason: string): void
     getBookmarkEmbedding(bookmarkId: string): { vec: number[]; fingerprint: string; model: string } | undefined
+    getBookmarkEmbeddings(bookmarkIds: string[]): Map<string, { vec: number[]; fingerprint: string; model: string }>
     embeddedBookmarksSample(limit: number): Array<{ id: string; title: string; url_canonical: string; vec: number[] }>
     countEmbeddedBookmarks(): { embedded: number; eligible: number }
     embeddingCandidates(limit: number): Array<{

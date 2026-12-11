@@ -26,41 +26,48 @@ export function discoverCandidates(store: Store): number {
      ORDER BY b.id`,
         )
         .all() as Array<{ id: string }>
-    const groups: string[][] = []
+    // D135：批量取向量 + 组代表向量内存缓存（此前逐行查库 + 每组重复查代表 = O(n×g) 查询）
+    const embeddings = store.getBookmarkEmbeddings(rows.map(r => r.id))
+    const groups: Array<{ ids: string[]; repVec: number[] }> = []
     for (const row of rows) {
-        const emb = store.getBookmarkEmbedding(row.id)
+        const emb = embeddings.get(row.id)
         if (!emb?.vec?.length) continue
-        let joined: string[] | undefined
+        let joined: { ids: string[]; repVec: number[] } | undefined
         for (const g of groups) {
-            const sample = store.getBookmarkEmbedding(g[0]!)
-            if (sample?.vec?.length && cosine(emb.vec, sample.vec) >= CANDIDATE_COHESION) {
+            if (cosine(emb.vec, g.repVec) >= CANDIDATE_COHESION) {
                 joined = g
                 break
             }
         }
-        if (joined) joined.push(row.id)
-        else groups.push([row.id])
+        if (joined) joined.ids.push(row.id)
+        else groups.push({ ids: [row.id], repVec: emb.vec })
     }
     let created = 0
+    // D135：pending 候选提到循环外一次取；本轮新建的追加进本地列表（保持原有「同轮去重」语义）。
+    // 去重口径含 accepted（D135 连带修复：接受的候选不再重复提案——accept 不写学习信号，
+    // 仅 pending 去重时同一组书签每次 discover 都会再建候选）；dismissed 可被重新提案。
+    const old = store
+        .listTaxonomyCandidates()
+        .filter(c => c.status !== 'dismissed')
+        .map(c => JSON.parse(c.sample_ids) as string[])
     for (const g of groups) {
-        if (g.length < CANDIDATE_MIN_ITEMS) continue
-        const old = store.listTaxonomyCandidates('pending')
+        if (g.ids.length < CANDIDATE_MIN_ITEMS) continue
         if (
-            old.some(c => {
-                const ids = JSON.parse(c.sample_ids) as string[]
+            old.some(ids => {
                 const set = new Set(ids)
-                const inter = g.filter(id => set.has(id)).length
-                const union = new Set([...ids, ...g]).size
+                const inter = g.ids.filter(id => set.has(id)).length
+                const union = new Set([...ids, ...g.ids]).size
                 return union ? inter / union >= 0.5 : false
             })
         )
             continue
-        const first = store.getBookmark(g[0]!)
+        const first = store.getBookmark(g.ids[0]!)
         store.saveTaxonomyCandidate({
             label: first?.title?.slice(0, 24) || '新分类候选',
-            sampleIds: g,
+            sampleIds: g.ids,
             cohesion: CANDIDATE_COHESION,
         })
+        old.push(g.ids)
         created++
     }
     return created

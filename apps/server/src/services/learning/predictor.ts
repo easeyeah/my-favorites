@@ -38,12 +38,14 @@ export function predictForBookmark(store: Store, bookmarkId: string): LearningPr
        ORDER BY s.created_at DESC`,
         )
         .all() as Array<{ bookmark_id: string; to_folder_id: string; title: string }>
+    // D135：批量取信号向量（此前每条信号单独查库 = N+1）
+    const embeddings = store.getBookmarkEmbeddings(signals.map(s => s.bookmark_id))
     const scores = new Map<
         string,
         { score: number; evidence: Array<{ bookmarkId: string; title: string; sim: number }> }
     >()
     for (const s of signals) {
-        const other = store.getBookmarkEmbedding(s.bookmark_id)
+        const other = embeddings.get(s.bookmark_id)
         if (!other?.vec?.length) continue
         const sim = cosine(emb.vec, other.vec)
         if (sim < MEMORY_SIM_FLOOR) continue

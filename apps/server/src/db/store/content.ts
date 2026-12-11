@@ -111,6 +111,38 @@ export const contentMethods = {
         }
     },
 
+    /** D135：批量取向量（learning 预测/候选发现此前逐行查 = N+1）；口径与单条一致（无指纹/坏 JSON 跳过） */
+    getBookmarkEmbeddings(
+        this: Store,
+        bookmarkIds: string[],
+    ): Map<string, { vec: number[]; fingerprint: string; model: string }> {
+        const out = new Map<string, { vec: number[]; fingerprint: string; model: string }>()
+        const ids = [...new Set(bookmarkIds)]
+        // 分块保护 SQL 变量上限（与 listBookmarks folderIds 同口径 500）
+        for (let i = 0; i < ids.length; i += 500) {
+            const chunk = ids.slice(i, i + 500)
+            const rows = this.db
+                .prepare(
+                    `SELECT bookmark_id, vec, input_fingerprint, model FROM bookmark_embedding
+           WHERE bookmark_id IN (${chunk.map(() => '?').join(',')})`,
+                )
+                .all(...chunk) as Array<{ bookmark_id: string; vec: string; input_fingerprint: string; model: string }>
+            for (const r of rows) {
+                if (!r.input_fingerprint) continue
+                try {
+                    out.set(r.bookmark_id, {
+                        vec: JSON.parse(r.vec) as number[],
+                        fingerprint: r.input_fingerprint,
+                        model: r.model,
+                    })
+                } catch {
+                    /* 坏 JSON 与单条口径一致：跳过 */
+                }
+            }
+        }
+        return out
+    },
+
     /**
      * D124 语义闸原型采样：非私密 / 未转资料 / 未归档 / 已成功嵌入的条目，按 id 稳定排序取前 N。
      * 抽样而非全库：2000+ 行 × 1024 维 JSON 解析太重；稳定排序保证同一库多次取样一致（阈值可复现）。
