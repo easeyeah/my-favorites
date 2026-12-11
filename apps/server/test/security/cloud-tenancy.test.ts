@@ -6,7 +6,7 @@
  *  - setup 门槛：生产语义 + 无管理员 + 无注册用户才拦；注册首个用户即解除；
  *  - 数据隔离：每用户独立 SQLite 文件；公开站 slug 全局路由；审计合并。
  */
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fixturePassword, makeEnv, type TestEnv } from '../test-env'
@@ -28,10 +28,14 @@ async function register(
     app: TestEnv['app'],
     username: string,
     password = CRED,
+    bootstrap?: string,
 ): Promise<{ status: number; token?: string; username?: string; error?: string }> {
     const res = await app.request('/auth/register', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+            'content-type': 'application/json',
+            ...(bootstrap ? { 'x-mf-setup-token': bootstrap } : {}),
+        },
         body: JSON.stringify({ username, password, label: `device-${username}` }),
     })
     const body = (await res.json()) as { token?: string; username?: string; error?: string }
@@ -187,8 +191,12 @@ describe('D68 setup 门槛（有注册用户自动解除）', () => {
             env = makeEnv()
             const blocked = await env.app.request('/api/v1/bookmarks')
             expect(blocked.status).toBe(503)
-            // 注册（root 级公开路由，不受门槛拦）→ 门槛解除
-            const reg = await register(env.app, 'first')
+            // D134：首账号免凭据注册被拒（抢注面收口）；持引导凭据注册 → 门槛解除
+            const denied = await register(env.app, 'first')
+            expect(denied.status).toBe(403)
+            expect(denied.error).toBe('setup_token_required')
+            const bootstrap = readFileSync(path.join(env.dataDir, 'bootstrap-token.txt'), 'utf8').trim()
+            const reg = await register(env.app, 'first', CRED, bootstrap)
             expect(reg.status).toBe(201)
             const ok = await env.app.request('/api/v1/bookmarks', { headers: bearer(reg.token!) })
             expect(ok.status).toBe(200)
@@ -201,10 +209,18 @@ describe('D68 setup 门槛（有注册用户自动解除）', () => {
 
 describe('D68 数据隔离与公开站路由', () => {
     async function seedForUser(app: TestEnv['app'], token: string, title: string): Promise<string> {
+        // D134：发布用例必须落普通目录——收纳盒内容服务端拒发布（红线④强制）
+        const folder = (await (
+            await app.request('/api/v1/folders', {
+                method: 'POST',
+                headers: bearer(token),
+                body: JSON.stringify({ name: `目录-${title}` }),
+            })
+        ).json()) as { id: string }
         const res = await app.request('/api/v1/bookmarks', {
             method: 'POST',
             headers: bearer(token),
-            body: JSON.stringify({ url: `https://example.com/${title}`, title }),
+            body: JSON.stringify({ url: `https://example.com/${title}`, title, folderId: folder.id }),
         })
         expect(res.status).toBeLessThan(300)
         const bm = (await res.json()) as { id: string }
@@ -369,10 +385,18 @@ describe('D68 账号安全与审计', () => {
     })
 
     async function seedHelper(app: TestEnv['app'], token: string): Promise<string> {
+        // D134：发布用例落普通目录（收纳盒拒发布）
+        const folder = (await (
+            await app.request('/api/v1/folders', {
+                method: 'POST',
+                headers: bearer(token),
+                body: JSON.stringify({ name: '审计目录' }),
+            })
+        ).json()) as { id: string }
         const res = await app.request('/api/v1/bookmarks', {
             method: 'POST',
             headers: bearer(token),
-            body: JSON.stringify({ url: 'https://example.com/audit-seed', title: 'audit-seed' }),
+            body: JSON.stringify({ url: 'https://example.com/audit-seed', title: 'audit-seed', folderId: folder.id }),
         })
         return ((await res.json()) as { id: string }).id
     }

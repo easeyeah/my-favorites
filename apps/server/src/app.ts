@@ -17,7 +17,7 @@ import type { OrganizeTaskService } from './services/organize/organize-task'
 import type { SemanticService } from './services/embedding/semantic'
 import type { MaintenanceService } from './services/maintenance/maintenance'
 import type { LinkCheckTaskService } from './services/maintenance/links-task'
-import { isProductionLike, mountSecurity } from './security/security'
+import { isProductionLike, mountSecurity, setupRequired } from './security/security'
 import type { FetchGuardConfig } from './security/fetch-guard'
 import { createRouteContext } from './routes/context'
 import type { MiddlewareHandler } from 'hono'
@@ -203,6 +203,8 @@ export function buildApp(deps: AppDeps): Hono {
             // D73：所有部署同一张登录页；注册入口只由管理员控制的持久化开关决定。
             deployMode: 'unified',
             registrationOpen: registry.registrationOpen(),
+            // D134：全新生产实例首账号需引导凭据——登录/注册页据此显示凭据输入
+            setupRequired: setupRequired(registry),
         }),
     )
     mountAuth(root, api, ctx)

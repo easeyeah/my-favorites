@@ -13,11 +13,14 @@ import {
     loginRateLimited,
     recordLoginFailure,
     clearLoginFailures,
+    verifyBootstrapToken,
+    consumeBootstrapToken,
+    registrationUserCap,
 } from '../security/security'
 import { clientKeyOf, type RouteContext } from './context'
 
 export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
-    const { store, registry, userDbs, adminPassword } = ctx
+    const { store, registry, userDbs, adminPassword, dataDir } = ctx
 
     // ---------- 令牌管理（DEV-05：非密 ID 列表 / 按 ID 撤销 / logout 失效；D67 registry 承载） ----------
     api.get('/auth/tokens', c => {
@@ -197,11 +200,16 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
         if (!registry.registrationOpen()) {
             return c.json({ error: 'register_closed', hint: '该实例已关闭注册' }, 403)
         }
+        // D134：注册总人数闸（每用户一个 SQLite 文件，防分布式批量注册耗尽磁盘/CPU）
+        if (registry.countUsers() >= registrationUserCap()) {
+            return c.json({ error: 'user_limit_reached', hint: '该实例用户数已达上限，请联系管理员' }, 403)
+        }
         const body = (await c.req.json().catch(() => ({}))) as {
             username?: string
             password?: string
             displayName?: string
             label?: string
+            bootstrapToken?: string
         }
         if (!body.username || !body.password) {
             recordLoginFailure(key)
@@ -223,13 +231,30 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
             recordLoginFailure(key)
             return c.json({ error: 'username_taken' }, 409)
         }
-        const { hash } = await hashPassword(body.password)
         // 全新部署的第一个账号就是系统管理员；后续公开注册一律普通用户。
         const firstAccount = registry.countUsers() === 0
+        // D134：首账号 = 管理员身份建立路径，与 setup 同等保护——生产语义必须持引导凭据。
+        // 此前 register 免凭据建 admin：暴露端口后任何人抢先注册即成管理员（抢注面）。
+        if (firstAccount && isProductionLike()) {
+            const bootstrap = c.req.header('x-mf-setup-token') ?? body.bootstrapToken ?? ''
+            if (!verifyBootstrapToken(registry, bootstrap, dataDir)) {
+                recordLoginFailure(key)
+                store.audit('auth.setup_token_required', '首账号注册缺少/错误引导凭据，已拒绝', clientKey)
+                return c.json(
+                    {
+                        error: 'setup_token_required',
+                        hint: '全新实例的第一个账号需要部署引导凭据（data/bootstrap-token.txt 或 MF_SETUP_TOKEN）',
+                    },
+                    403,
+                )
+            }
+        }
+        const { hash } = await hashPassword(body.password)
         const user = registry.createUser(body.username, hash, body.displayName ?? null, firstAccount ? 'admin' : 'user')
         userDbs.dbFor(user.id) // 注册即建数据文件（openDb 内含同版迁移）
         const created = registry.createToken(user.id, body.label ?? 'signup')
         clearLoginFailures(key)
+        if (firstAccount) consumeBootstrapToken(registry) // 与 setup 同口径：用后即焚
         store.audit('user.registered', `注册账号 ${user.username}`, clientKey)
         return c.json(
             { token: created.token, tokenId: created.tokenId, username: user.username, displayName: user.display_name },

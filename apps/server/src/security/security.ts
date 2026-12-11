@@ -52,6 +52,17 @@ export function loginRateLimited(key: string): boolean {
             if (v.every(t => nowTs - t >= WINDOW_MS)) attempts.delete(k)
             if (attempts.size <= MAX_KEYS / 2) break
         }
+        // D134：攻击窗口内海量唯一 key 全部未过期时，仅清过期项挡不住无界增长——
+        // 按最近一次尝试时间淘汰最旧 key（限速是保护不是账本，淘汰最旧不放过最新攻击）
+        if (attempts.size > MAX_KEYS) {
+            const byRecency = [...attempts.entries()].sort(
+                (a, b) => (a[1][a[1].length - 1] ?? 0) - (b[1][b[1].length - 1] ?? 0),
+            )
+            for (const [k] of byRecency) {
+                attempts.delete(k)
+                if (attempts.size <= MAX_KEYS / 2) break
+            }
+        }
     }
     attempts.set(key, list)
     return list.length >= MAX_ATTEMPTS
@@ -101,6 +112,33 @@ export function ensureBootstrapToken(registry: Registry, dataDir: string): strin
         )
     }
     return generated
+}
+
+/**
+ * D134：首账号引导凭据校验单点——setup 与 register 首账号共用。
+ * 「全新生产实例的第一个管理员身份只能由持有引导凭据者建立」是横切原则，
+ * 两条建立路径保护等级必须一致（此前 register 首账号免凭据 = 抢注面）。
+ * dev/test 免凭据（本地开发体验，与 setup 同口径）。
+ */
+export function verifyBootstrapToken(registry: Registry, token: string, dataDir: string): boolean {
+    if (!isProductionLike()) return true
+    const expected = ensureBootstrapToken(registry, dataDir)
+    return Boolean(token) && safeEqual(token, expected)
+}
+
+/** 引导凭据用后即焚（setup 与 register 首账号成功后共用；下次 ensure 会重新生成新凭据） */
+export function consumeBootstrapToken(registry: Registry): void {
+    registry.deleteSetting(BOOTSTRAP_KEY)
+}
+
+/**
+ * D134：注册总人数闸。每用户 = 独立 SQLite 文件 + 迁移 + scrypt，分布式批量注册可耗尽磁盘/CPU。
+ * 默认 100（NAS/个人部署红线内绰绰有余）；MF_MAX_USERS 显式调高（云形态运营决策）。
+ */
+export const MAX_USERS_DEFAULT = 100
+export function registrationUserCap(): number {
+    const n = Number(process.env.MF_MAX_USERS)
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : MAX_USERS_DEFAULT
 }
 
 /**
@@ -174,11 +212,8 @@ export async function adminSetup(
 ): Promise<{ ok: true } | { error: string }> {
     if (adminInitialized(registry)) return { error: 'already_initialized' }
     if (password.length < 8) return { error: 'password_too_short_min_8' }
-    if (isProductionLike()) {
-        const expected = ensureBootstrapToken(registry, dataDir)
-        if (!bootstrapToken || !safeEqual(bootstrapToken, expected)) {
-            return { error: 'setup_token_required' }
-        }
+    if (!verifyBootstrapToken(registry, bootstrapToken, dataDir)) {
+        return { error: 'setup_token_required' }
     }
     const { hash } = await hashPassword(password)
     // 原子初始化：settings 主键冲突 = 已被并发请求抢先完成 → 拒绝（不覆盖）
@@ -186,7 +221,7 @@ export async function adminSetup(
         return { error: 'already_initialized' }
     }
     // 一次性：设置成功后引导凭据立即失效；同时补齐 owner 用户名账号，统一登录无需等重启。
-    registry.deleteSetting(BOOTSTRAP_KEY)
+    consumeBootstrapToken(registry)
     registry.ensureOwnerAccount()
     return { ok: true }
 }
