@@ -1,0 +1,333 @@
+/** D137④：Pipeline inbox 域方法组（partial-class，this: Pipeline；D130 store 模式） */
+import { AUTO_MOVE_CONFIDENCE, canonicalizeUrl, checkPrivacy, classifyByRules, classifyMaterialKind, matchCategoryFolderGlobally } from '@mf/shared'
+import { enqueueMirrorMoves } from '../organize/organize'
+import { currentUserId, runAsUser } from '../../db/tenancy'
+import { bookmarkGate } from '../sensitive/sensitive'
+import type { FolderRow } from '../../db/store'
+import type { Pipeline } from '../pipeline'
+
+export const inboxMethods = {
+    async processInbox(this: Pipeline, 
+        bookmarkIds: string[],
+        inboxFolderId: string,
+        opts: { deviceId?: string } = {},
+    ): Promise<{
+        moved: Array<{ id: string; to: string; source: string }>
+        left: Array<{ id: string; reason: string }>
+        versionId: string | null
+        /** 异步识别已排队（尚非成功），不能计入 moved 或成功通知。 */
+        queued: string[]
+    }> {
+        const moved: Array<{ id: string; to: string; source: string }> = []
+        const left: Array<{ id: string; reason: string }> = []
+        // D127：敏感词闸在整条收纳盒链路生效（规则/原型/LLM 三条出网路径共用同一次快照）。
+        const gate = bookmarkGate(this.store)
+        const pending: Array<{ id: string; title: string; url: string; hints?: string[]; warning?: string }> = []
+        const queued: string[] = []
+        const mediaJobs: Array<{ id: string }> = []
+        const db = this.store.db
+
+        // ---------- 阶段一：规则移动（单短事务，含镜像 + 版本） ----------
+        const versionActionsA: unknown[] = []
+        let firstVersionId: string | null = null
+        db.exec('BEGIN')
+        try {
+            for (const id of bookmarkIds) {
+                const bm = this.store.getBookmark(id)
+                if (!bm || bm.materialized_at || bm.folder_id !== inboxFolderId) {
+                    left.push({ id, reason: 'not_in_inbox' })
+                    continue
+                }
+                const gateReason = gate(bm)
+                if (gateReason) {
+                    // 私密/隐私域/敏感内容一律不送模型；敏感内容保留在盒内等待用户显式处理。
+                    left.push({
+                        id,
+                        reason:
+                            gateReason === 'sensitive' || gateReason === 'semantic'
+                                ? 'sensitive_content'
+                                : 'privacy_domain',
+                    })
+                    this.store.upsertInboxState(
+                        id,
+                        'privacy_hold',
+                        null,
+                        gateReason === 'sensitive' || gateReason === 'semantic'
+                            ? 'sensitive_content'
+                            : 'privacy_domain',
+                        0,
+                    )
+                    continue
+                }
+                const candidate = this.store.getMaterialCandidate(id)
+                if (candidate && ['pending', 'retry', 'ready'].includes(candidate.state)) {
+                    queued.push(id)
+                    const kind = classifyMaterialKind(bm.url_canonical)?.kind
+                    if (kind === 'video' || kind === 'image') {
+                        mediaJobs.push({ id })
+                        this.store.upsertInboxState(id, 'classifying', null, 'material_pending', 0)
+                        continue // 媒体不先建普通目录，也不等待普通目录 LLM 分类。
+                    }
+                }
+                const parsed = canonicalizeUrl(bm.url_canonical)
+                const rule = parsed
+                    ? classifyByRules(parsed.registrableDomain, bm.title)
+                    : { category: '未分类', confidence: 0.3, source: 'none' as const }
+
+                if (rule.source === 'domain_map' && rule.confidence >= AUTO_MOVE_CONFIDENCE) {
+                    const target = this.ensureCategoryFolder(rule.category)
+                    const before = this.store.moveBookmark(id, target.id)
+                    if (before) this.store.rebaseMaterialCandidate(id, before.content_revision ?? 1)
+                    // D99：偏好缓存记落点目录名（用户词汇），不记规则类目原词——回流建议/prompt 时不带偏
+                    this.store.bumpDomain(parsed!.registrableDomain, target.name)
+                    if (before) {
+                        versionActionsA.push({
+                            type: 'move',
+                            bookmarkId: id,
+                            fromFolderId: before.folder_id,
+                            toFolderId: target.id,
+                            revisionAfter: this.store.getBookmark(id)?.content_revision ?? 1,
+                            meta: 'inbox_rule',
+                        })
+                        enqueueMirrorMoves(this.store, id, target.id, opts.deviceId)
+                        moved.push({ id, to: target.name, source: 'rule' })
+                    }
+                    continue
+                }
+                pending.push({ id, title: bm.title, url: bm.url_canonical })
+            }
+            const versionIdA = versionActionsA.length > 0 ? this.store.saveVersion(null, versionActionsA) : null
+            firstVersionId = versionIdA
+            db.exec('COMMIT')
+            // 收纳盒条目状态机（原型 06）：规则归位 → placed（带版本，撤销/改目录入口用）
+            for (const m of moved.filter(x => x.source === 'rule')) {
+                this.store.upsertInboxState(m.id, 'placed', null, m.to, 0)
+                if (versionIdA) this.store.setInboxStateVersion(m.id, versionIdA)
+            }
+        } catch (err) {
+            db.exec('ROLLBACK')
+            throw err
+        }
+
+        this.enqueueInboxScan(mediaJobs)
+        // ---------- 阶段一·五（D97）：原型 margin 直出 + top-3 候选注入（未配置嵌入则整层跳过） ----------
+        const proto = this.opts.proto
+        if (proto?.available()) {
+            const directMoves: Array<{ id: string; toPath: string; folderId: string }> = []
+            for (const p of pending) {
+                const verdict = proto.classify(p.id)
+                if (!verdict) continue
+                if (verdict.direct && verdict.top[0]) {
+                    directMoves.push({ id: p.id, toPath: verdict.top[0].path, folderId: verdict.top[0].folderId })
+                } else if (verdict.top.length > 0) {
+                    // 缩圈：把原型 top-3 路径交给 LLM 做小范围终审；负例降级附带警示
+                    p.hints = verdict.top.map(t => t.path)
+                    p.warning = verdict.warning
+                }
+            }
+            if (directMoves.length > 0) {
+                const versionActionsP: unknown[] = []
+                db.exec('BEGIN')
+                try {
+                    let versionIdP: string | null = null
+                    for (const mv of directMoves) {
+                        const before = this.store.moveBookmark(mv.id, mv.folderId)
+                        const after = this.store.getBookmark(mv.id)
+                        if (!before || !after || after.folder_id !== mv.folderId) continue
+                        versionActionsP.push({
+                            type: 'move',
+                            bookmarkId: mv.id,
+                            fromFolderId: before.folder_id,
+                            toFolderId: mv.folderId,
+                            revisionAfter: after.content_revision ?? 1,
+                            meta: 'inbox_proto',
+                        })
+                        enqueueMirrorMoves(this.store, mv.id, mv.folderId, opts.deviceId)
+                        moved.push({ id: mv.id, to: mv.toPath, source: 'proto' })
+                    }
+                    if (versionActionsP.length > 0) {
+                        versionIdP = this.store.saveVersion(null, versionActionsP)
+                        for (const m of moved.filter(x => x.source === 'proto')) {
+                            this.store.upsertInboxState(m.id, 'placed', null, m.to, 0)
+                            if (versionIdP) this.store.setInboxStateVersion(m.id, versionIdP)
+                        }
+                    }
+                    db.exec('COMMIT')
+                } catch (err) {
+                    db.exec('ROLLBACK')
+                    throw err
+                }
+            }
+            const movedIds = new Set(moved.filter(x => x.source === 'proto').map(x => x.id))
+            for (let i = pending.length - 1; i >= 0; i--) {
+                if (movedIds.has(pending[i]!.id)) pending.splice(i, 1)
+            }
+        }
+        const llm = this.llmFor('organize')
+        // 无 LLM：pending 项明确标注原因留在收件箱（永不丢书签）；重试计数 +1，超限转人工（ambiguous）
+        if (!llm) {
+            for (const p of pending) {
+                left.push({ id: p.id, reason: 'no_llm' })
+                this.bumpRetryState(p.id, 'no_llm')
+            }
+            this.enqueueInboxScan(queued.map(id => ({ id })))
+            return { moved, left, versionId: firstVersionId, queued }
+        }
+
+        // ---------- 阶段二：LLM 批量精修（事务外计算；仅尚未被移走/改动的项） ----------
+        let secondVersionId: string | null = null
+        const createdThisBatch = new Set<string>() // D71：本批新建的目录（后续同类目视作已知，不重复过门槛）
+        if (pending.length > 0) {
+            const rulesRevBefore = this.store.privacyRevision()
+            const baseRevisions = new Map(pending.map(p => [p.id, this.store.getBookmark(p.id)?.content_revision ?? 1]))
+            // D76：目录上下文 = 完整路径 + 代表书签（按内容归纳语义，不凭名字字面猜）
+            const { context: folderContext, names: folderNames } = this.folderContextForPrompt()
+            try {
+                const prefs = this.store.topCategories()
+                const out = await llm.chatJson<{
+                    results: Array<{ index: number; category: string; confidence: number; material?: boolean }>
+                }>([
+                    {
+                        role: 'system',
+                        content:
+                            '你是书签分类助手。现有目录（格式「路径：代表书签」——按代表书签归纳各目录的实际收录范围，不要仅凭目录名字面猜测；category 填目录名，即路径最后一段）：\n' +
+                            folderContext +
+                            (prefs.length > 0 ? `\n用户常用目录（优先参考）：${JSON.stringify(prefs)}` : '') +
+                            '\n条目携带 protoCandidates（原型向量匹配的最可能目录，按可靠度降序）时优先在候选中判断；但原型只按标题相似度，仅供参考，明确不合适可越过。' +
+                            'protoWarning 表示此前相似内容自动移入对应候选被用户撤销——避免再选该目录，改选其他候选或保留原位。' +
+                            '\n为每条书签选择最合适的目录：优先使用现有目录；仅当确实没有合适目录时才建议新目录，且新目录名必须通用宽泛（如「视频」「开发」，禁止具体项目名/一次性词语）。只返回 JSON：{"results":[{"index":0,"category":"...","confidence":0.0}]}，confidence∈[0,1]。',
+                    },
+                    {
+                        role: 'user',
+                        content: JSON.stringify(
+                            pending.map((p, i) => ({
+                                index: i,
+                                title: p.title,
+                                url: p.url,
+                                ...(p.hints && p.hints.length > 0 ? { protoCandidates: p.hints } : {}),
+                                ...(p.warning ? { protoWarning: p.warning } : {}),
+                            })),
+                        ),
+                    },
+                ])
+                // 提交短事务：逐项重查（仍在 inbox / revision 未变 / 隐私规则未变 / 非私密）
+                const versionActionsB: unknown[] = []
+                const movedB: Array<{ id: string; to: string; source: string }> = []
+                db.exec('BEGIN')
+                try {
+                    for (const r of out.results ?? []) {
+                        const item = pending[r.index]
+                        if (!item) continue
+                        if (!((r.confidence ?? 0) >= 0.6 && r.category && r.category !== '未分类')) {
+                            left.push({ id: item.id, reason: 'low_confidence' })
+                            // D37：歧义阈值 80% 起步（AUTO_MOVE_CONFIDENCE）——低于 0.6 直接歧义滞留，0.6–0.8 之间
+                            // 由 /inbox/process 调用方决定（本流水线保守：不足 0.8 不强移，标歧义）
+                            this.store.upsertInboxState(item.id, 'ambiguous', r.confidence ?? null, 'low_confidence', 0)
+                            continue
+                        }
+                        // D71 新目录创建门槛：现有目录 ≥0.6 即归位；要「新建目录」必须 ≥AUTO_MOVE_CONFIDENCE(0.8)——
+                        // 不足则歧义滞留（popup 内联询问）。「宁可问一下，也不悄悄长出新目录」：
+                        // AI 建的新目录经双向同步会出现在浏览器书签栏，静默增殖最伤信任（D55 同族教训）。
+                        // D98：编号前缀归一化命中也算「现有目录」——模型答「开发」而库里有「B 开发」时复用，
+                        // 不再因字面不同被误判成新目录。
+                        const knownFolders = new Set([...folderNames, ...createdThisBatch])
+                        if (
+                            !knownFolders.has(r.category) &&
+                            !this.resolveCategoryFolder(r.category) &&
+                            (r.confidence ?? 0) < AUTO_MOVE_CONFIDENCE
+                        ) {
+                            left.push({ id: item.id, reason: 'new_folder_low_confidence' })
+                            this.store.upsertInboxState(item.id, 'ambiguous', r.confidence ?? null, 'new_folder', 0)
+                            continue
+                        }
+                        const bm = this.store.getBookmark(item.id)
+                        if (!bm || bm.folder_id !== inboxFolderId) {
+                            left.push({ id: item.id, reason: 'stale_moved_by_user' })
+                            continue
+                        }
+                        if ((bm.content_revision ?? 1) !== (baseRevisions.get(item.id) ?? 1)) {
+                            left.push({ id: item.id, reason: 'stale_modified_by_user' })
+                            continue
+                        }
+                        if (
+                            gate(bm) ||
+                            this.store.privacyRevision() !== rulesRevBefore ||
+                            this.privacyCheck(bm.url_raw)
+                        ) {
+                            left.push({ id: item.id, reason: 'stale_policy' })
+                            continue
+                        }
+                        const target = this.ensureCategoryFolder(r.category)
+                        createdThisBatch.add(r.category) // D71：登记本批新目录
+                        const before = this.store.moveBookmark(item.id, target.id)
+                        if (before) {
+                            this.store.rebaseMaterialCandidate(item.id, before.content_revision ?? 1)
+                            versionActionsB.push({
+                                type: 'move',
+                                bookmarkId: item.id,
+                                fromFolderId: before.folder_id,
+                                toFolderId: target.id,
+                                revisionAfter: this.store.getBookmark(item.id)?.content_revision ?? 1,
+                                meta: 'inbox_llm',
+                            })
+                            enqueueMirrorMoves(this.store, item.id, target.id, opts.deviceId)
+                            movedB.push({ id: item.id, to: target.name, source: 'llm' })
+                        }
+                    }
+                    secondVersionId = versionActionsB.length > 0 ? this.store.saveVersion(null, versionActionsB) : null
+                    db.exec('COMMIT')
+                    moved.push(...movedB) // 提交成功才对外报告移动（回滚不虚报）
+                    for (const m of movedB) {
+                        this.store.upsertInboxState(m.id, 'placed', null, m.to, 0)
+                        if (secondVersionId) this.store.setInboxStateVersion(m.id, secondVersionId)
+                    }
+                } catch (err) {
+                    db.exec('ROLLBACK')
+                    throw err
+                }
+            } catch (err) {
+                // LLM 不可用或提交异常：pending 项留在收件箱（原因码可解释；不丢书签）
+                if (String(err).includes('llm_unavailable') || String(err).includes('LlmUnavailableError')) {
+                    for (const p of pending) left.push({ id: p.id, reason: 'llm_unavailable' })
+                } else {
+                    for (const p of pending) left.push({ id: p.id, reason: 'commit_failed' })
+                }
+                for (const p of pending) this.bumpRetryState(p.id, 'llm_unavailable')
+            }
+        }
+
+        // 新入口均识别实际正文（包括规则归位的文章），不以 title/URL 的 material 布尔作为移出证据。
+        this.enqueueInboxScan(queued.map(id => ({ id })))
+
+        return { moved, left, versionId: firstVersionId ?? secondVersionId, queued }
+    },
+
+    /** 重试状态：attempts+1；达到 5 次（原型 06「第 n/5 次」）转人工 = ambiguous 滞留 */
+    bumpRetryState(this: Pipeline, bookmarkId: string, reason: string): void {
+        const prev = this.store.getInboxState(bookmarkId)
+        const attempts = (prev?.attempts ?? 0) + 1
+        if (attempts >= 5) {
+            this.store.upsertInboxState(bookmarkId, 'ambiguous', null, `retry_exhausted:${reason}`, attempts)
+        } else {
+            this.store.upsertInboxState(bookmarkId, 'retry', null, reason, attempts)
+        }
+    },
+
+    /**
+     * D98/D99：类目 → 用户目录解析，收口到 shared 统一解析层
+     * （精确名 → 顶级目录编号前缀唯一匹配；歧义不猜）。规则路径、LLM 路径、
+     * popup suggest、域名偏好写入共用——本地已有目录优先，找不到才走各自的新建门槛。
+     */
+    resolveCategoryFolder(this: Pipeline, category: string): FolderRow | undefined {
+        return matchCategoryFolderGlobally(this.store.listFolders(), category)
+    },
+
+    ensureCategoryFolder(this: Pipeline, name: string): { id: string; name: string } {
+        const existing = this.resolveCategoryFolder(name)
+        if (existing) {
+            return { id: existing.id, name: existing.name }
+        }
+        const created = this.store.createFolder(name, null, 'ai_created')
+        return { id: created.id, name: created.name }
+    },
+}
