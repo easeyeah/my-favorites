@@ -158,6 +158,7 @@ export interface GuardResult {
         | 'scheme_forbidden' // 非 http(s)
         | 'literal_ip_forbidden' // URL 字面 IP 在禁止段
         | 'dns_forbidden' // DNS 解析结果在禁止段（含 rebinding 防护）
+        | 'dns_unresolved' // D134：DNS 解析失败（域名不存在/暂态故障）——与「解析成功但命中禁段」语义不同，detail 带 errno
         | 'not_in_allowlist' // 自建 allowlist 模式下未命中
     detail?: string
 }
@@ -210,13 +211,16 @@ export async function guardFetchTarget(
     try {
         const records = await lookup(host, { all: true, verbatim: true })
         if (records.length === 0) {
-            return { allowed: false, reason: 'dns_forbidden', detail: 'no dns records' }
+            return { allowed: false, reason: 'dns_unresolved', detail: 'ENOTFOUND' }
         }
         const addresses = records.map(r => r.address)
         const r = checkAddresses(addresses, config)
         return r.allowed ? { ...r, validatedAddresses: addresses, hostname: host } : r
-    } catch {
-        return { allowed: false, reason: 'dns_forbidden', detail: 'dns lookup failed' }
+    } catch (err) {
+        // D134：解析失败 ≠ 网络策略拦截——detail 带 errno，探测侧据此区分
+        // 确定性 NXDOMAIN（ENOTFOUND → 可判死）与暂态故障（EAI_AGAIN 等 → 保守 suspect）
+        const code = (err as NodeJS.ErrnoException).code
+        return { allowed: false, reason: 'dns_unresolved', detail: code ?? 'dns lookup failed' }
     }
 }
 

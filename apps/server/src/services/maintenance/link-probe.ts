@@ -6,6 +6,8 @@
  * DEV-04（2026-11-18）：探测走统一 guardedFetch（IP 校验 + 连接固定 + 每跳重新校验 +
  * 超时预算），不再用原生 fetch 自动跟随重定向绕过网络守卫。
  * 判定策略（DEV-20 预备）：DNS 暂态/超时 → suspect 而非 dead（避免网络抖动批量判死）；
+ * D134：确定性 NXDOMAIN（ENOTFOUND）→ dead——域名过期是最常见死因，此前被守卫折叠
+ * dns_forbidden → suspect「网络策略拦截」永不判死且文案误导；暂态（EAI_AGAIN 等）仍保守 suspect。
  * 隐私域书签不自动探测（探测行为本身会向第三方暴露该域名在册）。
  *
  * 消费方：MaintenanceService（调度涓流）与 LinkCheckTaskService（管理台后台任务）
@@ -16,6 +18,7 @@ import {
     fetchGuardConfigFromEnv,
     guardedFetch,
     ipCoveredByAllowlist,
+    GuardError,
     type FetchGuardConfig,
 } from '../../security/fetch-guard'
 import { checkPrivacy } from '@mf/shared'
@@ -34,7 +37,9 @@ export interface LinkCheckResult {
 }
 
 /** 单跳探测结果：HTTP 状态码或失败类别（可解释原因，用于报告明细） */
-type ProbeOutcome = { kind: 'http'; status: number } | { kind: 'timeout' | 'unreachable' | 'blocked' }
+type ProbeOutcome =
+    | { kind: 'http'; status: number }
+    | { kind: 'timeout' | 'unreachable' | 'blocked' | 'dns_transient' }
 
 async function probe(
     url: string,
@@ -58,7 +63,14 @@ async function probe(
     } catch (err) {
         const name = (err as Error).name
         const msg = String(err)
-        if (name === 'GuardError' || msg.includes('fetch blocked')) return { kind: 'blocked' }
+        if (name === 'GuardError' || msg.includes('fetch blocked')) {
+            // D134：DNS 解析失败 ≠ 网络策略拦截——确定性 NXDOMAIN 可判死，暂态故障保守 suspect。
+            // 此前一律折叠 blocked → suspect「网络策略拦截」，域名过期这类最常见死因永不判 dead 且文案误导。
+            if (err instanceof GuardError && err.guardResult.reason === 'dns_unresolved') {
+                return err.guardResult.detail === 'ENOTFOUND' ? { kind: 'unreachable' } : { kind: 'dns_transient' }
+            }
+            return { kind: 'blocked' }
+        }
         if (msg.includes('ENOTFOUND') || msg.includes('EAI_AGAIN') || msg.includes('ECONNREFUSED')) {
             return { kind: 'unreachable' }
         }
@@ -91,7 +103,11 @@ export async function checkLink(
         // 目标命中内网禁段等网络策略：不判死（探测被拒 ≠ 页面失效），标 suspect 留人工确认
         return { verdict: 'suspect', detail: '网络策略拦截（内网/保留地址，无法自动探测）' }
     }
-    if (get.kind === 'unreachable') return { verdict: 'dead', detail: 'DNS 解析失败或连接被拒' }
+    if (get.kind === 'dns_transient') {
+        // D134：DNS 暂态故障（EAI_AGAIN 等）——DEV-20 保守口径，不判死，下轮复检
+        return { verdict: 'suspect', detail: 'DNS 解析暂态故障，保守不判死（下轮复检）' }
+    }
+    if (get.kind === 'unreachable') return { verdict: 'dead', detail: 'DNS 解析失败（域名不存在）或连接被拒' }
     return { verdict: 'suspect', detail: '超时（8s 无响应，可能被墙或限流）' }
 }
 
