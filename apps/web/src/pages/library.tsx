@@ -79,8 +79,6 @@ import {
     type InboxPlaced,
     type OrganizeTask,
     apiDownloadBlob,
-    loadPrivateVisible,
-    savePrivateVisible,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { scanReasonLabel, convertFailText } from '@/lib/material-labels'
@@ -96,9 +94,8 @@ import {
     inboxLabel,
     type LibraryStatusFilter,
 } from '@/lib/library-view'
-
-const PAGE = 10
-const PLACED_PAGE_SIZE = 10
+import { useBookmarkList, PAGE } from '@/lib/use-bookmark-list'
+import { useInboxPlaced, PLACED_PAGE_SIZE } from '@/lib/use-inbox-placed'
 
 type StatusFilter = LibraryStatusFilter
 /** 右键菜单动作项（书签行/目录树共用形状） */
@@ -124,13 +121,21 @@ export function Library() {
     const { cfg, refreshBadges, modules } = useShell()
     const { go } = useRoute()
     const routeQ = useRoute().params.get('q') ?? ''
+    // D137③：列表取数簇抽 hook（items/分页/错误态/私密开关/代数守卫）；视图编排仍在下方
+    const {
+        items,
+        setItems,
+        total,
+        setTotal,
+        page,
+        setPage,
+        listError,
+        privateVisible,
+        togglePrivate,
+        loadPage,
+        listGenRef,
+    } = useBookmarkList(cfg)
     const [tree, setTree] = useState<FolderTreeNode[]>([])
-    const [items, setItems] = useState<Bookmark[] | null>(null)
-    // D135：主列表加载失败不再渲染成「空库」（D62③ 失败可观测）——错误态 + 重试
-    const [listError, setListError] = useState<string | null>(null)
-    // D136：显示私密开关（X-MF-Private 协议此前无 UI）；api client 每请求读 localStorage，
-    // 这里持有 state 仅为触发 D82 viewKey 刷新与按钮态
-    const [privateVisible, setPrivateVisible] = useState(() => loadPrivateVisible())
     const [selected, setSelected] = useState<string | 'all'>('all')
     const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
     // 版本历史：激活时右栏列表区切换为历史面板（D110 起整理全部书签走任务弹窗，不再占用右栏）
@@ -146,8 +151,6 @@ export function Library() {
     }
     const [q, setQ] = useState('')
     const [searching, setSearching] = useState(false)
-    const [page, setPage] = useState(1)
-    const [total, setTotal] = useState(0)
     // D108：「失效」页实时摘要（数字与列表同口径）——头部计数 / 分组计数 / 空态文案都取自它
     const [invalidSummary, setInvalidSummary] = useState<LinkSummary | null>(null)
     const [detail, setDetail] = useState<BookmarkDetail | null>(null)
@@ -185,13 +188,6 @@ export function Library() {
     // 进行中的任务（含撤销）：入口按钮变为「查看整理进度」，不再并行创建
     const [activeTaskId, setActiveTaskId] = useState<string | null>(null)
     const organizeSettledAt = useRef(0)
-    // D54：收纳盒「最近自动归位」区（去向可见 + 可撤销）
-    const [placedRows, setPlacedRows] = useState<InboxPlaced[] | null>(null)
-    const [placedPage, setPlacedPage] = useState(1)
-    const [placedTotal, setPlacedTotal] = useState(0)
-    const [placedLoading, setPlacedLoading] = useState(false)
-    const [placedError, setPlacedError] = useState('')
-    const placedAbortRef = useRef<AbortController | null>(null)
     const [undoingConvert, setUndoingConvert] = useState(false)
     const undoConvertBusy = useRef(false)
 
@@ -199,9 +195,6 @@ export function Library() {
     // epoch：视图/账号/服务端身份变化即递增并作废旧请求——旧响应无权写入新视图
     const epochRef = useRef(0)
     const abortRef = useRef<AbortController | null>(null)
-    // listGen：同视图内列表写入代数——初始/手动/背景刷新任一落地即递增，
-    // 晚到的旧响应（如首查被延迟期间背景刷新已校准）无权覆盖（追加加载除外，去重合并）
-    const listGenRef = useRef(0)
     // 刷新批次读最新状态镜像（避免闭包过期与依赖抖动）
     const live = useRef({
         tree,
@@ -364,51 +357,6 @@ export function Library() {
         setExpanded(new Set(ids))
         localStorage.setItem('mf-tree-expanded', JSON.stringify(ids))
     }, [tree])
-
-    const loadPage = useCallback(
-        async (view: string | 'all', pageNumber: number, status: StatusFilter) => {
-            const gen = listGenRef.current
-            // 晚到旧响应丢弃是安全的：代数递增意味着已有更新的数据落地（不会停在骨架态）
-            const staleGen = () => gen !== listGenRef.current
-            setItems(null)
-            // 「重复」是组视图（DupSection 渲染），不走书签列表
-            if (status === 'duplicate') {
-                if (staleGen()) return
-                listGenRef.current++
-                setItems([])
-                setTotal(0)
-                setPage(1)
-                return
-            }
-            // 「失效」= 确认打不开 + 疑似合并视图，由服务端 status=invalid 一条查询完成。
-            const query = {
-                folderId: view === 'all' ? undefined : view,
-                status: apiStatus(status),
-                limit: PAGE,
-                offset: (pageNumber - 1) * PAGE,
-            }
-            const r = await fetchers.bookmarksPage(cfg, query).catch((err: unknown) => {
-                if (!staleGen()) {
-                    setListError(String(err instanceof Error ? err.message : err).slice(0, 120))
-                }
-                return null
-            })
-            if (staleGen()) return
-            listGenRef.current++
-            if (r === null) {
-                // 失败：错误态 + 重试入口，不冒充「空库」
-                setItems([])
-                setTotal(0)
-                setPage(pageNumber)
-                return
-            }
-            setListError(null)
-            setItems(r.items)
-            setTotal(r.total)
-            setPage(pageNumber)
-        },
-        [cfg],
-    )
 
     // D82：视图身份（账号/服务端/目录/筛选/关键词/面板）变化 → 递增 epoch 并取消旧请求。
     // 声明在视图加载 effect 之前，保证加载开始时 epoch/abort 已就位。
@@ -1074,45 +1022,9 @@ export function Library() {
         selectFolder(id)
     }
 
-    const loadPlaced = useCallback(() => {
-        placedAbortRef.current?.abort()
-        const controller = new AbortController()
-        placedAbortRef.current = controller
-        setPlacedLoading(true)
-        void fetchers
-            .inboxItems(cfg, controller.signal, {
-                placedLimit: PLACED_PAGE_SIZE,
-                placedOffset: (placedPage - 1) * PLACED_PAGE_SIZE,
-            })
-            .then(r => {
-                if (controller.signal.aborted) return
-                const total = r.placedTotal ?? r.placed.length
-                setPlacedTotal(total)
-                const lastPage = Math.max(1, Math.ceil(total / PLACED_PAGE_SIZE))
-                if (placedPage > lastPage) {
-                    setPlacedPage(lastPage)
-                    return
-                }
-                setPlacedRows(r.placed)
-                setPlacedError('')
-            })
-            .catch(e => {
-                if (!controller.signal.aborted)
-                    setPlacedError(`归位记录暂时未更新：${e instanceof Error ? e.message : String(e)}`)
-            })
-            .finally(() => {
-                if (placedAbortRef.current === controller) setPlacedLoading(false)
-            })
-    }, [cfg, placedPage])
-
-    useEffect(() => {
-        setPlacedPage(1)
-    }, [selected, searching])
-
-    useEffect(() => {
-        if (inboxNode && selected === inboxNode.id && !searching) loadPlaced()
-        return () => placedAbortRef.current?.abort()
-    }, [selected, inboxNode, searching, loadPlaced])
+    // D137③：归位记录簇抽 hook（D54 去向可见 + 可撤销；独立分页/加载/错误态）
+    const { placedRows, placedPage, setPlacedPage, placedTotal, placedLoading, placedError, loadPlaced } =
+        useInboxPlaced({ cfg, selected, searching, inboxNode })
 
     // ---- D82 实时更新（《管理台书签实时更新》§4–§6）：通知后重新查询，SSE 只做门铃 ----
 
@@ -1765,11 +1677,7 @@ export function Library() {
                 onPurgeArchived={() => setPurgeArchivedOpen(true)}
                 onProcessInbox={() => inboxNode && void processInbox(inboxNode.id)}
                 privateVisible={privateVisible}
-                onTogglePrivate={() => {
-                    const next = !privateVisible
-                    savePrivateVisible(next)
-                    setPrivateVisible(next)
-                }}
+                onTogglePrivate={togglePrivate}
             />
 
             {/* 移动端目录 chips（桌面端用左侧树） */}
