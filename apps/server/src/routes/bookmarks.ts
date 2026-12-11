@@ -332,8 +332,9 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         const q = c.req.query('q')?.trim()
         if (!q) return c.json({ results: [] })
         if (c.req.query('semantic') === '1') {
-            const rows = await semantic.search(q, 20, { includePrivate: privateVisible(c) })
-            return c.json({ results: rows, mode: 'semantic' })
+            // D135：mode 如实报告（回退全文不再冒充 semantic）；truncated 透传扫描上限信号
+            const { items, mode, truncated } = await semantic.search(q, 20, { includePrivate: privateVisible(c) })
+            return c.json({ results: items, mode, ...(truncated ? { truncated: true } : {}) })
         }
         // DEV-02：关键词搜索默认排除私密；X-MF-Private 为已鉴权管理面的显式显示开关
         return c.json({ results: store.search(q, 50, { includePrivate: privateVisible(c) }), mode: 'fulltext' })

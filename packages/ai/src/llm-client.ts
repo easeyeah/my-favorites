@@ -137,7 +137,7 @@ export class LlmClient {
                     'content-type': 'application/json',
                     ...(this.config.apiKey ? { authorization: `Bearer ${this.config.apiKey}` } : {}),
                 },
-                body: JSON.stringify({ model: embeddingModel ?? 'text-embedding-3-small', input }),
+                body: JSON.stringify({ model: embeddingModel ?? this.config.model, input }),
                 signal: AbortSignal.timeout(timeoutMs),
             })
             if (!res.ok) throw new LlmUnavailableError(`HTTP ${res.status} embeddings`, await readErrorDetail(res))

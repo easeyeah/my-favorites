@@ -88,7 +88,8 @@ const app = buildApp({
     pipeline,
     organize,
     organizeTasks,
-    semantic: new SemanticService(store, llmFor('embedding'), process.env.LLM_EMBEDDING_MODEL ?? null),
+    // D135：惰性解析——BYOK embedding 用途分配即生效（无需重启），多用户按请求上下文取各自配置
+    semantic: new SemanticService(store, () => llmFor('embedding')),
     maintenance: new MaintenanceService(store),
     linkTasks,
     adminPassword: process.env.ADMIN_PASSWORD,

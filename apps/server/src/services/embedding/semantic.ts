@@ -9,21 +9,28 @@ import type { Store, BookmarkRow } from '../../db/store'
 import type { LlmClient } from '@mf/ai/llm-client'
 import { cosine } from './proto-classify' // 余弦统一用 proto-classify 的对称实现（维度不一致时截断到较短向量）
 
+/** D135：语义扫描上限（M1 内存余弦的数据量级决策；超限响应带 truncated，不静默） */
+export const SEMANTIC_SCAN_CAP = 10_000
+
 export class SemanticService {
+    /** D135：客户端惰性解析（此前启动期以 owner 上下文求值一次 + env 模型门控——
+     * 管理台 BYOK 分配 embedding 用途后不重启永不生效，多用户只反映 owner 库 = 配置死锁）。
+     * resolveClient 每次调用经请求上下文解析（llmFor('embedding')：BYOK → env → null），
+     * 模型随客户端配置（client.model），不再单独依赖 LLM_EMBEDDING_MODEL env。 */
     constructor(
         private store: Store,
-        private embedClient: LlmClient | null,
-        private embeddingModel: string | null,
+        private resolveClient: () => LlmClient | null,
     ) {}
 
     available(): boolean {
-        return this.embedClient !== null && this.embeddingModel !== null
+        return this.resolveClient() !== null
     }
 
     async embed(text: string): Promise<number[] | null> {
-        if (!this.embedClient || !this.embeddingModel) return null
+        const client = this.resolveClient()
+        if (!client) return null
         try {
-            return await this.embedClient.embeddings(text.slice(0, 4000), this.embeddingModel)
+            return await client.embeddings(text.slice(0, 4000), client.model)
         } catch {
             return null
         }
@@ -76,11 +83,17 @@ export class SemanticService {
         return true
     }
 
-    /** 语义搜索：余弦相似度排序，回退到全文搜索（同一可见性边界：私密+软归档排除） */
-    async search(query: string, limit = 20, opts: { includePrivate?: boolean } = {}): Promise<BookmarkRow[]> {
-        if (!this.available()) return this.store.search(query, limit, opts)
+    /** 语义搜索：余弦相似度排序，回退到全文搜索（同一可见性边界：私密+软归档排除）。
+     * D135：mode 如实报告（此前回退全文仍报 semantic，用户无法区分）；
+     * 扫描上限命名常数 + truncated 可解释（静默截断违反 D102⑤）。 */
+    async search(
+        query: string,
+        limit = 20,
+        opts: { includePrivate?: boolean } = {},
+    ): Promise<{ items: BookmarkRow[]; mode: 'semantic' | 'fulltext'; truncated?: boolean }> {
+        if (!this.available()) return { items: this.store.search(query, limit, opts), mode: 'fulltext' }
         const qv = await this.embed(query)
-        if (!qv) return this.store.search(query, limit, opts)
+        if (!qv) return { items: this.store.search(query, limit, opts), mode: 'fulltext' }
 
         // DEV-02：语义搜索与关键词搜索同一边界——私密（可显式开启）与软归档一律排除
         // D91：转资料条目同属书签面排除（资料检索走 MCP / 资料库搜索）
@@ -88,7 +101,7 @@ export class SemanticService {
         const rows = this.store.db
             .prepare(
                 `SELECT b.*, c.embedding FROM bookmarks b JOIN content_cache c ON c.bookmark_id = b.id
-         WHERE c.embedding IS NOT NULL AND b.archived_into IS NULL AND b.materialized_at IS NULL${privateCond} LIMIT 10000`,
+         WHERE c.embedding IS NOT NULL AND b.archived_into IS NULL AND b.materialized_at IS NULL${privateCond} LIMIT ${SEMANTIC_SCAN_CAP}`,
             )
             .all() as unknown as Array<BookmarkRow & { embedding: string }>
         const scored = rows
@@ -99,7 +112,11 @@ export class SemanticService {
             .filter(x => x.score > 0.15)
             .sort((a, b) => b.score - a.score)
             .slice(0, limit)
-        return scored.map(x => x.bookmark)
+        return {
+            items: scored.map(x => x.bookmark),
+            mode: 'semantic',
+            ...(rows.length >= SEMANTIC_SCAN_CAP ? { truncated: true } : {}),
+        }
     }
 
     /**
