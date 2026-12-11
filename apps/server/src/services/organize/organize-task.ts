@@ -87,6 +87,12 @@ export class OrganizeTaskError extends Error {
 
 class StopSignal extends Error {}
 class LeaseLost extends Error {}
+/** D137⑤-1：commitBatch 早退信号——inTransaction 回滚后外层捕获返回 true（bumpStopping=回滚后置 stopping） */
+class BatchAbort extends Error {
+    constructor(public bumpStopping: boolean) {
+        super('batch_abort')
+    }
+}
 
 export interface OrganizeTaskItemView {
     id: string
@@ -481,8 +487,7 @@ export class OrganizeTaskService {
             )
         }
         const ts = now()
-        this.store.db.exec('SAVEPOINT mf_organize_task_continue')
-        try {
+        this.store.inSavepoint('mf_organize_task_continue', () => {
             for (const it of targets) {
                 this.store.updateOrganizeTaskItem(it.id, {
                     decision: 'remaining',
@@ -511,12 +516,7 @@ export class OrganizeTaskService {
                 false,
             )
             this.refreshCounters(taskId)
-            this.store.db.exec('RELEASE mf_organize_task_continue')
-        } catch (err) {
-            this.store.db.exec('ROLLBACK TO mf_organize_task_continue')
-            this.store.db.exec('RELEASE mf_organize_task_continue')
-            throw err
-        }
+        })
         this.kickRun(currentUserId(), taskId)
         this.emit(taskId)
         return { task: this.store.getOrganizeTask(taskId)!, reopened: targets.length }
@@ -697,8 +697,7 @@ export class OrganizeTaskService {
             throw new OrganizeTaskError('nothing_to_apply', '没有可应用的调整——所有建议都被否决或已失效', 409)
         }
         const ts = now()
-        this.store.db.exec('SAVEPOINT mf_organize_apply')
-        try {
+        this.store.inSavepoint('mf_organize_apply', () => {
             for (const r of rewrite.rewrites) {
                 this.store.updateOrganizeTaskItem(r.itemId, {
                     plan_decision: 'keep',
@@ -723,12 +722,7 @@ export class OrganizeTaskService {
                 },
                 false,
             )
-            this.store.db.exec('RELEASE mf_organize_apply')
-        } catch (err) {
-            this.store.db.exec('ROLLBACK TO mf_organize_apply')
-            this.store.db.exec('RELEASE mf_organize_apply')
-            throw err
-        }
+        })
         this.kickRun(currentUserId(), taskId)
         this.emit(taskId)
         return { task: this.view(this.store.getOrganizeTask(taskId)!) }
@@ -1199,9 +1193,7 @@ export class OrganizeTaskService {
                     : p,
             )
         }
-        const db = this.store.db
-        db.exec('SAVEPOINT mf_organize_task_plan')
-        try {
+        this.store.inSavepoint('mf_organize_task_plan', () => {
             const ts = now()
             for (const p of fresh) {
                 this.store.updateOrganizeTaskItem(p.itemId, {
@@ -1241,12 +1233,7 @@ export class OrganizeTaskService {
                 },
                 false,
             )
-            db.exec('RELEASE mf_organize_task_plan')
-        } catch (err) {
-            db.exec('ROLLBACK TO mf_organize_task_plan')
-            db.exec('RELEASE mf_organize_task_plan')
-            throw err
-        }
+        })
         this.emit(taskId)
     }
 
@@ -1271,18 +1258,12 @@ export class OrganizeTaskService {
      * 返回 true = 停止/撤销屏障生效（本批未提交，调用方按停止收尾）。
      */
     private commitBatch(taskId: string, lease: string, batch: OrganizeTaskItemRow[], batchNo: number): boolean {
-        const db = this.store.db
         const staleOf = itemStaleChecker(this.store)
-        db.exec('BEGIN')
         try {
-            const guard = db
-                .prepare('SELECT status, lease, undo_status FROM organize_task WHERE id = ?')
-                .get(taskId) as { status: string; lease: string | null; undo_status: string } | undefined
+            this.store.inTransaction(() => {
+            const guard = this.store.getOrganizeTaskGuard(taskId)
             if (!guard || guard.lease !== lease) throw new LeaseLost('lease_lost')
-            if (guard.undo_status !== 'none' || guard.status === 'stopping') {
-                db.exec('ROLLBACK')
-                return true
-            }
+            if (guard.undo_status !== 'none' || guard.status === 'stopping') throw new BatchAbort(false)
             const task = this.store.getOrganizeTask(taskId)!
             const plan = this.readPlan(task) ?? {
                 version: 1,
@@ -1295,11 +1276,7 @@ export class OrganizeTaskService {
             // D110：整库范围没有来源目录；目录范围的根目录被删 → 范围失效，停止剩余（未处理项保留 remaining，不按同名复建）
             const library = plan.scope === 'library'
             const root = library ? null : this.store.getFolder(plan.rootFolderId)
-            if (!library && !root) {
-                db.exec('ROLLBACK')
-                this.store.bumpOrganizeTask(taskId, { status: 'stopping' }, false)
-                return true
-            }
+            if (!library && !root) throw new BatchAbort(true)
             const versionActions: unknown[] = []
             const converted: string[] = []
             const appliedIds: string[] = []
@@ -1419,19 +1396,18 @@ export class OrganizeTaskService {
                     taskBatch: batchNo,
                 })
                 for (const id of converted) this.store.setMaterialVersion(id, versionId)
-                for (const id of appliedIds) {
-                    this.store.db
-                        .prepare('UPDATE organize_task_item SET version_id = ? WHERE id = ?')
-                        .run(versionId, id)
-                }
+                for (const id of appliedIds) this.store.setOrganizeTaskItemVersion(id, versionId)
                 for (const name of adoptionNames) this.store.recordCategoryAdoption(name)
             }
             this.store.updateOrganizeTask(taskId, { plan_json: JSON.stringify(plan), lease_at: now() })
             this.refreshCounters(taskId)
-            db.exec('COMMIT')
+            })
             return false
         } catch (err) {
-            db.exec('ROLLBACK')
+            if (err instanceof BatchAbort) {
+                if (err.bumpStopping) this.store.bumpOrganizeTask(taskId, { status: 'stopping' }, false)
+                return true
+            }
             throw err
         }
     }

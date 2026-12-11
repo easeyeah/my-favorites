@@ -762,6 +762,10 @@ export interface Store {
         capped: number
     }
     pruneOrganizeTasks(): number
+    inSavepoint<T>(name: string, fn: () => T): T
+    inTransaction<T>(fn: () => T): T
+    getOrganizeTaskGuard(taskId: string): { status: string; lease: string | null; undo_status: string } | undefined
+    setOrganizeTaskItemVersion(itemId: string, versionId: string): void
 }
 
 Object.assign(Store.prototype, foldersMethods, bookmarksMethods, materialsMethods, sensitiveMethods, contentMethods, organizeMethods, syncMethods, privacyMethods, maintenanceMethods, settingsMethods, navMethods, inboxMethods)

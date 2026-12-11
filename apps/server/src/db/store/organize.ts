@@ -693,4 +693,47 @@ export const organizeMethods = {
                 .run().changes,
         )
     },
+
+    // ---------- D137⑤-1：事务 mechanics + 内联 SQL 收口（D106：services 不写 SQL/手写事务） ----------
+    /** 通用 SAVEPOINT 包裹：fn 成功 RELEASE，异常 ROLLBACK TO + RELEASE 后重抛（name 为内部常量字面量） */
+    inSavepoint<T>(this: Store, name: string, fn: () => T): T {
+        this.db.exec(`SAVEPOINT ${name}`)
+        try {
+            const r = fn()
+            this.db.exec(`RELEASE ${name}`)
+            return r
+        } catch (err) {
+            this.db.exec(`ROLLBACK TO ${name}`)
+            this.db.exec(`RELEASE ${name}`)
+            throw err
+        }
+    },
+
+    /** 通用 BEGIN 事务包裹：fn 成功 COMMIT，异常 ROLLBACK 后重抛 */
+    inTransaction<T>(this: Store, fn: () => T): T {
+        this.db.exec('BEGIN')
+        try {
+            const r = fn()
+            this.db.exec('COMMIT')
+            return r
+        } catch (err) {
+            this.db.exec('ROLLBACK')
+            throw err
+        }
+    },
+
+    /** commitBatch 守卫读：任务状态/租约/撤销态（原 services 内联 SELECT 收口） */
+    getOrganizeTaskGuard(
+        this: Store,
+        taskId: string,
+    ): { status: string; lease: string | null; undo_status: string } | undefined {
+        return this.db
+            .prepare('SELECT status, lease, undo_status FROM organize_task WHERE id = ?')
+            .get(taskId) as { status: string; lease: string | null; undo_status: string } | undefined
+    },
+
+    /** 整理任务明细版本回写（原 services 内联 UPDATE 收口） */
+    setOrganizeTaskItemVersion(this: Store, itemId: string, versionId: string): void {
+        this.db.prepare('UPDATE organize_task_item SET version_id = ? WHERE id = ?').run(versionId, itemId)
+    },
 }
