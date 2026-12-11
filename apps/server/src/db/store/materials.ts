@@ -598,6 +598,66 @@ export const materialsMethods = {
         return res.changes > 0
     },
 
+    /** D136：已移出清单（资料页恢复入口；标题来自书签本体，按移出时间倒序） */
+    listDismissedMaterials(
+        this: Store,
+        limit = 100,
+    ): Array<{
+        id: string
+        bookmark_id: string
+        type: string
+        category: string | null
+        title: string
+        url_raw: string
+        updated_at: string
+    }> {
+        return this.db
+            .prepare(
+                `SELECT m.id, m.bookmark_id, m.type, m.category, b.title, b.url_raw, m.updated_at
+         FROM material m JOIN bookmarks b ON b.id = m.bookmark_id
+         WHERE m.status = 'dismissed' ORDER BY m.updated_at DESC, m.id DESC LIMIT ?`,
+            )
+            .all(limit) as Array<{
+            id: string
+            bookmark_id: string
+            type: string
+            category: string | null
+            title: string
+            url_raw: string
+            updated_at: string
+        }>
+    },
+
+    /** D136：恢复已移出资料（dismissed → active，显式用户意图）；
+     * remove 策略下书签重新隐藏入锚点（与转换同一单点，D101）；keep 策略书签不动。
+     * 书签已被删除的 dismissed 行随 FK 级联消失，不存在悬空恢复。 */
+    reinstateMaterial(this: Store, id: string): 'ok' | 'not_found' {
+        // getMaterial 只回 active 行——dismissed 判定必须直查原行
+        const existing = this.db
+            .prepare('SELECT id, bookmark_id, status FROM material WHERE id = ?')
+            .get(id) as { id: string; bookmark_id: string; status: string } | undefined
+        if (!existing || existing.status !== 'dismissed') return 'not_found'
+        const bookmarkId = existing.bookmark_id
+        this.db.exec('BEGIN')
+        try {
+            const res = this.db
+                .prepare("UPDATE material SET status = 'active', updated_at = ? WHERE id = ? AND status = 'dismissed'")
+                .run(now(), id)
+            if (res.changes === 0) {
+                this.db.exec('ROLLBACK')
+                return 'not_found'
+            }
+            if (this.getMaterialBookmarkPolicy() === 'remove') {
+                this.anchorConvertedBookmark(bookmarkId)
+            }
+            this.db.exec('COMMIT')
+        } catch (err) {
+            this.db.exec('ROLLBACK')
+            throw err
+        }
+        return 'ok'
+    },
+
     /** 落盘封面信息（materials.ts 下载成功后回填） */
     setMaterialCover(this: Store, id: string, cover: { mime: string; size: number; url: string; relPath: string }): void {
         this.db

@@ -284,6 +284,16 @@ export interface Store {
         | { status: 'ok'; restoredBookmark: boolean; coverRelPath: string | null }
         | { status: 'not_found' | 'restore_conflict' }
     restoreMaterialEntry(bookmarkId: string): 'ok' | 'already_bookmark'
+    listDismissedMaterials(limit?: number): Array<{
+        id: string
+        bookmark_id: string
+        type: string
+        category: string | null
+        title: string
+        url_raw: string
+        updated_at: string
+    }>
+    reinstateMaterial(id: string): 'ok' | 'not_found'
     clearMaterialCover(id: string): void
     lookupDomain(domain: string): string | undefined
     bumpDomain(domain: string, category: string): void

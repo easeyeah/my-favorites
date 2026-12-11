@@ -38,6 +38,20 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
     // 分面统计（左侧双维度面板：分类树计数 + AI 标签频次榜）——先于 /materials/:id 注册避免被截胡
     api.get('/materials/facets', c => c.json(store.materialFacets(privateVisible(c))))
 
+    // D136：已移出清单与恢复（dismissed 此前不可逆且失败文案谎称「可在资料页恢复」）——
+    // 静态段先于 /materials/:id 注册
+    api.get('/materials/dismissed', c => {
+        const raw = Number(c.req.query('limit'))
+        const limit = Number.isFinite(raw) && raw > 0 ? Math.min(Math.floor(raw), 200) : 100
+        return c.json({ items: store.listDismissedMaterials(limit) })
+    })
+    api.post('/materials/:id/reinstate', c => {
+        const ok = store.reinstateMaterial(c.req.param('id'))
+        return ok === 'ok'
+            ? c.json({ ok: true })
+            : c.json({ error: 'not_found', hint: '资料不存在或不是已移出状态' }, 404)
+    })
+
     // D100 显式即入库：用户显式「转资料」→ 跳过内容判定直接物化（meta.user_forced，
     // 可从资料页移出撤销）；正文不足/隐私/已移出等失败原因如实返回，绝不凭空造资料
     api.post('/materials/convert', async c => {
