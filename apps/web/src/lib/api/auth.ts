@@ -54,11 +54,12 @@ export const auth = {
             '/auth/login',
             { username, password, label },
         ),
-    register: (cfg: AdminConfig, username: string, password: string, label: string) =>
+    register: (cfg: AdminConfig, username: string, password: string, label: string, setupToken?: string) =>
         rootPost<{ token: string; tokenId: string; username?: string; displayName?: string | null }>(
             cfg,
             '/auth/register',
             { username, password, label },
+            setupToken ? { 'x-mf-setup-token': setupToken } : undefined,
         ),
     me: (cfg: AdminConfig) => api<AuthIdentity>(cfg, '/auth/me'),
     changePassword: (cfg: AdminConfig, oldPassword: string, newPassword: string) =>

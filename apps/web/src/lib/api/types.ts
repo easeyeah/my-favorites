@@ -9,6 +9,8 @@ export interface HealthInfo {
     version: string
     deployMode?: 'unified' | 'self' | 'cloud'
     registrationOpen?: boolean
+    /** D134：全新生产实例首账号注册需引导凭据（与 setup 同等保护） */
+    setupRequired?: boolean
 }
 
 export interface AuthIdentity {

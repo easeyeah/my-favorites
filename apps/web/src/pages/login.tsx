@@ -36,6 +36,9 @@ export function LoginPage({
     const [registerMode, setRegisterMode] = useState(false)
     const [confirm, setConfirm] = useState('')
     const [registrationOpen, setRegistrationOpen] = useState(true)
+    // D134：全新生产实例首账号注册需引导凭据（healthz.setupRequired）
+    const [setupRequired, setSetupRequired] = useState(false)
+    const [registerToken, setRegisterToken] = useState('')
     const [setupOpen, setSetupOpen] = useState(false)
     const [setupPassword, setSetupPassword] = useState('')
     const [setupToken, setSetupToken] = useState('')
@@ -44,7 +47,10 @@ export function LoginPage({
     const refreshRegistrationPolicy = async (target: string) => {
         if (mock) return
         const info = await probeHealth(target)
-        if (info?.ok) setRegistrationOpen(info.registrationOpen !== false)
+        if (info?.ok) {
+            setRegistrationOpen(info.registrationOpen !== false)
+            setSetupRequired(info.setupRequired === true)
+        }
     }
 
     useEffect(() => {
@@ -75,7 +81,13 @@ export function LoginPage({
         onSaveConfig(next)
         try {
             if (registerMode) {
-                const res = await auth.register(next, username, password, 'web-admin')
+                const res = await auth.register(
+                    next,
+                    username,
+                    password,
+                    'web-admin',
+                    setupRequired ? registerToken : undefined,
+                )
                 authed(res.token, next, remember)
                 return
             }
@@ -102,6 +114,11 @@ export function LoginPage({
             } else if (msg === 'register_closed') {
                 setRegistrationOpen(false)
                 setErr('该服务端已关闭注册，请联系系统管理员')
+            } else if (msg === 'setup_token_required') {
+                setSetupRequired(true)
+                setErr('全新实例的第一个账号需要部署引导凭据（服务器 data/bootstrap-token.txt 或 MF_SETUP_TOKEN）')
+            } else if (msg === 'user_limit_reached') {
+                setErr('该实例用户数已达上限，请联系管理员')
             } else if (msg === 'account_disabled') {
                 setErr('该账号已被停用，请联系系统管理员')
             } else if (status === 429) {
@@ -212,6 +229,26 @@ export function LoginPage({
                                     autoComplete="new-password"
                                     minLength={8}
                                     placeholder="••••••••••"
+                                    required
+                                />
+                            </>
+                        )}
+
+                        {registerMode && setupRequired && (
+                            <>
+                                <label
+                                    htmlFor="login-register-token"
+                                    className="text-muted-foreground mb-1 mt-3 block text-xs"
+                                >
+                                    部署引导凭据（首个账号 = 管理员，需与 setup 同等保护）
+                                </label>
+                                <Input
+                                    id="login-register-token"
+                                    type="password"
+                                    value={registerToken}
+                                    onChange={event => setRegisterToken(event.target.value)}
+                                    autoComplete="off"
+                                    placeholder="bootstrap-token.txt 内容或 MF_SETUP_TOKEN"
                                     required
                                 />
                             </>
