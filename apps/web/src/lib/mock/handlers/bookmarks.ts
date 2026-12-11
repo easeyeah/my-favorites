@@ -117,7 +117,7 @@ interface BookmarkDetailLike {
             favicon_url: b.favicon_url,
             clicks: 3,
         }))
-        return { items }
+        return { items, basis: 'clicks' }
     }
 
     if (method === 'POST' && /^\/bookmarks\/[\w-]+\/click$/.test(path)) return { ok: true }

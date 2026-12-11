@@ -239,7 +239,11 @@ export function Overview() {
                             <button
                                 key={b.id}
                                 className="hover:bg-accent/50 flex w-full items-center gap-2.5 px-1.5 py-1.5 text-left transition-colors"
-                                onClick={() => go('bookmarks')}
+                                title="打开原页"
+                                onClick={() => {
+                                    void fetchers.recordBookmarkClick(cfg, b.id)
+                                    window.open(b.url_raw ?? b.url_canonical, '_blank')
+                                }}
                             >
                                 <SiteIcon title={b.title} url={b.url_canonical} faviconUrl={b.favicon_url} size="sm" />
                                 <span className="min-w-0 flex-1 truncate text-[13px]">

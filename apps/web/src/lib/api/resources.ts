@@ -110,6 +110,9 @@ export const fetchers = {
     },
     bookmarkDetail: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
         api<Types.BookmarkDetail>(cfg, `/bookmarks/${id}`, { signal }),
+    /** D132：跨面使用计数（非核心装饰，fire-and-forget 不阻塞打开动作，D62）。所有打开书签的管理面共用此单点。 */
+    recordBookmarkClick: (cfg: AdminConfig, id: string) =>
+        api<{ ok: boolean }>(cfg, `/bookmarks/${id}/click`, { method: 'POST' }).catch(() => undefined),
     inboxItems: (cfg: AdminConfig, signal?: AbortSignal, options?: { placedLimit?: number; placedOffset?: number }) => {
         const p = new URLSearchParams()
         if (options?.placedLimit !== undefined) p.set('placedLimit', String(options.placedLimit))

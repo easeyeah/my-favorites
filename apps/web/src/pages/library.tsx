@@ -2106,7 +2106,10 @@ export function Library() {
                                                                             rel="noreferrer"
                                                                             className="truncate text-sm font-medium underline-offset-2 hover:text-primary hover:underline"
                                                                             title={`${b.title}（点击打开原页，点行其余位置展开详情）`}
-                                                                            onClick={e => e.stopPropagation()}
+                                                                            onClick={e => {
+                                                                                e.stopPropagation()
+                                                                                void fetchers.recordBookmarkClick(cfg, b.id)
+                                                                            }}
                                                                         >
                                                                             {b.title}
                                                                         </a>

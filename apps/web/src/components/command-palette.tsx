@@ -141,6 +141,7 @@ export function CommandPalette({
             go('bookmarks', { q: item.q })
             onClose()
         } else {
+            void fetchers.recordBookmarkClick(cfg, item.bm.id)
             window.open(item.bm.url_raw ?? item.bm.url_canonical, '_blank')
         }
     }
