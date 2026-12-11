@@ -110,4 +110,16 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
         fireEvent.click(screen.getByTitle('收起'))
         await waitFor(() => expect(screen.queryByText(/入库 /)).not.toBeInTheDocument())
     })
+
+    it('删除二次确认弹窗（红线③：手动发起 + 确认，弹窗群拆分回归锁）', async () => {
+        renderLibrary()
+        await waitFor(() => expect(screen.getByText(/共 38 条/)).toBeInTheDocument(), { timeout: 5000 })
+        fireEvent.click(screen.getAllByTitle('删除（手动 · 二次确认）')[0]!)
+        await waitFor(() => expect(screen.getByText('删除书签')).toBeInTheDocument())
+        expect(screen.getByText(/该操作不可恢复/)).toBeInTheDocument()
+        // 取消 → 弹窗关闭，不执行删除
+        fireEvent.click(screen.getByRole('button', { name: '取消' }))
+        await waitFor(() => expect(screen.queryByText('删除书签')).not.toBeInTheDocument())
+        expect(screen.getByText(/共 38 条/)).toBeInTheDocument()
+    })
 })

@@ -90,6 +90,7 @@ import { LibraryHeader, LibrarySearchToolbar } from '@/components/library-page-c
 import { LibraryDetailPanel } from '@/components/library-detail-panel'
 import { FolderTreeRow, type FolderTreeCtx } from '@/components/library-folder-tree'
 import { BookmarkRow, type BookmarkRowCtx } from '@/components/library-bookmark-row'
+import { LibraryConfirmDialogs, type LibraryDialogsCtx } from '@/components/library-confirm-dialogs'
 import { useLibraryMarquee } from '@/lib/use-library-marquee'
 import {
     apiStatus,
@@ -1421,6 +1422,27 @@ export function Library() {
         folderName,
     }
 
+    // D137③：内联确认弹窗群抽 LibraryConfirmDialogs
+    const dialogsCtx: LibraryDialogsCtx = {
+        pendingDelete,
+        setPendingDelete,
+        remove,
+        purgeArchivedOpen,
+        setPurgeArchivedOpen,
+        purgingArchived,
+        purgeArchived,
+        batchMoveOpen,
+        setBatchMoveOpen,
+        batchDeleteOpen,
+        setBatchDeleteOpen,
+        checked,
+        batchTarget,
+        setBatchTarget,
+        flatFolders,
+        batchPatch,
+        batchDelete,
+    }
+
 
     // 整理预览模式（§3.4）：替换书签库的表头和正文（左树 + 右列表），顶部导航不变；
     // 刷新回到同一份预览（地址参数）；退出（Esc 同义）回正常视图，预览保留为待评估
@@ -1841,121 +1863,7 @@ export function Library() {
                 />
             )}
 
-            {/* 删除确认（不可逆操作显式二次确认；删除只由用户手动发起） */}
-            <Dialog open={pendingDelete !== null} onOpenChange={open => !open && setPendingDelete(null)}>
-                <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                        <DialogTitle className="flex items-center gap-2">
-                            <Trash2 className="text-destructive size-5" />
-                            删除书签
-                        </DialogTitle>
-                        <DialogDescription>
-                            确定删除「{pendingDelete?.title}」？该操作不可恢复，关联的正文缓存与快照将一并删除。
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter>
-                        <DialogClose asChild>
-                            <Btn>取消</Btn>
-                        </DialogClose>
-                        <Button
-                            variant="destructive"
-                            size="sm"
-                            onClick={() => pendingDelete && void remove(pendingDelete)}
-                        >
-                            <Trash2 /> 删除
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
-
-            {/* D108 追加：清空全部已归档（真删除 + 浏览器节点同步移除，强二次确认） */}
-            <Dialog open={purgeArchivedOpen} onOpenChange={open => !open && setPurgeArchivedOpen(false)}>
-                <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                        <DialogTitle className="flex items-center gap-2">
-                            <Trash2 className="text-destructive size-5" />
-                            清空全部已归档书签
-                        </DialogTitle>
-                        <DialogDescription>
-                            将<strong>彻底删除全部</strong>已归档书签（不只是当前页），此操作不可恢复。
-                            已同步到浏览器的书签会一并从浏览器移除；关联的正文缓存与快照将一并删除。
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter>
-                        <DialogClose asChild>
-                            <Btn>取消</Btn>
-                        </DialogClose>
-                        <Button
-                            variant="destructive"
-                            size="sm"
-                            disabled={purgingArchived}
-                            onClick={() => void purgeArchived()}
-                        >
-                            {purgingArchived ? <Loader2 className="animate-spin" /> : <Trash2 />} 全部删除
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
-
-            {/* 批量移动（框选 / 复选后） */}
-            <Dialog open={batchMoveOpen} onOpenChange={setBatchMoveOpen}>
-                <DialogContent className="sm:max-w-sm">
-                    <DialogHeader>
-                        <DialogTitle>移动 {checked.size} 条到…</DialogTitle>
-                        <DialogDescription>移动直接生效，并记入整理版本历史（可回滚）。</DialogDescription>
-                    </DialogHeader>
-                    <Select value={batchTarget} onValueChange={setBatchTarget}>
-                        <SelectTrigger className="w-full">
-                            <SelectValue placeholder="选择目标目录" />
-                        </SelectTrigger>
-                        <SelectContent className="max-h-72">
-                            {flatFolders.map(f => (
-                                <SelectItem key={f.id} value={f.id}>
-                                    {f.path}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-                    <DialogFooter>
-                        <DialogClose asChild>
-                            <Btn>取消</Btn>
-                        </DialogClose>
-                        <Btn
-                            primary
-                            disabled={!batchTarget}
-                            onClick={() => {
-                                setBatchMoveOpen(false)
-                                void batchPatch({ folderId: batchTarget }, n => `已移动 ${n} 条`)
-                            }}
-                        >
-                            <ChevronRight /> 移动
-                        </Btn>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
-
-            {/* 批量删除（二次确认；规范红线③：删除永不自动执行） */}
-            <Dialog open={batchDeleteOpen} onOpenChange={setBatchDeleteOpen}>
-                <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                        <DialogTitle className="flex items-center gap-2">
-                            <Trash2 className="text-destructive size-5" />
-                            删除 {checked.size} 条书签
-                        </DialogTitle>
-                        <DialogDescription>
-                            该操作不可恢复，关联的正文缓存与快照将一并删除。只是不想被打扰的话，建议用「归档」（可恢复）。
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter>
-                        <DialogClose asChild>
-                            <Btn>取消</Btn>
-                        </DialogClose>
-                        <Button variant="destructive" size="sm" onClick={() => void batchDelete()}>
-                            <Trash2 /> 删除
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+            <LibraryConfirmDialogs ctx={dialogsCtx} />
 
             {/* D81 目录搬家（右键菜单入口；与树行 hover 图标共用同一弹窗） */}
             <FolderMoveDialog
