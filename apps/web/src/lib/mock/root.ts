@@ -99,11 +99,5 @@ export function mockBlob(path: string): Blob {
     return new Blob([html], { type: 'text/html' })
 }
 
-/** 供连接状态展示 */
-export const MOCK_SERVER_INFO = {
-    ok: true,
-    form: 'demo',
-    version: '0.3.2-mock',
-    deployMode: 'unified' as const,
-    registrationOpen: true,
-}
+/** 供连接状态展示（D139：常量收口 mock-mode，本出口保留兼容） */
+export { MOCK_SERVER_INFO } from '../mock-mode'

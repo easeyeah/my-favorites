@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Btn, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
 import { ApiError, apiCall, type Bookmark, type FolderTreeNode } from '@/lib/api'
-import { isMock, mockMaterialScanStream } from '@/lib/mock'
+import { isMock } from '@/lib/mock'
 import { consumeSse } from '@/lib/sse'
 import { scanReasonLabel } from '@/lib/material-labels'
 
@@ -134,6 +134,8 @@ export function MaterialScanDialog({
         }
         try {
             if (isMock()) {
+                // D139：mock 重后端动态加载
+                const { mockMaterialScanStream } = await import('@/lib/mock/backend')
                 for await (const ev of mockMaterialScanStream(folderId, 30)) {
                     if (controller.signal.aborted) break
                     onEvent(ev.event, ev.data)

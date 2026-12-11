@@ -1,4 +1,4 @@
-import { isMock, MOCK_SERVER_INFO, mockRootPost } from '../mock'
+import { isMock, MOCK_SERVER_INFO } from '../mock'
 import { ApiError, api, apiUrl } from './client'
 import type { AdminConfig, AuthIdentity, HealthInfo } from './types'
 
@@ -9,6 +9,8 @@ async function rootPost<T>(
     extraHeaders?: Record<string, string>,
 ): Promise<T> {
     if (isMock()) {
+        // D139：mock 重后端动态加载
+        const { mockRootPost } = await import('../mock/backend')
         const json = mockRootPost(path, body) as Record<string, unknown>
         if (json && typeof json.error === 'string') {
             const err = new ApiError(400, path, json.error)

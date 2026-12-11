@@ -1,4 +1,4 @@
-import { isMock, mockBlob, mockRequestAsync } from '../mock'
+import { isMock } from '../mock'
 import { loadPrivateVisible } from './config'
 import type { AdminConfig } from './types'
 
@@ -28,6 +28,8 @@ export async function api<T>(
     timeoutMs = 10 * 60_000,
 ): Promise<T> {
     if (isMock()) {
+        // D139：mock 重后端动态加载——生产主 bundle 不含演示代码
+        const { mockRequestAsync } = await import('../mock/backend')
         const bodyStr = typeof init?.body === 'string' ? init.body : undefined
         const data = await mockRequestAsync(init?.method ?? 'GET', path, {
             query: new URLSearchParams(path.split('?')[1] ?? ''),
@@ -62,6 +64,7 @@ export async function api<T>(
 
 export async function apiDownload(cfg: AdminConfig, path: string): Promise<Blob> {
     if (isMock()) {
+        const { mockBlob } = await import('../mock/backend')
         await new Promise(resolve => setTimeout(resolve, 300))
         return mockBlob(path)
     }
@@ -78,6 +81,7 @@ export async function apiDownload(cfg: AdminConfig, path: string): Promise<Blob>
 
 export async function apiRawText(cfg: AdminConfig, path: string, body: string): Promise<unknown> {
     if (isMock()) {
+        const { mockRequestAsync } = await import('../mock/backend')
         const data = await mockRequestAsync('POST', path, { query: new URLSearchParams(), html: body })
         if (data === undefined) throw new ApiError(404, path, '演示模式未覆盖该接口')
         return data

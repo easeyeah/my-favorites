@@ -65,7 +65,7 @@ import { useRoute, useShell } from '@/components/layout'
 import { subscribeMockTask, subscribeTasks, useServerChanges } from '@/lib/events'
 import { useLiveRefresh } from '@/lib/live-refresh'
 import { isTaskActive } from '@/lib/organize-task'
-import { isMock, mockMaterialScanStream } from '@/lib/mock'
+import { isMock } from '@/lib/mock'
 import { consumeSse } from '@/lib/sse'
 import {
     ApiError,

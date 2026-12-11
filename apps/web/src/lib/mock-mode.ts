@@ -1,0 +1,34 @@
+/**
+ * D139：演示模式判定与常量——生产 bundle 唯一允许静态包含的 mock 相关模块。
+ * 此前 isMock 从 mock/db 出口，import 判定函数就把整个内存库种子拉进主 bundle；
+ * 判定逻辑本身零依赖（location/localStorage/VITE_MOCK），独立成模块后
+ * 重后端（db/router/simulator/root/tasks）全部经动态 import 懒加载（mock/backend.ts）。
+ */
+export const MOCK_KEY = 'mf-mock-demo'
+
+export function isMock(): boolean {
+    if (typeof location === 'undefined') return false
+    const qs = new URLSearchParams(location.search)
+    if (qs.has('mock')) {
+        localStorage.setItem(MOCK_KEY, '1')
+        return true
+    }
+    if (qs.has('nomock')) {
+        localStorage.removeItem(MOCK_KEY)
+        return false
+    }
+    return (
+        localStorage.getItem(MOCK_KEY) === '1' ||
+        (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_MOCK === '1'
+    )
+}
+
+/** 演示态 healthz 常量（登录页探活用；与真实 healthz 契约同形） */
+export const MOCK_SERVER_INFO = {
+    ok: true,
+    form: 'demo',
+    version: '0.3.2-mock',
+    deployMode: 'unified' as const,
+    registrationOpen: true,
+    setupRequired: false,
+}

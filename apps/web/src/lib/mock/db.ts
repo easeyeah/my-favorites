@@ -1,23 +1,7 @@
 import type { Bookmark, LinkCheckReport, NavSite, NavSiteDetail, ProviderConfigRow, SystemUser, TokenRow, VersionRow } from '../api'
 
-export const MOCK_KEY = 'mf-mock-demo'
-
-export function isMock(): boolean {
-    if (typeof location === 'undefined') return false
-    const qs = new URLSearchParams(location.search)
-    if (qs.has('mock')) {
-        localStorage.setItem(MOCK_KEY, '1')
-        return true
-    }
-    if (qs.has('nomock')) {
-        localStorage.removeItem(MOCK_KEY)
-        return false
-    }
-    return (
-        localStorage.getItem(MOCK_KEY) === '1' ||
-        (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_MOCK === '1'
-    )
-}
+// D139：判定与常量收口 mock-mode（生产 bundle 可静态包含的最小模块）；本出口保留兼容内部消费方
+export { MOCK_KEY, isMock } from '../mock-mode'
 
 // ---------- 内存数据库 ----------
 export interface MockVersion extends VersionRow {
