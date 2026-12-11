@@ -88,6 +88,7 @@ import { BookmarkContextMenu, FolderContextMenu, type MenuAction } from '@/compo
 import { InboxPlacedHistory } from '@/components/library-inbox-history'
 import { LibraryHeader, LibrarySearchToolbar } from '@/components/library-page-controls'
 import { LibraryDetailPanel } from '@/components/library-detail-panel'
+import { FolderTreeRow, type FolderTreeCtx } from '@/components/library-folder-tree'
 import { useLibraryMarquee } from '@/lib/use-library-marquee'
 import {
     apiStatus,
@@ -1347,140 +1348,36 @@ export function Library() {
         })
     }
 
-    const renderTree = (folder: FolderTreeNode, depth: number): React.ReactNode => {
-        const kids = childrenOf(folder.id)
-        const hasKids = kids.length > 0
-        const isOpen = expanded.has(folder.id)
-        const isDrop = dropId === folder.id && dragId !== null
-        return (
-            <div key={folder.id}>
-                <div
-                    onContextMenu={e => {
-                        if (e.ctrlKey) return // 保留 Mac 原生菜单
-                        if (renaming?.id === folder.id) return // 行内改名时让输入框自己处理
-                        e.preventDefault()
-                        setFolderCtx({ x: e.clientX, y: e.clientY, folder })
-                    }}
-                    onDragOver={e => {
-                        if (!dragId) return
-                        e.preventDefault()
-                        setDropId(folder.id)
-                    }}
-                    onDragLeave={() => setDropId(t => (t === folder.id ? null : t))}
-                    onDrop={e => {
-                        e.preventDefault()
-                        const id = dragId
-                        setDropId(null)
-                        setDragId(null)
-                        if (id) void moveBookmark(id, folder.id)
-                    }}
-                    className={cn(
-                        'group/tn flex items-center rounded-md',
-                        isDrop && 'bg-primary/10 ring-1 ring-primary/30',
-                    )}
-                >
-                    <button
-                        className={cn(
-                            'flex w-4 shrink-0 justify-center text-[10px] text-muted-foreground',
-                            !hasKids && 'invisible',
-                        )}
-                        onClick={() => toggle(folder.id)}
-                        tabIndex={-1}
-                    >
-                        {isOpen ? '▾' : '▸'}
-                    </button>
-                    {renaming?.id === folder.id ? (
-                        <InlineInput
-                            initial={folder.name}
-                            depth={depth}
-                            onCommit={name => void renameFolder(folder.id, name)}
-                            onCancel={() => setRenaming(null)}
-                        />
-                    ) : (
-                        <>
-                            <button
-                                className={cn(
-                                    'flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px] transition-colors',
-                                    (selected === folder.id || multiFolders.has(folder.id)) && !searching
-                                        ? 'font-medium text-foreground'
-                                        : 'text-muted-foreground hover:text-foreground',
-                                )}
-                                style={{ paddingLeft: depth * 12 }}
-                                onClick={e => {
-                                    if (e.ctrlKey || e.metaKey) toggleFolderMulti(folder.id, false)
-                                    else if (e.shiftKey) toggleFolderMulti(folder.id, true)
-                                    else selectFolder(folder.id)
-                                }}
-                                onDoubleClick={() =>
-                                    !folder.is_system_inbox && setRenaming({ id: folder.id, name: folder.name })
-                                }
-                                title="点击进入 · Ctrl/Cmd+点击多选 · Shift+点击区间 · 双击重命名"
-                            >
-                                {isOpen ? (
-                                    <FolderOpen className="size-3.5 shrink-0 text-foreground/60" />
-                                ) : (
-                                    <Folder className="size-3.5 shrink-0 text-foreground/60" />
-                                )}
-                                <span className="min-w-0 flex-1 truncate">{folder.name}</span>
-                                {activeTaskId !== null && folder.id === selected && (
-                                    <Loader2 className="text-primary size-3 shrink-0 animate-spin" />
-                                )}
-                                <span className="tabular text-[11px] text-muted-foreground/50">
-                                    {folder.totalCount}
-                                </span>
-                            </button>
-                            <span className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/tn:opacity-100">
-                                <button
-                                    className="text-muted-foreground hover:text-foreground rounded p-0.5"
-                                    title="新建子目录"
-                                    onClick={() => {
-                                        setCreating({ parentId: folder.id })
-                                        updateExpanded(new Set([...expanded, folder.id]))
-                                    }}
-                                >
-                                    <Plus className="size-3" />
-                                </button>
-                                {!folder.is_system_inbox && (
-                                    <button
-                                        className="text-muted-foreground hover:text-foreground rounded p-0.5"
-                                        title="重命名（或双击目录名）"
-                                        onClick={() => setRenaming({ id: folder.id, name: folder.name })}
-                                    >
-                                        <Pencil className="size-3" />
-                                    </button>
-                                )}
-                                {!folder.is_system_inbox && (
-                                    <FolderMoveIcon
-                                        tree={tree}
-                                        folder={folder}
-                                        onOpenChange={open => setMoveDialogs(n => Math.max(0, n + (open ? 1 : -1)))}
-                                        onMove={target => void moveFolderTo(folder.id, target)}
-                                    />
-                                )}
-                                {folder.totalCount === 0 && (
-                                    <button
-                                        className="text-destructive rounded p-0.5"
-                                        title="删除空目录"
-                                        onClick={() => void deleteFolder(folder)}
-                                    >
-                                        <Trash2 className="size-3" />
-                                    </button>
-                                )}
-                            </span>
-                        </>
-                    )}
-                </div>
-                {creating?.parentId === folder.id && (
-                    <InlineInput
-                        depth={depth + 1}
-                        onCommit={name => void createFolder(name, folder.id)}
-                        onCancel={() => setCreating(null)}
-                    />
-                )}
-                {renaming?.id === folder.id ? null : !isOpen ? null : kids.map(k => renderTree(k, depth + 1))}
-            </div>
-        )
+    // D137③：树行渲染抽 FolderTreeRow，状态/handler 经 ctx 单 bundle 传入（D82 阻塞判定仍读这里的态）
+    const treeCtx: FolderTreeCtx = {
+        tree,
+        expanded,
+        selected,
+        multiFolders,
+        searching,
+        creating,
+        renaming,
+        dragId,
+        dropId,
+        activeTaskId,
+        childrenOf,
+        toggle,
+        selectFolder,
+        toggleFolderMulti,
+        updateExpanded,
+        setFolderCtx,
+        setRenaming,
+        setCreating,
+        setDropId,
+        setDragId,
+        setMoveDialogs,
+        moveBookmark,
+        renameFolder,
+        createFolder,
+        moveFolderTo,
+        deleteFolder,
     }
+
 
     // 整理预览模式（§3.4）：替换书签库的表头和正文（左树 + 右列表），顶部导航不变；
     // 刷新回到同一份预览（地址参数）；退出（Esc 同义）回正常视图，预览保留为待评估
@@ -1697,7 +1594,9 @@ export function Library() {
                                 <span className="tabular ml-auto text-[11px] opacity-70">{inboxNode.totalCount}</span>
                             </button>
                         )}
-                        {childrenOf(null).map(r => renderTree(r, 0))}
+                        {childrenOf(null).map(r => (
+                            <FolderTreeRow key={r.id} folder={r} depth={0} ctx={treeCtx} />
+                        ))}
 
                         {/* 根级新建目录 + 整理全部书签：目录树底部的两个结构操作（手动 / AI） */}
                         {creating?.parentId === null ? (
