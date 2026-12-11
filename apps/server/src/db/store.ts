@@ -678,6 +678,10 @@ export interface Store {
     topClickedBookmarks(
         limit?: number,
     ): Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }>
+    ntpTiles(limit?: number): {
+        basis: 'clicks' | 'recent'
+        items: Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }>
+    }
     subtreeBookmarks(rootFolderId: string): BookmarkRow[]
     libraryBookmarks(excludeFolderIds: string[]): BookmarkRow[]
     countActiveBookmarksIn(folderIds: string[]): number

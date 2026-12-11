@@ -125,7 +125,7 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
     // 注意：必须先于 /bookmarks/:id 注册，否则 "top" 会被当作 id 匹配（404）
     api.get('/bookmarks/top', c => {
         const limit = Math.min(Number(c.req.query('limit') ?? 8), 24)
-        return c.json({ items: store.topClickedBookmarks(limit) })
+        return c.json(store.ntpTiles(limit))
     })
 
     api.get('/bookmarks/:id', c => {

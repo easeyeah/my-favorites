@@ -472,4 +472,25 @@ export const bookmarksMethods = {
             clicks: number
         }>
     },
+
+    /**
+     * 新标签页磁贴数据源（D132）：有点击 → 最常访问；零点击冷启动 → 置顶 + 最近添加播种。
+     * 修「磁贴为空 → 整区隐藏 → 永远无点击」的自引用死循环（真实库 bookmark_click 恒 0）。
+     * basis 供前端诚实切换标签，不把最近添加冒充最常访问。可见性边界与 topClickedBookmarks 一致（DEV-02）。
+     */
+    ntpTiles(this: Store, limit = 8): {
+        basis: 'clicks' | 'recent'
+        items: Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }>
+    } {
+        const clicked = this.topClickedBookmarks(limit)
+        if (clicked.length > 0) return { basis: 'clicks', items: clicked }
+        const rows = this.db
+            .prepare(
+                `SELECT id, title, url_canonical, favicon_url FROM bookmarks
+         WHERE archived_into IS NULL AND materialized_at IS NULL AND is_private = 0 AND status != 'archived'
+         ORDER BY pinned DESC, added_at DESC, id LIMIT ?`,
+            )
+            .all(limit) as Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null }>
+        return { basis: 'recent', items: rows.map(r => ({ ...r, clicks: 0 })) }
+    },
 }

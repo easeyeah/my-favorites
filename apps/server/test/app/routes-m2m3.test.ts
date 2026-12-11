@@ -521,5 +521,32 @@ describe('最常访问（D29/D40）', () => {
         }
         expect(top.items.map(x => x.id)).toEqual([a.id, b.id])
         expect(top.items[0]!.clicks).toBe(2)
+        expect((top as { basis?: string }).basis).toBe('clicks')
+    })
+
+    it('GET /bookmarks/top 零点击冷启动回退最近添加（D132：磁贴不再恒空，点击后翻转最常访问）', async () => {
+        env = makeEnv()
+        const mk = (url: string, title: string) =>
+            env.app.request('/api/v1/bookmarks', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ url, title }),
+            })
+        const a = (await (await mk('https://cold.example.com/a', '冷启动A')).json()) as { id: string }
+        await mk('https://cold.example.com/b', '冷启动B')
+        const cold = (await (await env.app.request('/api/v1/bookmarks/top?limit=8')).json()) as {
+            basis: string
+            items: Array<{ id: string; clicks: number }>
+        }
+        expect(cold.basis).toBe('recent')
+        expect(cold.items.length).toBe(2)
+        expect(cold.items.every(x => x.clicks === 0)).toBe(true)
+        await env.app.request(`/api/v1/bookmarks/${a.id}/click`, { method: 'POST' })
+        const warm = (await (await env.app.request('/api/v1/bookmarks/top?limit=8')).json()) as {
+            basis: string
+            items: Array<{ id: string }>
+        }
+        expect(warm.basis).toBe('clicks')
+        expect(warm.items[0]!.id).toBe(a.id)
     })
 })
