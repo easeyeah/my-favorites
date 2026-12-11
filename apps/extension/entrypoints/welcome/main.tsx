@@ -494,7 +494,7 @@ function Welcome() {
                                 <p className="mt-1 text-xs text-neutral-500">
                                     {(stat?.imported ?? 0).toLocaleString()} 条书签已入库，
                                     {organizeOk
-                                        ? '规则引擎按目录与标题重新组织，导航站同步生成——'
+                                        ? '规则引擎已完成第一轮归位——'
                                         : '整理服务暂时没响应——'}
                                     <b>
                                         {organizeOk ? '不满意随时一键恢复原样' : '书签已安全保存，稍后可在管理台整理'}
@@ -595,10 +595,10 @@ function Welcome() {
                                 </div>
                             </div>
                             <div className="flex-1 rounded-xl bg-white p-3 shadow-sm dark:bg-neutral-900">
-                                <p className="text-[11px] font-semibold text-neutral-500">
-                                    导航站实时预览（只显示网站入口 D30）
+                                <p className="text-[11px] font-semibold text-neutral-500">新标签页（搜索 + 常用磁贴）</p>
+                                <p className="mt-2 text-[11px] text-neutral-400">
+                                    打开新标签页：搜索书签、顺手点常用站点。完整导航站在管理台「导航站」发布 →
                                 </p>
-                                <p className="mt-2 text-[11px] text-neutral-400">打开新标签页即可看到完整导航主页 →</p>
                             </div>
                         </div>
                         <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950 dark:text-indigo-200">
@@ -611,7 +611,7 @@ function Welcome() {
                 {step === 4 && (
                     <div>
                         <div className="rounded-2xl bg-indigo-600 p-5 text-white">
-                            <div className="text-lg font-bold">🎉 整理完成！你的导航站已就绪</div>
+                            <div className="text-lg font-bold">🎉 整理完成！新标签页已就绪</div>
                             <p className="mt-1 text-sm opacity-90">每次打开新标签页，都是一次整齐的开始。</p>
                             <div className="mt-3 flex gap-2">
                                 <button

@@ -4,7 +4,8 @@
  * 回归浏览器默认新标签页心智：品牌标 + 时钟 + 搜索框 + 最常访问磁贴，别无他物。
  * D29 的三档密度（标准/完整档全量分组）经用户走查判定「太乱」——全量书签
  * 属于管理台/侧栏，新标签页只服务「打开就搜、顺手点最常用」两个动作。
- * 「最常访问」= 应用内点击计数（GET /bookmarks/top），冷启动为空时自然隐藏；
+ * 「最常访问」= 应用内点击计数（GET /bookmarks/top）；D132 起零点击冷启动回退「置顶 + 最近添加」
+ * 播种（basis=recent），磁贴区不再恒空，标签随 basis 诚实切换，点击后自动学习为最常访问；
  * 自定义三处：常用区数量、外部搜索引擎、小组件显隐（D41：可控制的只有显示/隐藏，
  * 出厂全关；组件内联融入页面字层、统一沉在页脚信息组（天气/黄历/IP），
  * 无卡片盒子、核心区（时钟/搜索/最常访问）位置恒定，见 docs/归档/新标签页小组件方案-v0.3.md）。
@@ -89,6 +90,7 @@ function Tile({
 function NewTab() {
     const [cfg, setCfg] = useState<NtpConfig>(DEFAULT_CONFIG)
     const [top, setTop] = useState<TopItem[]>([])
+    const [basis, setBasis] = useState<'clicks' | 'recent'>('clicks')
     const [query, setQuery] = useState('')
     const [engine, setEngine] = useState('bookmarks')
     const [hits, setHits] = useState<Array<{
@@ -106,9 +108,10 @@ function NewTab() {
     }, [])
 
     const load = useCallback(() => {
-        void api<{ items: TopItem[] }>('/bookmarks/top?limit=24')
+        void api<{ items: TopItem[]; basis?: 'clicks' | 'recent' }>('/bookmarks/top?limit=24')
             .then(r => {
                 setTop(r.items)
+                setBasis(r.basis ?? 'clicks')
                 setError('')
             })
             .catch((error: unknown) => {
@@ -253,12 +256,16 @@ function NewTab() {
                     </section>
                 )}
 
-                {/* 最常访问：应用内点击计数，冷启动为空时自然隐藏 */}
+                {/* 常用磁贴（D132）：有点击=最常访问；零点击冷启动=最近添加播种，标签诚实切换，不再恒空 */}
                 {topTiles.length > 0 && (
                     <>
                         <div className="mt-8 mb-2 flex items-center gap-2">
-                            <b className="text-xs text-neutral-600 dark:text-neutral-300">📌 最常访问</b>
-                            <span className="text-[11px] text-neutral-400">按实际使用自动更新</span>
+                            <b className="text-xs text-neutral-600 dark:text-neutral-300">
+                                📌 {basis === 'clicks' ? '最常访问' : '最近添加'}
+                            </b>
+                            <span className="text-[11px] text-neutral-400">
+                                {basis === 'clicks' ? '按实际使用自动更新' : '点击后自动学习你的常用'}
+                            </span>
                         </div>
                         <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-1">
                             {topTiles.map(t => (
