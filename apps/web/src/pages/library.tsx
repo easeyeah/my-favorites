@@ -96,6 +96,7 @@ import {
 } from '@/lib/library-view'
 import { useBookmarkList, PAGE } from '@/lib/use-bookmark-list'
 import { useInboxPlaced, PLACED_PAGE_SIZE } from '@/lib/use-inbox-placed'
+import { useDetailPanel } from '@/lib/use-detail-panel'
 
 type StatusFilter = LibraryStatusFilter
 /** 右键菜单动作项（书签行/目录树共用形状） */
@@ -135,6 +136,37 @@ export function Library() {
         loadPage,
         listGenRef,
     } = useBookmarkList(cfg)
+    // D137③：详情面板状态簇抽 hook（D52 编辑草稿保护 + D82 冲突态）；
+    // D82 背景批次/存在性订阅仍在下方编排，经暴露的 setter 写入。onSaved 闭包引用后声明的
+    // reloadView/loadTree——仅在用户保存动作时调用，彼时已初始化。
+    const {
+        detail,
+        setDetail,
+        detailId,
+        setDetailId,
+        detailSnaps,
+        detailLoading,
+        editing,
+        setEditing,
+        editForm,
+        setEditForm,
+        savingEdit,
+        editBaseRef,
+        editConflict,
+        setEditConflict,
+        externalDetail,
+        setExternalDetail,
+        closeDetail,
+        openDetail,
+        startEdit,
+        copyDraft,
+        saveEdit,
+    } = useDetailPanel(cfg, {
+        onSaved: () => {
+            reloadView()
+            loadTree()
+        },
+    })
     const [tree, setTree] = useState<FolderTreeNode[]>([])
     const [selected, setSelected] = useState<string | 'all'>('all')
     const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -153,11 +185,6 @@ export function Library() {
     const [searching, setSearching] = useState(false)
     // D108：「失效」页实时摘要（数字与列表同口径）——头部计数 / 分组计数 / 空态文案都取自它
     const [invalidSummary, setInvalidSummary] = useState<LinkSummary | null>(null)
-    const [detail, setDetail] = useState<BookmarkDetail | null>(null)
-    const [detailId, setDetailId] = useState<string | null>(null)
-    // 原型 11 详情抽屉：快照版本列表（原型 08：失效≠丢失，「失效→有出路」闭环）
-    const [detailSnaps, setDetailSnaps] = useState<Array<{ id: string; created_at: string; size: number }>>([])
-    const [detailLoading, setDetailLoading] = useState(false)
     const [pendingDelete, setPendingDelete] = useState<Bookmark | null>(null)
     // ---- 多选批量（框选 / 复选框 / 目录多选）----
     const [checked, setChecked] = useState<Set<string>>(new Set())
@@ -169,10 +196,6 @@ export function Library() {
     const { suppressRowClick, startMarquee } = useLibraryMarquee(listWrapRef, checked, setChecked)
     const anchorFolder = useRef<string | null>(null)
     const [addOpen, setAddOpen] = useState(false)
-    // ---- D52 编辑：详情面板内联编辑表单 + 列表行右键菜单 ----
-    const [editing, setEditing] = useState(false)
-    const [editForm, setEditForm] = useState({ title: '', url: '', description: '' })
-    const [savingEdit, setSavingEdit] = useState(false)
     // D100 显式转资料在途态（跳过判定直接入库，meta.user_forced，可从资料页移出撤销）；
     // D101 反馈三件套：带 id 供行内定位，ref 防同帧连击（最长 45s 显式预算，必须可见且防狂点）
     const [convertingId, setConvertingId] = useState<string | null>(null)
@@ -222,10 +245,6 @@ export function Library() {
         editing,
         page,
     }
-    // 编辑草稿保护：进入编辑时的基线快照 + 外部变化标记（deleted=已被删除 / modified=被外部修改）
-    const editBaseRef = useRef<{ title: string; url: string; description: string } | null>(null)
-    const [editConflict, setEditConflict] = useState<null | 'deleted' | 'modified'>(null)
-    const [externalDetail, setExternalDetail] = useState<BookmarkDetail | null>(null)
     // 详情内「移动到…」/ 树行「目录搬家」弹窗的开合计数（子组件局部态，上报供阻塞判定）
     const [moveDialogs, setMoveDialogs] = useState(0)
     // 后台刷新滚动锚点：可见首行 ID + 视口偏移；锚点被删时恢复邻近仍存在的行
@@ -299,16 +318,6 @@ export function Library() {
             .catch(() => setLinkReport(null))
     }, [cfg])
     useEffect(reloadFindings, [reloadFindings])
-    useEffect(() => {
-        if (!detailId) {
-            setDetailSnaps([])
-            return
-        }
-        fetchers
-            .snapshots(cfg, detailId)
-            .then(r => setDetailSnaps(r.snapshots))
-            .catch(() => setDetailSnaps([]))
-    }, [detailId, cfg])
 
     /** 查看快照：拉净化视图 → blob 新标签打开（走统一下载层：鉴权头 / 失败原因 / ?mock 演示分支） */
     const openSnapshot = async (snapshotId: string) => {
@@ -600,81 +609,6 @@ export function Library() {
         reloadView()
         refreshBadges()
         toast.ok(`已删除 ${ok} 条书签`)
-    }
-
-    /** 关闭详情（含编辑态清理——防 editing 残留导致刷新永久阻塞） */
-    const closeDetail = () => {
-        setDetailId(null)
-        setDetail(null)
-        setEditing(false)
-        setEditConflict(null)
-        setExternalDetail(null)
-        editBaseRef.current = null
-    }
-
-    /** 行内展开详情：再点同一行收起，点其他行切换 */
-    const openDetail = async (b: Bookmark) => {
-        if (detailId === b.id) {
-            closeDetail()
-            return
-        }
-        setDetailId(b.id)
-        setDetail(null)
-        setEditing(false)
-        setEditConflict(null)
-        setExternalDetail(null)
-        setDetailLoading(true)
-        const d = await fetchers.bookmarkDetail(cfg, b.id).catch(() => null)
-        setDetail(d)
-        setDetailLoading(false)
-    }
-
-    // ---- D52 编辑（D82：草稿保护——外部删除/修改不覆盖输入，冲突显式标记） ----
-    const startEdit = (b: { title: string; url_raw: string; description: string | null }) => {
-        editBaseRef.current = { title: b.title, url: b.url_raw, description: b.description ?? '' }
-        setEditForm({ title: b.title, url: b.url_raw, description: b.description ?? '' })
-        setEditConflict(null)
-        setExternalDetail(null)
-        setEditing(true)
-    }
-    const copyDraft = () => {
-        const text = [editForm.title, editForm.url, editForm.description].filter(Boolean).join('\n')
-        void navigator.clipboard?.writeText(text)
-        toast.ok('草稿已复制')
-    }
-    const saveEdit = async () => {
-        if (!detail || savingEdit || editConflict === 'deleted') return
-        const body: Record<string, unknown> = {}
-        const ttl = editForm.title.trim()
-        const u = editForm.url.trim()
-        if (ttl && ttl !== detail.title) body.title = ttl
-        if (u && u !== detail.url_raw) body.url = u
-        if (editForm.description !== (detail.description ?? '')) body.description = editForm.description
-        if (Object.keys(body).length === 0) {
-            setEditing(false)
-            return
-        }
-        setSavingEdit(true)
-        try {
-            await apiCall(cfg, `/bookmarks/${detail.id}`, { method: 'PATCH', body: JSON.stringify(body) })
-            toast.ok('已保存')
-            closeDetail()
-            reloadView()
-            loadTree()
-        } catch (e) {
-            if (e instanceof ApiError && e.status === 404) {
-                // 编辑期间被外部删除：保留草稿，标记冲突，阻止无效保存（不得自动重建）
-                setEditConflict('deleted')
-            } else if (e instanceof ApiError && e.message.includes('duplicate_url')) {
-                toast.err('该 URL 与库内其他书签查重冲突（规范化后同一条），可直接打开那条')
-            } else if (e instanceof ApiError && e.message.includes('invalid_url')) {
-                toast.err('URL 格式不合法')
-            } else {
-                toast.err(`保存失败：${e instanceof ApiError ? e.message : String(e)}`)
-            }
-        } finally {
-            setSavingEdit(false)
-        }
     }
 
     /** 右键菜单动作（全部复用现有单点动作，不新增状态机） */

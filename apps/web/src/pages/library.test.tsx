@@ -76,7 +76,10 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
     it('目录筛选：点左树目录后列表口径切换', async () => {
         renderLibrary()
         await waitFor(() => expect(screen.getByText(/共 38 条/)).toBeInTheDocument(), { timeout: 5000 })
-        // 桌面树与移动端 chips 同时在 DOM（md:hidden 仅 CSS 隐藏）——取第一个
+        // 桌面树与移动端 chips 同时在 DOM（md:hidden 仅 CSS 隐藏）——取第一个；树异步加载需等待
+        await waitFor(() => expect(screen.getAllByRole('button', { name: /开发工具/ }).length).toBeGreaterThan(0), {
+            timeout: 5000,
+        })
         fireEvent.click(screen.getAllByRole('button', { name: /开发工具/ })[0]!)
         await waitFor(() => expect(screen.getByText(/共 16 条/)).toBeInTheDocument(), { timeout: 5000 })
     })
