@@ -79,6 +79,8 @@ import {
     type InboxPlaced,
     type OrganizeTask,
     apiDownloadBlob,
+    loadPrivateVisible,
+    savePrivateVisible,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { scanReasonLabel, convertFailText } from '@/lib/material-labels'
@@ -126,6 +128,9 @@ export function Library() {
     const [items, setItems] = useState<Bookmark[] | null>(null)
     // D135：主列表加载失败不再渲染成「空库」（D62③ 失败可观测）——错误态 + 重试
     const [listError, setListError] = useState<string | null>(null)
+    // D136：显示私密开关（X-MF-Private 协议此前无 UI）；api client 每请求读 localStorage，
+    // 这里持有 state 仅为触发 D82 viewKey 刷新与按钮态
+    const [privateVisible, setPrivateVisible] = useState(() => loadPrivateVisible())
     const [selected, setSelected] = useState<string | 'all'>('all')
     const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
     // 版本历史：激活时右栏列表区切换为历史面板（D110 起整理全部书签走任务弹窗，不再占用右栏）
@@ -415,6 +420,7 @@ export function Library() {
         [...multiFolders].sort().join(','),
         searching ? `q:${q}` : '',
         historyActive ? 'history' : '',
+        privateVisible ? 'private' : '',
     ].join('|')
     useEffect(() => {
         epochRef.current++
@@ -1757,6 +1763,12 @@ export function Library() {
                 }}
                 onPurgeArchived={() => setPurgeArchivedOpen(true)}
                 onProcessInbox={() => inboxNode && void processInbox(inboxNode.id)}
+                privateVisible={privateVisible}
+                onTogglePrivate={() => {
+                    const next = !privateVisible
+                    savePrivateVisible(next)
+                    setPrivateVisible(next)
+                }}
             />
 
             {/* 移动端目录 chips（桌面端用左侧树） */}

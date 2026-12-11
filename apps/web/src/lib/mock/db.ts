@@ -42,6 +42,9 @@ export interface MockMaterial {
     textLen: number
     cover: boolean
     materialized?: 0 | 1
+    /** D136：与真实服务端同口径——移出是软删（dismissed），可恢复 */
+    status?: 'active' | 'dismissed'
+    dismissed_at?: string
 }
 
 /** D91：mock 书签的转资料标记（Bookmark 类型外的演示字段） */

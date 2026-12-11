@@ -487,6 +487,17 @@ export interface MaterialDetail extends MaterialRow {
     l2_text: string | null
 }
 
+/** D136：已移出资料（dismissed 恢复入口） */
+export interface MaterialDismissedItem {
+    id: string
+    bookmark_id: string
+    type: 'article' | 'video' | 'image'
+    category: string | null
+    title: string
+    url_raw: string
+    updated_at: string
+}
+
 export interface MaterialCounts {
     total: number
     article: number

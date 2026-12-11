@@ -28,7 +28,7 @@ import { Input } from '@/components/ui/input'
 import { EmptyState, NumberedPagination, PageScroll, PageHeader, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
 import { useLiveRefresh } from '@/lib/live-refresh'
-import { fetchers, type MaterialCounts, type MaterialFacets, type MaterialRow } from '@/lib/api'
+import { fetchers, type MaterialCounts, type MaterialDismissedItem, type MaterialFacets, type MaterialRow } from '@/lib/api'
 import { categoryEmoji, tagEmoji } from '@/lib/tag-emoji'
 import { cn } from '@/lib/utils'
 
@@ -74,6 +74,10 @@ export function Materials() {
     const [loading, setLoading] = useState(true)
     const [refreshing, setRefreshing] = useState(false)
     const [loadError, setLoadError] = useState<string | null>(null)
+    // D136：已移出资料恢复入口（dismissed 此前不可逆，失败文案却称「可在资料页恢复」）
+    const [dismissed, setDismissed] = useState<MaterialDismissedItem[] | null>(null)
+    const [dismissedOpen, setDismissedOpen] = useState(false)
+    const [reinstating, setReinstating] = useState<string | null>(null)
     const [action, setAction] = useState<{ id: string; kind: MaterialAction } | null>(null)
     const actionInFlight = useRef(false)
     useEffect(() => {
@@ -161,6 +165,38 @@ export function Materials() {
         void loadFacets()
     }, [loadFacets])
 
+    // D136：已移出清单（展开时加载；移出/恢复后刷新）
+    const loadDismissed = useCallback(
+        () =>
+            fetchers
+                .materialsDismissed(cfg)
+                .then(r => setDismissed(r.items))
+                .catch(err => {
+                    setDismissed([])
+                    toast.err(`已移出清单加载失败：${err instanceof Error ? err.message : String(err)}`)
+                }),
+        [cfg],
+    )
+    const toggleDismissed = () => {
+        const next = !dismissedOpen
+        setDismissedOpen(next)
+        if (next && dismissed === null) void loadDismissed()
+    }
+    const reinstate = async (id: string) => {
+        setReinstating(id)
+        try {
+            await fetchers.materialReinstate(cfg, id)
+            toast.ok('已恢复入资料库')
+            setDismissed(prev => prev?.filter(x => x.id !== id) ?? prev)
+            void load(true)
+            void loadFacets()
+        } catch (err) {
+            toast.err(`恢复失败：${err instanceof Error ? err.message : String(err)}`)
+        } finally {
+            setReinstating(null)
+        }
+    }
+
     const busy = loading || refreshing || action !== null
     // 复用 D82 在途/阻塞补轮：门铃不与分页、恢复、移出并发抢写列表。
     const liveRefresh = useLiveRefresh({
@@ -210,13 +246,20 @@ export function Materials() {
             } else {
                 await fetchers.materialDismiss(cfg, it.id)
                 // D100：已转资料（隐藏态）的条目一步移出——资料软删 + 书签同事务回原目录
-                toast.ok(it.materialized === 1 ? '已移出资料库，书签已回原目录' : '已移出资料库（书签仍保留在书签库）')
+                toast.ok(
+                    it.materialized === 1
+                        ? '已移出资料库，书签已回原目录（下方「已移出的资料」可恢复）'
+                        : '已移出资料库，书签仍保留（下方「已移出的资料」可恢复）',
+                )
             }
             // 刷新失败独立可见，不把已确认的写入误报为失败；load 内校准合法页码。
             await load(true).catch(() => {
                 /* loadError 提供重试入口。 */
             })
-            if (kind === 'dismiss') await loadFacets()
+            if (kind === 'dismiss') {
+                await loadFacets()
+                if (dismissed !== null) void loadDismissed()
+            }
         } catch (err) {
             const message = kind === 'restore' ? '恢复失败' : kind === 'dismiss' ? '移出失败' : '导出失败'
             toast.err(`${message}${err instanceof Error ? `：${err.message}` : ''}`)
@@ -567,6 +610,38 @@ export function Materials() {
                             if (!busy && !actionInFlight.current && next !== page) setPage(next)
                         }}
                     />
+                    {/* D136：已移出资料（dismissed 恢复入口；低频操作折叠，不占浏览面） */}
+                    <details className="mt-3" open={dismissedOpen} onToggle={e => {
+                        const open = (e.currentTarget as HTMLDetailsElement).open
+                        if (open !== dismissedOpen) toggleDismissed()
+                    }}>
+                        <summary className="text-muted-foreground cursor-pointer list-none text-xs [&::-webkit-details-marker]:hidden">
+                            已移出的资料{dismissed !== null ? `（${dismissed.length}）` : ''} · 可恢复
+                        </summary>
+                        {dismissed !== null && dismissed.length === 0 && (
+                            <p className="text-muted-foreground mt-2 text-xs">没有已移出的资料</p>
+                        )}
+                        {dismissed !== null && dismissed.length > 0 && (
+                            <ul className="mt-2 space-y-1">
+                                {dismissed.map(d => (
+                                    <li key={d.id} className="data-row flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs">
+                                        <span className="min-w-0 flex-1 truncate" title={d.url_raw}>{d.title}</span>
+                                        <span className="text-muted-foreground shrink-0">{timeAgo(d.updated_at)}移出</span>
+                                        <Button
+                                            size="xs"
+                                            variant="outline"
+                                            disabled={reinstating !== null}
+                                            onClick={() => void reinstate(d.id)}
+                                            aria-label={`恢复资料：${d.title}`}
+                                        >
+                                            {reinstating === d.id ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+                                            恢复
+                                        </Button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                    </details>
                 </div>
             </div>
         </PageScroll>

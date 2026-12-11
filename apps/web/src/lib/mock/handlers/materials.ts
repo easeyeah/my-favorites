@@ -1,5 +1,5 @@
 import type { Bookmark, MaterialDetail, MaterialRow } from '../../api'
-import { type MockMaterial, type DemoBookmark, db, type MockCtx } from '../db'
+import { type MockMaterial, type DemoBookmark, db, now, type MockCtx } from '../db'
 import { privateVisibleIn } from '../helpers'
 
     // ---------- D61 资料库 ----------
@@ -49,6 +49,7 @@ export function handleMaterials(method: string, path: string, seg: string[], ctx
         const type = ctx.query.get('type') ?? ''
         const q = (ctx.query.get('q') ?? '').trim().toLowerCase()
         const all = db.materials
+            .filter(m => m.status !== 'dismissed')
             .map(m => materialRow(m, false))
             .filter((r): r is MaterialRow => r !== null)
             .filter(r => {
@@ -81,6 +82,7 @@ export function handleMaterials(method: string, path: string, seg: string[], ctx
         const catMap = new Map<string, number>()
         const tagMap = new Map<string, number>()
         for (const m of db.materials) {
+            if (m.status === 'dismissed') continue
             if (m.category) catMap.set(m.category, (catMap.get(m.category) ?? 0) + 1)
             const b = db.bookmarks.find(x => x.id === m.bookmark_id)
             const tags = (b as Bookmark & { cache?: { l1_tags?: string[] } })?.cache?.l1_tags ?? []
@@ -94,6 +96,39 @@ export function handleMaterials(method: string, path: string, seg: string[], ctx
         }
     }
 
+    // D136：已移出清单与恢复（与真实服务端同口径；静态段先于 /materials/:id）
+    if (method === 'GET' && path === '/materials/dismissed') {
+        const items = db.materials
+            .filter(m => m.status === 'dismissed')
+            .map(m => {
+                const b = db.bookmarks.find(x => x.id === m.bookmark_id)
+                return {
+                    id: m.id,
+                    bookmark_id: m.bookmark_id,
+                    type: m.type,
+                    category: m.category,
+                    title: b?.title ?? '(书签已删除)',
+                    url_raw: b?.url_raw ?? '',
+                    updated_at: m.dismissed_at ?? m.created_at,
+                }
+            })
+            .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+        return { items }
+    }
+    if (method === 'POST' && seg[0] === 'materials' && seg.length === 3 && seg[2] === 'reinstate') {
+        const m = db.materials.find(x => x.id === seg[1])
+        if (!m || m.status !== 'dismissed') return { error: 'not_found' }
+        m.status = 'active'
+        delete m.dismissed_at
+        // remove 策略：书签重新隐藏（与真实 anchorConvertedBookmark 同语义）
+        if (db.materialBookmarkPolicy === 'remove') {
+            const b = db.bookmarks.find(x => x.id === m.bookmark_id) as DemoBookmark | undefined
+            if (b) b.materialized = true
+            m.materialized = 1
+        }
+        return { ok: true }
+    }
+
     if (method === 'GET' && seg[0] === 'materials' && seg.length === 2) {
         const m = db.materials.find(x => x.id === seg[1])
         const row = m ? materialRow(m, true) : null
@@ -101,13 +136,18 @@ export function handleMaterials(method: string, path: string, seg: string[], ctx
     }
 
     if (method === 'DELETE' && seg[0] === 'materials' && seg.length === 2) {
-        const idx = db.materials.findIndex(x => x.id === seg[1])
-        const m = db.materials[idx]
-        if (!m) return { error: 'not_found' }
-        // 与真实路由同口径：必须先恢复为书签，不能无动作却返回 ok。
-        if (materialRow(m, false)?.materialized === 1) return { error: 'restore_first' }
-        db.materials.splice(idx, 1)
-        return { ok: true }
+        const m = db.materials.find(x => x.id === seg[1])
+        if (!m || m.status === 'dismissed') return { error: 'not_found' }
+        // D136 对齐真实 D100 一步移出：软删资料 + 隐藏态书签同动作回原目录（此前 mock 硬删且要求先恢复，比真实更严格）
+        const b = db.bookmarks.find(x => x.id === m.bookmark_id) as DemoBookmark | undefined
+        const wasMaterialized = Boolean(b?.materialized)
+        if (wasMaterialized && b) {
+            b.materialized = false
+            m.materialized = 0
+        }
+        m.status = 'dismissed'
+        m.dismissed_at = now()
+        return { ok: true, restoredBookmark: wasMaterialized }
     }
 
     // D91：恢复只改变书签可见性，资料保留；用户直接操作不改批次版本的撤销状态。

@@ -36,7 +36,7 @@ export function convertFailText(reason: string): string {
 export const CONVERT_FAIL_TEXT: Record<string, string> = {
     privacy_domain: '隐私域名/私密书签：永不抓取，不转资料',
     content_too_thin: '抓不到足够正文（可能需要先在浏览器打开该页让扩展捕获）',
-    material_dismissed: '这条此前被移出过资料库（可在资料页「恢复」）',
+    material_dismissed: '这条此前被移出过资料库（资料页底部「已移出的资料」可恢复）',
     bookmark_archived: '书签已归档，先取消归档再转资料',
     not_found: '书签不存在（可能已被删除）',
     invalid_url: '链接无法解析，不是可转资料的形态',

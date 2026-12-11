@@ -1,4 +1,4 @@
-import { Archive, BookMarked, Eye, FolderInput, Loader2, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
+import { Archive, BookMarked, Eye, EyeOff, FolderInput, Loader2, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Btn } from '@/components/shared'
@@ -134,6 +134,8 @@ export function LibrarySearchToolbar({
     onStatusChange,
     onPurgeArchived,
     onProcessInbox,
+    privateVisible,
+    onTogglePrivate,
 }: {
     q: string
     onQueryChange: (value: string) => void
@@ -153,6 +155,9 @@ export function LibrarySearchToolbar({
     onStatusChange: (status: LibraryStatusFilter) => void
     onPurgeArchived: () => void
     onProcessInbox: () => void
+    /** D136：显示私密开关（X-MF-Private 协议此前无 UI，只能手工置 localStorage） */
+    privateVisible: boolean
+    onTogglePrivate: () => void
 }) {
     return (
         <div className="mb-4 flex flex-wrap items-center justify-end gap-2.5">
@@ -168,6 +173,21 @@ export function LibrarySearchToolbar({
                     }}
                 />
             </div>
+            <button
+                type="button"
+                aria-pressed={privateVisible}
+                title={privateVisible ? '隐藏私密书签' : '显示私密书签（仅自己可见，资料页同步生效）'}
+                aria-label={privateVisible ? '隐藏私密书签' : '显示私密书签'}
+                onClick={onTogglePrivate}
+                className={cn(
+                    'flex size-9 shrink-0 items-center justify-center rounded-full transition-colors',
+                    privateVisible
+                        ? 'bg-primary/10 text-primary'
+                        : 'bg-muted/60 text-muted-foreground hover:text-foreground',
+                )}
+            >
+                {privateVisible ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
+            </button>
             {checkedCount > 0 ? (
                 <div className="bg-muted/60 flex h-9 items-center gap-x-1 rounded-full pr-1 pl-3">
                     <span className="mr-1 text-[13px] font-medium tabular">已选 {checkedCount} 条</span>

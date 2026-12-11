@@ -237,6 +237,11 @@ export const fetchers = {
         mutateMaterial(cfg, `/materials/${encodeURIComponent(id)}`, 'DELETE'),
     materialRestore: (cfg: AdminConfig, id: string) =>
         mutateMaterial(cfg, `/materials/${encodeURIComponent(id)}/restore`, 'POST'),
+    /** D136：已移出清单与恢复（dismissed 可逆） */
+    materialsDismissed: (cfg: AdminConfig) =>
+        api<{ items: Types.MaterialDismissedItem[] }>(cfg, '/materials/dismissed'),
+    materialReinstate: (cfg: AdminConfig, id: string) =>
+        mutateMaterial(cfg, `/materials/${encodeURIComponent(id)}/reinstate`, 'POST'),
     organizeTaskCreate: (
         cfg: AdminConfig,
         target: { folderId?: string; scope?: Types.OrganizeTask['scope'] },

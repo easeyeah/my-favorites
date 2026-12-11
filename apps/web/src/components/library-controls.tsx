@@ -109,7 +109,9 @@ export function MoveButton({
                 <DialogContent className="sm:max-w-sm">
                     <DialogHeader>
                         <DialogTitle>移动到…</DialogTitle>
-                        <DialogDescription>移动直接生效，并记入整理版本历史（可回滚）。</DialogDescription>
+                        <DialogDescription>
+                            移动直接生效（单条移动是直接操作，不记整理版本；批量移动可整批撤销）。
+                        </DialogDescription>
                     </DialogHeader>
                     <Select value={target} onValueChange={setTarget}>
                         <SelectTrigger className="w-full">
