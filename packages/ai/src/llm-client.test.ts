@@ -38,6 +38,23 @@ beforeAll(async () => {
                     res.end('Upstream blocked by content moderation policy')
                     return
                 }
+                // D133：回显请求体 temperature，验证透传
+                if (payload.messages?.[0]?.content === 'echo-temperature') {
+                    res.writeHead(200, { 'content-type': 'application/json' })
+                    res.end(
+                        JSON.stringify({
+                            choices: [
+                                {
+                                    message: {
+                                        role: 'assistant',
+                                        content: JSON.stringify({ temperature: payload.temperature ?? null }),
+                                    },
+                                },
+                            ],
+                        }),
+                    )
+                    return
+                }
                 const content =
                     payload.response_format?.type === 'json_object'
                         ? '```json\n{"category":"开发"}\n```' // 模拟真实 LLM 的 markdown 包裹
@@ -71,6 +88,18 @@ describe('LlmClient', () => {
     it('chatJson 容忍 markdown 代码块包裹', async () => {
         const out = await client.chatJson<{ category: string }>([{ role: 'user', content: 'hello' }])
         expect(out.category).toBe('开发')
+    })
+
+    it('D133：temperature 透传到请求体，未传不带字段', async () => {
+        const withTemp = await client.chatJson<{ temperature: number | null }>(
+            [{ role: 'user', content: 'echo-temperature' }],
+            { temperature: 0.1 },
+        )
+        expect(withTemp.temperature).toBe(0.1)
+        const without = await client.chatJson<{ temperature: number | null }>([
+            { role: 'user', content: 'echo-temperature' },
+        ])
+        expect(without.temperature).toBeNull()
     })
 
     it('HTTP 错误 → LlmUnavailableError', async () => {

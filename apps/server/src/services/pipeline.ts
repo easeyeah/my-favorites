@@ -40,8 +40,11 @@ export interface SuggestResult {
         name: string
         path: string[]
         confidence: number
-        source: 'domain_cache' | 'domain_map' | 'keyword' | 'folder_match'
+        source: 'domain_cache' | 'domain_map' | 'keyword' | 'folder_match' | 'llm'
+        reason: string
     }>
+    newCategorySuggestions: string[]
+    llmCategorySuggestion: { name: string; confidence: number; tags?: string[] } | null
 }
 
 /** 封面抓取函数签名（fetchMaterialCover 的注入缝：测试替身用） */
@@ -140,6 +143,7 @@ export class Pipeline {
             folder: FolderRow | undefined,
             candidateConfidence: number,
             source: SuggestResult['candidates'][number]['source'],
+            reason: string,
         ) => {
             if (!folder || used.has(folder.id)) return
             used.add(folder.id)
@@ -149,12 +153,13 @@ export class Pipeline {
                 path: this.store.folderPath(folder.id),
                 confidence: candidateConfidence,
                 source,
+                reason,
             })
         }
 
         const primary = primaryFolderId ? this.store.getFolder(primaryFolderId) : undefined
-        add(primary, confidence, primaryFolderId ? 'folder_match' : 'folder_match')
-        if (category) add(this.resolveCategoryFolder(category), confidence * 0.95, 'folder_match')
+        add(primary, confidence, 'folder_match', '自动分类主命中')
+        if (category) add(this.resolveCategoryFolder(category), confidence * 0.95, 'folder_match', `类目匹配：${category}`)
 
         const haystack = `${category} ${title}`.toLowerCase()
         const ranked = folders
@@ -171,12 +176,7 @@ export class Pipeline {
             .filter(x => x.score > 0)
             .sort((a, b) => b.score - a.score)
         for (const item of ranked.slice(0, 3 - out.length)) {
-            add(item.folder, Math.max(0.55, confidence * 0.7), 'folder_match')
-        }
-
-        for (const f of folders) {
-            if (out.length >= 3) break
-            add(f, 0.5, 'folder_match')
+            add(item.folder, Math.max(0.55, confidence * 0.7), 'folder_match', '标题/目录名语义接近')
         }
         return out.slice(0, 3)
     }
@@ -193,6 +193,8 @@ export class Pipeline {
                 folderPath: [],
                 privacy,
                 candidates: [],
+                newCategorySuggestions: [],
+                llmCategorySuggestion: null,
             }
         }
         if (privacy) {
@@ -205,6 +207,8 @@ export class Pipeline {
                 folderPath: [],
                 privacy,
                 candidates: [],
+                newCategorySuggestions: [],
+                llmCategorySuggestion: null,
             }
         }
 
@@ -221,6 +225,8 @@ export class Pipeline {
                 folderPath: folder ? [folder.name] : [],
                 privacy,
                 candidates: this.popupCandidates(folder?.name ?? cached, folder?.id ?? null, title, resultConfidence),
+                newCategorySuggestions: [],
+                llmCategorySuggestion: null,
             }
         }
 
@@ -243,6 +249,8 @@ export class Pipeline {
                     title,
                     rule.confidence,
                 ),
+                newCategorySuggestions: [],
+                llmCategorySuggestion: null,
             }
         }
         const keywordConfidence = rule.confidence
@@ -260,6 +268,152 @@ export class Pipeline {
                 title,
                 keywordConfidence,
             ),
+            newCategorySuggestions: [],
+            llmCategorySuggestion: null,
+        }
+    }
+
+    /**
+     * popup 自动建议：先走本地规则；规则不足时回退一次 LLM 识别。
+     * 仅用于给出候选目录，不落库、不改偏好。
+     */
+    async suggestWithLlmFallback(url: string, title: string): Promise<SuggestResult> {
+        const base = this.suggest(url, title)
+        if (base.privacy) return base
+        if (base.folderId && base.confidence >= 0.85) return base
+
+        const llm = this.llmFor('organize')
+        if (!llm) return base
+
+        const folders = this.store.listFolders().filter(f => f.is_system_inbox !== 1 && f.name !== '私人收藏')
+
+        const folderLines = folders.length
+            ? folders
+                  .slice(0, 200)
+                  .map(f => this.store.folderPath(f.id).join('/'))
+                  .join('\n')
+            : '(暂无现有目录，可给出建议新目录)'
+        const host = (() => {
+            try {
+                return new URL(url).hostname
+            } catch {
+                return ''
+            }
+        })()
+        try {
+            const out = await llm.chatJson<{
+                candidates?: Array<{ category?: string; confidence?: number }>
+                freeSuggestion?: {
+                    primary?: string
+                    subcategory?: string
+                    tags?: string[]
+                    confidence?: number
+                }
+            }>(
+                [
+                    {
+                        role: 'system',
+                        content:
+                            '你是书签分类助手。只返回 JSON，格式：' +
+                            '{"candidates":[{"category":"目录名","confidence":0.0-1.0}],' +
+                            '"freeSuggestion":{"primary":"一级类目","subcategory":"二级类目","tags":["标签"],"confidence":0.0-1.0}}。' +
+                            '要求：' +
+                            '1) candidates 优先从给定目录中选择，若都不合适可给出建议新目录名，最多 3 个；' +
+                            '2) freeSuggestion 必须忽略本地目录，只按 URL/HOST/TITLE 语义分类；' +
+                            '3) 一级类目使用简洁中文（如：影音影视、开发技术、电商商业、设计创意、学习教育、生活娱乐、新闻资讯、社交社区、工具软件、金融理财、游戏动漫、其他）；' +
+                            '4) subcategory 用短语（2-8 字），不要编造和页面无关领域；' +
+                            '5) tags 最多 4 个短标签。',
+                    },
+                    {
+                        role: 'user',
+                        content:
+                            `URL: ${url}\nHOST: ${host}\nTITLE: ${title || '(empty)'}\n` +
+                            `可选目录（每行一个）:\n${folderLines}`,
+                    },
+                ],
+                { temperature: 0.1 },
+            )
+            const raw = Array.isArray(out?.candidates) ? out.candidates : []
+            const firstRaw = raw.find(c => String(c?.category ?? '').trim().length > 0)
+            const freePrimary = String(out?.freeSuggestion?.primary ?? '')
+                .trim()
+                .slice(0, 20)
+            const freeSub = String(out?.freeSuggestion?.subcategory ?? '')
+                .trim()
+                .slice(0, 30)
+            const freeName = [freePrimary, freeSub].filter(Boolean).join('/')
+            const freeTags = Array.isArray(out?.freeSuggestion?.tags)
+                ? out!.freeSuggestion!.tags
+                      .map(v => String(v ?? '').trim().slice(0, 20))
+                      .filter(Boolean)
+                      .slice(0, 4)
+                : []
+            const freeConfidenceRaw = Number(out?.freeSuggestion?.confidence)
+            const llmCategorySuggestion = freeName
+                ? {
+                      name: freeName,
+                      confidence:
+                          Number.isFinite(freeConfidenceRaw) && freeConfidenceRaw > 0
+                              ? Math.min(0.98, Math.max(0.45, freeConfidenceRaw))
+                              : 0.68,
+                      ...(freeTags.length > 0 ? { tags: freeTags } : {}),
+                  }
+                : firstRaw
+                  ? {
+                        name: String(firstRaw.category).trim(),
+                        confidence: (() => {
+                            const n = Number(firstRaw.confidence)
+                            return Number.isFinite(n) && n > 0 ? Math.min(0.98, Math.max(0.45, n)) : 0.6
+                        })(),
+                    }
+                  : null
+            const dedup = new Set<string>()
+            const mapped: SuggestResult['candidates'] = []
+            const newCategorySuggestions: string[] = []
+            for (const cand of raw.slice(0, 6)) {
+                const category = String(cand?.category ?? '').trim()
+                if (!category) continue
+                const folder = matchCategoryFolderGlobally(folders, category)
+                if (!folder) {
+                    if (!newCategorySuggestions.includes(category) && newCategorySuggestions.length < 3) {
+                        newCategorySuggestions.push(category)
+                    }
+                    continue
+                }
+                if (dedup.has(folder.id)) continue
+                dedup.add(folder.id)
+                const confidence = Number(cand?.confidence)
+                mapped.push({
+                    folderId: folder.id,
+                    name: folder.name,
+                    path: this.store.folderPath(folder.id),
+                    confidence:
+                        Number.isFinite(confidence) && confidence > 0
+                            ? Math.min(0.98, Math.max(0.45, confidence))
+                            : 0.6,
+                    source: 'llm',
+                    reason: `LLM 推荐：${category}`,
+                })
+            }
+            if (mapped.length === 0) {
+                if (newCategorySuggestions.length === 0) return base
+                return { ...base, newCategorySuggestions, llmCategorySuggestion }
+            }
+            const top = mapped[0]!
+            return {
+                category: top.name,
+                confidence: top.confidence,
+                source: base.source === 'none' ? 'keyword' : base.source,
+                folderId: top.folderId,
+                folderPath: top.path,
+                privacy: false,
+                candidates: mapped.slice(0, 3),
+                newCategorySuggestions,
+                llmCategorySuggestion,
+            }
+        } catch (err) {
+            console.warn('[suggest] llm fallback failed:', String(err).slice(0, 120))
+            return base
         }
     }
 

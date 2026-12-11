@@ -94,6 +94,130 @@ describe('POST /bookmarks/suggest（F1.4 即时归位）', () => {
         expect(body.privacy).toBe(true)
         expect(body.category).toBe('隐私')
     })
+
+    it('D133：规则未命中时不返回随机目录候选', async () => {
+        env = makeEnv()
+        await env.app.request('/api/v1/folders', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: '随机目录A' }),
+        })
+        await env.app.request('/api/v1/folders', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: '随机目录B' }),
+        })
+        const res = await env.app.request('/api/v1/bookmarks/suggest', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url: 'https://unknown-site-d133.com/page', title: 'hello world' }),
+        })
+        const body = (await res.json()) as { source: string; candidates: Array<{ name: string; confidence: number }> }
+        expect(body.source).toBe('none')
+        expect(body.candidates).toHaveLength(0)
+    })
+
+    it('D133：命中目录建议时不补无关0.5候选', async () => {
+        env = makeEnv()
+        await env.app.request('/api/v1/folders', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: 'B 开发' }),
+        })
+        await env.app.request('/api/v1/folders', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: '随机目录A' }),
+        })
+        await env.app.request('/api/v1/folders', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: '随机目录B' }),
+        })
+
+        const res = await env.app.request('/api/v1/bookmarks/suggest', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url: 'https://github.com/d133/repo', title: 'repo' }),
+        })
+        const body = (await res.json()) as {
+            category: string
+            candidates: Array<{ name: string; confidence: number }>
+        }
+        expect(body.category).toBe('B 开发')
+        expect(body.candidates.some(c => c.name === 'B 开发')).toBe(true)
+        expect(body.candidates.some(c => c.confidence === 0.5)).toBe(false)
+    })
+
+    it('D133：自动建议可回退 LLM 并映射到现有目录', async () => {
+        const mockLlm = {
+            chatJson: async () => ({
+                candidates: [{ category: '电商', confidence: 0.92 }],
+                freeSuggestion: {
+                    primary: '电商商业',
+                    subcategory: '店铺经营',
+                    tags: ['电商平台', '商家服务'],
+                    confidence: 0.86,
+                },
+            }),
+        } as unknown as LlmClient
+        env = makeEnv(mockLlm)
+        const folder = (await (
+            await env.app.request('/api/v1/folders', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ name: '电商' }),
+            })
+        ).json()) as { id: string; name: string }
+
+        const res = await env.app.request('/api/v1/bookmarks/suggest', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url: 'https://www.youzan.com/', title: '有赞 - 做生意' }),
+        })
+        const body = (await res.json()) as {
+            folderId: string | null
+            category: string
+            candidates: Array<{ folderId: string; name: string }>
+            llmCategorySuggestion: { name: string; confidence: number; tags?: string[] } | null
+        }
+        expect(body.folderId).toBe(folder.id)
+        expect(body.category).toBe('电商')
+        expect(body.candidates[0]?.name).toBe('电商')
+        expect(body.llmCategorySuggestion?.name).toBe('电商商业/店铺经营')
+        expect(body.llmCategorySuggestion?.tags).toEqual(['电商平台', '商家服务'])
+    })
+
+    it('D133：LLM 无现有目录命中时返回新目录建议', async () => {
+        const mockLlm = {
+            chatJson: async () => ({
+                candidates: [{ category: '电商运营', confidence: 0.88 }],
+                freeSuggestion: {
+                    primary: '电商商业',
+                    subcategory: '运营增长',
+                    tags: ['店铺运营', '活动投放'],
+                    confidence: 0.84,
+                },
+            }),
+        } as unknown as LlmClient
+        env = makeEnv(mockLlm)
+        const res = await env.app.request('/api/v1/bookmarks/suggest', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url: 'https://www.youzan.com/', title: '有赞 - 店铺运营' }),
+        })
+        const body = (await res.json()) as {
+            folderId: string | null
+            candidates: Array<{ folderId: string; name: string }>
+            newCategorySuggestions: string[]
+            llmCategorySuggestion: { name: string; confidence: number; tags?: string[] } | null
+        }
+        expect(body.folderId).toBeNull()
+        expect(body.candidates).toHaveLength(0)
+        expect(body.newCategorySuggestions[0]).toBe('电商运营')
+        expect(body.llmCategorySuggestion?.name).toBe('电商商业/运营增长')
+        expect(body.llmCategorySuggestion?.tags).toEqual(['店铺运营', '活动投放'])
+    })
 })
 
 describe('POST /inbox/process（F1.5 收件箱流水线）', () => {

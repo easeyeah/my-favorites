@@ -13,6 +13,15 @@ function mockClassify(messages) {
     return { category: '未分类', confidence: 0.4 }
 }
 
+/** D133 popup 自动建议回退形态：candidates + freeSuggestion（与 suggestWithLlmFallback 契约一致） */
+function mockSuggest(messages) {
+    const { category } = mockClassify(messages)
+    return {
+        candidates: [{ category, confidence: 0.9 }],
+        freeSuggestion: { primary: category, subcategory: 'mock 子类', tags: ['mock'], confidence: 0.8 },
+    }
+}
+
 function sse(res, id, model, content) {
     const chunk = (delta, finish = null) =>
         `data: ${JSON.stringify({
@@ -46,8 +55,11 @@ const server = http.createServer((req, res) => {
         if (url.pathname.endsWith('/chat/completions')) {
             const payload = body ? JSON.parse(body) : {}
             const messages = payload.messages ?? []
-            const result = mockClassify(messages)
-            const content = `MOCK::${JSON.stringify(result)}`
+            // suggest 回退的 system prompt 含「书签分类助手」标记，按形态分流
+            const isSuggest = messages.some(m => String(m.content).includes('书签分类助手'))
+            const result = isSuggest ? mockSuggest(messages) : mockClassify(messages)
+            // 纯 JSON（chatJson 只认 JSON/代码块；旧 MOCK:: 前缀真实客户端解析不了，D133 撤掉）
+            const content = JSON.stringify(result)
             const id = `mock-${Date.now()}`
             if (payload.stream) {
                 res.writeHead(200, { 'content-type': 'text/event-stream' })

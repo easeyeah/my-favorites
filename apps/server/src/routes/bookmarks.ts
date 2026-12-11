@@ -311,7 +311,7 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
     api.post('/bookmarks/suggest', async c => {
         const body = (await c.req.json().catch(() => ({}))) as { url?: string; title?: string }
         if (!body.url) return c.json({ error: 'url_required' }, 400)
-        return c.json(pipeline.suggest(body.url, body.title ?? ''))
+        return c.json(await pipeline.suggestWithLlmFallback(body.url, body.title ?? ''))
     })
 
     // ---------- D29 最常访问（应用内点击计数） ----------

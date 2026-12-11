@@ -156,7 +156,7 @@ export class LlmClient {
         }
     }
 
-    async chat(messages: ChatMessage[], opts?: { json?: boolean; timeoutMs?: number }): Promise<string> {
+    async chat(messages: ChatMessage[], opts?: { json?: boolean; timeoutMs?: number; temperature?: number }): Promise<string> {
         try {
             const res = await endpointFetch(`${this.config.baseUrl.replace(/\/$/, '')}/chat/completions`, {
                 method: 'POST',
@@ -168,6 +168,7 @@ export class LlmClient {
                     model: this.config.model,
                     messages,
                     ...(opts?.json ? { response_format: { type: 'json_object' } } : {}),
+                    ...(opts?.temperature !== undefined ? { temperature: opts.temperature } : {}),
                 }),
                 signal: AbortSignal.timeout(opts?.timeoutMs ?? 30_000),
             })
@@ -193,8 +194,8 @@ export class LlmClient {
     }
 
     /** JSON 模式补全 → 安全解析（LLM 输出不可信） */
-    async chatJson<T>(messages: ChatMessage[], opts?: { timeoutMs?: number }): Promise<T> {
-        const content = await this.chat(messages, { json: true, timeoutMs: opts?.timeoutMs })
+    async chatJson<T>(messages: ChatMessage[], opts?: { timeoutMs?: number; temperature?: number }): Promise<T> {
+        const content = await this.chat(messages, { json: true, timeoutMs: opts?.timeoutMs, temperature: opts?.temperature })
         try {
             return JSON.parse(content) as T
         } catch {
