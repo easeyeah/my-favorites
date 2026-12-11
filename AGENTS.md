@@ -1,7 +1,7 @@
 # AGENTS.md — my-favorites 项目规范（AI 会话必读）
 
 > AI 辅助开发项目。任何接手本仓库的 AI 会话先读完本文件再动手。
-> 文档入口：[docs/README.md](docs/README.md)。**功能现状分篇**：[`docs/功能设计文档/README.md`](docs/功能设计文档/README.md)（D114，22 篇 as-built 功能文档索引——开发/验收/排障某功能前先读对应编号篇）。权威现状文档：[`docs/产品.md`](docs/产品.md)（功能与状态）、[`docs/技术方案.md`](docs/技术方案.md)（架构/API/数据模型）、[`docs/决策记录.md`](docs/决策记录.md)（D1–D134，只追加）。**提交信息规范**：[`docs/开发规范/提交与发版规范.md`](docs/开发规范/提交与发版规范.md)（D90，代写提交前必读）。**容器开发与更新规范**：[`docs/开发规范/容器开发与更新规范.md`](docs/开发规范/容器开发与更新规范.md)（D93，功能开发完成后的收尾必读——不更新到容器不算交付）。**功能实现规范**：[`docs/开发规范/功能实现规范.md`](docs/开发规范/功能实现规范.md)（D112，设计文档定稿后、开工前必读——禁止分期实现，设计范围 = 交付范围）。
+> 文档入口：[docs/README.md](docs/README.md)。**功能现状分篇**：[`docs/功能设计文档/README.md`](docs/功能设计文档/README.md)（D114，22 篇 as-built 功能文档索引——开发/验收/排障某功能前先读对应编号篇）。权威现状文档：[`docs/产品.md`](docs/产品.md)（功能与状态）、[`docs/技术方案.md`](docs/技术方案.md)（架构/API/数据模型）、[`docs/决策记录.md`](docs/决策记录.md)（D1–D135，只追加）。**提交信息规范**：[`docs/开发规范/提交与发版规范.md`](docs/开发规范/提交与发版规范.md)（D90，代写提交前必读）。**容器开发与更新规范**：[`docs/开发规范/容器开发与更新规范.md`](docs/开发规范/容器开发与更新规范.md)（D93，功能开发完成后的收尾必读——不更新到容器不算交付）。**功能实现规范**：[`docs/开发规范/功能实现规范.md`](docs/开发规范/功能实现规范.md)（D112，设计文档定稿后、开工前必读——禁止分期实现，设计范围 = 交付范围）。
 > 原型 `docs/原型/`（17 屏 + 流程图）**已冻结，仅作历史参考，其中部分界面已被推翻（侧栏聊天、popup 页签、三档新标签页）**——界面规范以本文件「管理台 UI 设计规范」节为准，改动直接落 `apps/web` 代码并用 `?mock` 演示模式验收。
 
 ## 项目一句话
@@ -144,7 +144,7 @@ docker build --target prod -t my-favorites:ci -f docker/Dockerfile .   # 生产�
   - CI 门禁 `pnpm check:changeset`（`scripts/check-changeset.mjs`）：PR 触达 `apps/*/src`、`apps/extension/entrypoints`、`packages/*/src`、包清单或 `docker/` 时必须新增 changeset；纯文档/测试/CI 改动放行。发版 PR 用提交信息 `[skip changeset]` 声明
   - 发版：`pnpm run version`（消费全部 md，升 `package.json` 版本并生成各包 `CHANGELOG.md`）→ 提交 → 按规范打 tag `<app>-vX.Y.Z`（CI 监听 `server-v*` / `extension-v*` / `web-v*`）
   - 服务端版本号单一来源 = `apps/server/package.json`（`src/version.ts` 构建期内联，`MF_VERSION` env 可覆盖）；`@mf/e2e` 不参与发版（config `ignore`）
-- DB 迁移只前进不回滚（`apps/server/src/db/migrate.ts`，当前 v24）；自建端仅在有待应用迁移前自动 VACUUM 备份（无定时备份）
+- DB 迁移只前进不回滚（`apps/server/src/db/migrate.ts`，当前 v29）；迁移前自动 VACUUM 备份 + D127 每日备份（integrity_check + gzip，保留 7 天）
 - **功能变更必须回写活文档**：改 `docs/产品.md` / `docs/技术方案.md`（不再递增文档版本号）；新决策追加 `docs/决策记录.md` 下一编号；半成品标 🚧 并登记进产品.md「已知实现差异」一节（D48）
 
 ## 本地测试（Docker 优先）
@@ -223,6 +223,7 @@ docker build --target prod -t my-favorites:ci -f docker/Dockerfile .   # 生产�
 - [x] **日常导航回路（D132，2026-12-10）**：用户「同事用了几次不满意」→ 只读查真实库 + 四路走查定位根因不在整理引擎而在「承诺与交付落差 + 整理完没有每天想打开的东西」：`bookmark_click` 恒 0（计数只来自新标签页自身 → 空 → 隐藏 → 无点击死循环）、welcome 宣称导航站已就绪但 newtab 只有空磁贴、首页最近添加点击跳管理而非打开原页。P0-1 切片（尊重 D40 极简，不加目录树）：server `store.ntpTiles` 单点（有点击=最常访问 / 零点击=置顶+最近添加播种，basis 标记）；web `fetchers.recordBookmarkClick` 跨面计数（书签行/⌘K/首页）+ 首页最近添加直达原页；newtab 标签随 basis 诚实切换、磁贴有书签即非空；welcome 文案与实物对齐。server 508（+1 冷启动用例）/ 三端 typecheck+build / extension 100 全绿；容器收尾（实例曾 Exited 255，启动后 healthz 200、路由存活、新前端挂载）。公开导航站假常用与语义搜索双 embedding 配置死锁留 P1/P2。详见决策记录 D132
 - [x] **popup 自动分类：规则优先 + LLM 回退（D133，2026-12-11）**：`/bookmarks/suggest` 规则置信 <0.85 回退一次 LLM（只给候选、不落库、不改偏好，失败降级规则）；删「补无关 0.5 候选」噪音逻辑，候选带 reason+匹配度；popup 候选选择/LLM 新目录建议/语义新分类（一键新建后收藏）/手输兜底，主按钮「确定…」口径（推翻 D46 浅靛配色，已登记）+ 成功自动关窗，整理版本区移出 popup；background `popup-suggest` 统一请求 + `lib/suggest-cache.ts` 缓存（TTL 10min/上限 120/在途去重/12s 超时 stale 回退）；llm-mock 补 suggest 形态 + 撤 MOCK:: 前缀（真实客户端解析不了的契约漂移）；ai chat/chatJson 增 temperature 透传。server 512 / extension 108（+8）/ ai 8（+1）全绿 + 全仓 typecheck；llm-mock 启动 + 容器重启部署。详见决策记录 D133
 - [x] **安全批五项（D134，2026-12-11）**：深度分析（三路调研 + 主会话逐条代码核实）后按证据×影响排四批，本批 P0——① 首账号抢注收口：`verifyBootstrapToken`/`consumeBootstrapToken` setup 与 register 单点共用，生产首账号必须持引导凭据（healthz.setupRequired → web/options 注册表单纯据输入），人数闸 MF_MAX_USERS 默认 100，限速器 MAX_KEYS 补最旧淘汰；② 孤儿封面跨用户误删：`makeCoverExistsAnywhere` 跨主库+全部用户库判定；③ DNS 判死：守卫 `dns_unresolved`（errno）→ ENOTFOUND dead / 暂态 suspect / 禁段仍 blocked；④ 导航站：publishNavSite 拒收纳盒子树 + navSiteItems 展开排除、shared `isHttpUrl` 白名单（customCards 校验/公开渲染/import-json scheme 闸 invalid_urls）、/s/* 专属 CSP、MF_TRUST_PROXY 时 Secure 按 X-Forwarded-Proto；⑤ hook.secret 走 protectKeyForStorage/keyForUse（与 Provider Key 同层，存量明文兼容，无迁移）。server 533（+21）/ shared 137（+2）/ 全仓 typecheck 绿；注册闸门与 DNS 分流回退验证确实红；cloud-tenancy 三用例按新契约更新。详见决策记录 D134
+- [x] **性能批五项（D135，2026-12-11）**：① 主列表 SQL 分页：`buildBookmarkFilter` 单点（listBookmarks/countBookmarksPage 同口径），includePrivate 进 WHERE，limit/offset NaN 防御，迁移 v29 两索引（idx_bookmarks_page/idx_events_name）；② learning 批量向量 `getBookmarkEmbeddings`（predictor N+1/candidates O(n×g) 消除）+ 路由面 5 用例补齐 + accepted 候选去重连带修复；③ 语义服务惰性 resolver（BYOK embedding 分配即生效、多用户按上下文、mode 如实 fulltext、SEMANTIC_SCAN_CAP 命名 + truncated）；④ scrypt 派生进程内缓存；⑤ 主列表错误态 + 重试（不再冒充空库）、archiveCandidates 失败留日志、/analytics/summary 一次 GROUP BY。server 544（+11）/ ai 8 / web 2 / shared 137 / typecheck 5/5；分页回退验证确实红。详见决策记录 D135
 - [ ] **资料库后手（D61 延伸）**：视频作者/时长元数据捕获；/crawl/run 补管理台入口或清理；笔记应用导出适配器（Notion 优先，Obsidian 目录落盘次之）
 - [ ] **站点化信号与入口补齐**：L1 摘要补齐后投影重建抽检（三类准确率 ≥90%）+ 为已有后端补管理台 UI（当前 F4.7 后端完整但零入口）
 - [ ] **模块化切片**：服务端按模块条件挂路由、定时任务随模块启停、AI 关闭时归位降级规则引擎
