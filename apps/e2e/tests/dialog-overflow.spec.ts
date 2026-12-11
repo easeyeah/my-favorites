@@ -19,6 +19,11 @@ test('提取资料弹窗：清单里的长标题不得把内容撑出弹窗', as
     await page.goto(`${BASE}/?mock#bookmarks`)
 
     // 「开发工具」子树里的失效书签必然进入「建议丢弃」清单——把标题换成超长文本
+    // D139：mock 重后端懒加载，模拟器钩子异步安装——先等就位再调用（防时序 flake）
+    await page.waitForFunction(
+        () => Boolean((window as unknown as { __mfMockSimulate?: unknown }).__mfMockSimulate),
+        { timeout: 10_000 },
+    )
     await page.evaluate(title => {
         const sim = (window as unknown as { __mfMockSimulate: { renameBookmark: (id: string, title: string) => void } })
             .__mfMockSimulate
