@@ -310,7 +310,9 @@ export class LinkCheckTaskService {
     private archiveCandidates(): ReturnType<Store['archiveCandidates']> {
         try {
             return this.store.archiveCandidates()
-        } catch {
+        } catch (err) {
+            // D135（D62③）：查询坏了不能呈现为「没有归档候选」——留日志可排障
+            console.warn('[link-check] archiveCandidates query failed:', String(err).slice(0, 200))
             return []
         }
     }

@@ -83,7 +83,8 @@ export function mountStats(api: Hono, ctx: RouteContext): void {
             'snapshot_created',
             'weekly_report_clicked',
         ]
-        return c.json(Object.fromEntries(names.map(n => [n, store.countEvents(n)])))
+        // D135：一次 GROUP BY（此前 11 个名字各发一条 COUNT = 11 次全表扫描）
+        return c.json(store.countEventsGrouped(names))
     })
 
     // ---------- stats ----------

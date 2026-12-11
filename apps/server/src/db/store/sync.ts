@@ -33,6 +33,19 @@ export const syncMethods = {
         return row.c
     },
 
+    /** D135：一次 GROUP BY 取多事件计数（此前 /analytics/summary 11 个名字各发一条 COUNT 全表扫描） */
+    countEventsGrouped(this: Store, names: string[]): Record<string, number> {
+        const out: Record<string, number> = Object.fromEntries(names.map(n => [n, 0]))
+        if (names.length === 0) return out
+        const rows = this.db
+            .prepare(
+                `SELECT name, COUNT(*) as c FROM events WHERE name IN (${names.map(() => '?').join(',')}) GROUP BY name`,
+            )
+            .all(...names) as Array<{ name: string; c: number }>
+        for (const r of rows) out[r.name] = r.c
+        return out
+    },
+
     // ---------- nav（完整实现在文件尾部 nav 区块；此处保留旧签名兼容） ----------
 
     // ==================== A2：设备身份映射 / 待执行操作 / 软归档 ====================

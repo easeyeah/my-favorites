@@ -332,6 +332,7 @@ export interface Store {
     saveIdempotent(key: string, result: unknown): void
     recordEvents(events: Array<{ name: string; props?: unknown }>): number
     countEvents(name?: string): number
+    countEventsGrouped(names: string[]): Record<string, number>
     privacyPatterns(): string[]
     addPrivacyPattern(pattern: string): void
     removePrivacyPattern(pattern: string): void

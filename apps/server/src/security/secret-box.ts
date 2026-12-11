@@ -12,9 +12,17 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:
 
 const ALGO = 'aes-256-gcm'
 
+// D135：派生密钥进程内缓存（固定 salt → 同一 secret 恒定同一密钥；scryptSync 是同步 CPU 密集，
+// 此前每次加解密都派生一遍，挂在每次 Provider Key / hook secret 使用路径上）
+const keyCache = new Map<string, Buffer>()
+
 function deriveKey(secret: string): Buffer {
+    const hit = keyCache.get(secret)
+    if (hit) return hit
     // 固定 salt 派生（secret 本身是高熵部署密钥；盐固定使同一 secret 可重复解密）
-    return scryptSync(secret, 'mf-provider-key-v1', 32)
+    const key = scryptSync(secret, 'mf-provider-key-v1', 32)
+    keyCache.set(secret, key)
+    return key
 }
 
 export function secretKeyConfigured(): boolean {
