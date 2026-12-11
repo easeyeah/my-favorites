@@ -361,18 +361,6 @@ export async function uploadSnapshot(bookmarkId: string, mhtml: ArrayBuffer): Pr
     return (await res.json()) as { id: string; size: number }
 }
 
-/** 多端同步：拉取增量（F1.7） */
-export async function syncPull(): Promise<{
-    items: Array<{ entity: string; entity_id: string; op: string; payload: unknown }>
-    cursor: number
-}> {
-    const { syncCursor = 0 } = await getConfig()
-    return api<{ items: Array<{ entity: string; entity_id: string; op: string; payload: unknown }>; cursor: number }>(
-        `/sync/pull?cursor=${syncCursor}&device=extension`,
-        {},
-    )
-}
-
 export interface WeeklyReport {
     findings: { dead?: number; suspect?: number; groups?: number }
     created_at: string

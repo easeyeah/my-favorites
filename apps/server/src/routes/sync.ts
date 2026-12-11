@@ -1,6 +1,7 @@
 /**
- * 多端同步协议：变更日志 push / pull（游标缺口与库代际校验 → reset_required）、
+ * 多端同步协议：变更日志 pull（游标缺口与库代际校验 → reset_required）、
  * 一致性快照（固定水位）、浏览器侧 diff 落库（/sync/apply，幂等）。
+ * D137⑤-3：legacy /sync/push 直推端点已撤（零生产调用方，D81 起端侧统一走 /sync/apply）。
  */
 import type { Hono } from 'hono'
 import { applySyncMutations } from '../services/sync-apply'
@@ -10,20 +11,6 @@ export function mountSync(api: Hono, ctx: RouteContext): void {
     const { store } = ctx
 
     // ---------- F1.7 多端同步（变更日志 + 游标） ----------
-    api.post('/sync/push', async c => {
-        const body = (await c.req.json().catch(() => ({}))) as {
-            device?: string
-            changes?: Array<{ entity: string; entity_id: string; op: string; payload?: unknown }>
-        }
-        if (!body.device || !Array.isArray(body.changes)) {
-            return c.json({ error: 'invalid_request' }, 400)
-        }
-        for (const ch of body.changes) {
-            store.recordChange(ch.entity, ch.entity_id, ch.op, ch.payload, body.device)
-        }
-        return c.json({ applied: body.changes.length, cursor: store.maxChangeId() })
-    })
-
     api.get('/sync/pull', c => {
         const cursor = Number(c.req.query('cursor') ?? 0)
         const device = c.req.query('device') ?? c.req.header('x-mf-device') ?? null

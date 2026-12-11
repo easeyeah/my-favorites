@@ -76,21 +76,9 @@ describe('多端同步（F1.7）', () => {
         expect(pull.items.length).toBeGreaterThan(5)
         expect(pull.cursor).toBeGreaterThan(0)
 
-        // device-a push 两条
-        const push = (await (
-            await env.app.request('/api/v1/sync/push', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({
-                    device: 'device-a',
-                    changes: [
-                        { entity: 'bookmark', entity_id: 'x1', op: 'upsert', payload: { title: 'x1' } },
-                        { entity: 'bookmark', entity_id: 'x2', op: 'delete', payload: null },
-                    ],
-                }),
-            })
-        ).json()) as { applied: number; cursor: number }
-        expect(push.applied).toBe(2)
+        // device-a 两条变更（D137⑤-3：legacy /sync/push 直推端点已撤，直写变更日志模拟设备推送）
+        env.store.recordChange('bookmark', 'x1', 'upsert', { title: 'x1' }, 'device-a')
+        env.store.recordChange('bookmark', 'x2', 'delete', null, 'device-a')
 
         // device-b 拉取增量（含 device-a 的，不含自己的）
         const pull2 = (await (
