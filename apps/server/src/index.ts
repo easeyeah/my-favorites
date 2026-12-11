@@ -26,7 +26,7 @@ import {
     startLearningJob,
 } from './jobs/scheduler'
 import { LinkCheckTaskService } from './services/maintenance/links-task'
-import { backfillMaterials, sweepOrphanCovers } from './services/materials/materials'
+import { backfillMaterials, sweepOrphanCovers, makeCoverExistsAnywhere } from './services/materials/materials'
 import { LlmClient, llmFromEnv } from '@mf/ai/llm-client'
 import { EmbedProtoService, createEmbedFn, embedConfigFromEnv } from './services/embedding/embed-proto'
 
@@ -131,9 +131,12 @@ for (const uid of registry.listUserIds()) {
         if (backfill.created > 0) {
             console.log(`[materials] backfill created ${backfill.created} entries (scanned ${backfill.scanned})`)
         }
-        const swept = sweepOrphanCovers(dataDir, store)
-        if (swept > 0) console.log(`[materials] swept ${swept} orphan cover files`)
     })
+}
+// D134：孤儿封面判定跨全部用户库（materials 目录全实例共享，单库判孤儿会误删他人封面）
+{
+    const swept = sweepOrphanCovers(dataDir, makeCoverExistsAnywhere(store, registry.listUserIds()))
+    if (swept > 0) console.log(`[materials] swept ${swept} orphan cover files`)
 }
 
 // 仅作为主进程运行时启动监听（测试导入时不启服务）

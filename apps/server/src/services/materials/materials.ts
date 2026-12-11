@@ -15,6 +15,7 @@ import { isPrivacyDomain, classifyMaterialKind } from '@mf/shared'
 import { guardedFetch, fetchGuardConfigFromEnv, type FetchGuardConfig } from '../../security/fetch-guard'
 import { sniffImageMime } from '../favicon'
 import type { Store } from '../../db/store'
+import { runAsUser } from '../../db/tenancy'
 
 /** 封面字节上限：og:image 与直链主图常规在几百 KB~2MB；超限视为非可用封面 */
 const MAX_COVER_BYTES = 2 * 1024 * 1024
@@ -84,19 +85,29 @@ export function removeCoverFile(dataDir: string, relPath: string): void {
     }
 }
 
-/** 孤儿封面清理：文件在、material 行已不在（书签删除走 FK 级联，文件无钩子）——启动时跑一次 */
-export function sweepOrphanCovers(dataDir: string, store: Store): number {
+/** 孤儿封面清理：文件在、material 行已不在（书签删除走 FK 级联，文件无钩子）——启动时跑一次。
+ * D134：exists 判定必须跨全部用户库——materials 目录全实例共享，
+ * 按单库判孤儿会把其他用户的封面误删（DB 行还在、GET /cover 404）。 */
+export function sweepOrphanCovers(dataDir: string, exists: (materialId: string) => boolean): number {
     const dir = path.join(dataDir, 'materials')
     if (!existsSync(dir)) return 0
     let removed = 0
     for (const f of readdirSync(dir)) {
         const materialId = f.replace(/\.[a-z0-9]+$/i, '')
-        if (!store.getMaterial(materialId) && !store.materialExists(materialId)) {
+        if (!exists(materialId)) {
             removeCoverFile(dataDir, path.join('materials', f))
             removed += 1
         }
     }
     return removed
+}
+
+/** D134：孤儿判定工厂——主库 + 全部用户库任一命中即非孤儿（index.ts 启动清理消费） */
+export function makeCoverExistsAnywhere(store: Store, userIds: string[]): (materialId: string) => boolean {
+    return id => {
+        if (store.getMaterial(id) || store.materialExists(id)) return true
+        return userIds.some(uid => runAsUser(uid, () => store.getMaterial(id) || store.materialExists(id)))
+    }
 }
 
 /**
