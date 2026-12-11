@@ -94,4 +94,20 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
         expect(screen.queryByText(/已选/)).not.toBeInTheDocument()
         expect(screen.getByRole('button', { name: '全部' })).toBeInTheDocument()
     })
+
+    it('行内详情面板：点行展开安静事实 + 编辑入口（面板拆分回归锁）', async () => {
+        renderLibrary()
+        await waitFor(() => expect(screen.getByText(/共 38 条/)).toBeInTheDocument(), { timeout: 5000 })
+        // 点行（host 文本冒泡到行 onClick）展开详情
+        fireEvent.click(screen.getAllByText('rust-lang.org')[0]!)
+        await waitFor(() => expect(screen.getByText(/入库 /)).toBeInTheDocument(), { timeout: 5000 })
+        // 编辑入口 → 内联表单带原标题草稿
+        fireEvent.click(screen.getByRole('button', { name: /编辑/ }))
+        await waitFor(() =>
+            expect(screen.getByDisplayValue('Rust 1.82 发布说明')).toBeInTheDocument(),
+        )
+        // 收起详情（关闭按钮 title=收起）
+        fireEvent.click(screen.getByTitle('收起'))
+        await waitFor(() => expect(screen.queryByText(/入库 /)).not.toBeInTheDocument())
+    })
 })
