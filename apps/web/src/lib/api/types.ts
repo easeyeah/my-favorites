@@ -193,6 +193,23 @@ export interface VersionRow {
     task_batch?: number | null
 }
 
+/** D156 目录合并建议（同义体检产出；合并永不自动执行，逐条由用户确认） */
+export interface FolderMergeSuggestion {
+    id: string
+    from_folder_id: string
+    to_folder_id: string
+    from_name: string
+    to_name: string
+    method: string
+    score: number
+    status: string
+    evidence: string | null
+    created_at: string
+    updated_at: string
+    aCount: number
+    bCount: number
+}
+
 export interface SensitiveWordRow {
     id: string
     pattern: string
@@ -425,15 +442,25 @@ export interface NavSiteDetail extends NavSite {
     hasPassword: boolean
     scope: { folderIds?: string[]; bookmarkIds?: string[] }
     itemCount: number
+    /** D164：该站条目的公开+应用内点击求和（发布效果可见） */
+    clicks?: number
     config?: NavSiteConfig
 }
 
+/** D164：与服务端 views/nav.ts NavSiteConfig 同形（PATCH 整体替换语义，未知键服务端忽略） */
 export interface NavSiteConfig {
     themeColor?: string
+    themeMode?: 'system' | 'light' | 'dark'
     showSummary?: boolean
     snapshotBadge?: boolean
     watermark?: boolean
     customCards?: Array<{ title: string; url: string; desc?: string; favicon?: string }>
+    groupSort?: 'natural' | 'alpha' | 'click'
+    itemSort?: 'alpha' | 'click' | 'added'
+    showTopCards?: boolean
+    searchEngine?: 'bing' | 'baidu' | 'google' | 'duckduckgo'
+    semanticSearch?: boolean
+    showClock?: boolean
 }
 
 export interface ProviderConfigRow {

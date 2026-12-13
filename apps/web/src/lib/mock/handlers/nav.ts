@@ -4,7 +4,7 @@ export function handleNav(method: string, path: string, seg: string[], ctx: Mock
     if (method === 'GET' && path === '/nav/sites') return db.sites
 
     if (method === 'GET' && seg[0] === 'nav' && seg[1] === 'sites' && seg.length === 3)
-        return db.siteDetail[seg[2] ?? '']
+        return { clicks: 0, ...db.siteDetail[seg[2] ?? ''] }
 
     if (method === 'GET' && path === '/nav/projection') {
         return {
@@ -71,11 +71,23 @@ export function handleNav(method: string, path: string, seg: string[], ctx: Mock
 
     if (method === 'PATCH' && seg[0] === 'nav' && seg[1] === 'sites' && seg.length === 3) {
         const slug = seg[2] ?? ''
-        const body = (ctx.body ?? {}) as { template?: string }
+        const body = (ctx.body ?? {}) as { template?: string; config?: Record<string, unknown> }
         const s = db.sites.find(x => x.slug === slug)
         if (s && body.template) s.template = body.template
-        if (db.siteDetail[slug] && body.template) db.siteDetail[slug].template = body.template
+        if (db.siteDetail[slug]) {
+            if (body.template) db.siteDetail[slug].template = body.template
+            // D164：config 整体替换语义与服务端一致（演示桩同口径）
+            if (body.config) db.siteDetail[slug] = { ...db.siteDetail[slug], config: body.config }
+        }
         return { ok: true }
+    }
+
+    // D164 A6：删除站点（列表与详情一并清除）
+    if (method === 'DELETE' && seg[0] === 'nav' && seg[1] === 'sites' && seg.length === 3) {
+        const slug = seg[2] ?? ''
+        db.sites = db.sites.filter(x => x.slug !== slug)
+        delete db.siteDetail[slug]
+        return { deleted: true }
     }
 
     if (method === 'POST' && seg[0] === 'nav' && seg[1] === 'sites' && seg[3] === 'unpublish') {

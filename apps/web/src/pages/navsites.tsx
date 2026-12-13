@@ -14,8 +14,42 @@ import { cn } from '@/lib/utils'
 
 type PaneKey = 'site' | 'template' | 'settings' | 'projection'
 
-/** 原型 13：主题色 / 显示选项 / 自定义卡 */
-const THEME_COLORS = ['#4f46e5', '#0e9384', '#f79009', '#e5484d', '#1a1d29']
+/** 原型 13 五色 + D164 扩色板（与 views/nav.ts 主题色白名单 #RRGGBB 同口径） */
+const THEME_COLORS = [
+    '#4f46e5',
+    '#0e9384',
+    '#f79009',
+    '#e5484d',
+    '#1a1d29',
+    '#7c3aed',
+    '#2563eb',
+    '#059669',
+    '#db2777',
+    '#52525b',
+]
+
+/** D164：明暗三态 / 排序 / 搜索引擎选项（与服务端 views/nav.ts 枚举同形） */
+const THEME_MODES = [
+    { id: 'system', name: '跟随系统' },
+    { id: 'light', name: '浅色' },
+    { id: 'dark', name: '深色' },
+] as const
+const GROUP_SORTS = [
+    { id: 'natural', name: '目录自然序' },
+    { id: 'alpha', name: '字母序' },
+    { id: 'click', name: '点击热度' },
+] as const
+const ITEM_SORTS = [
+    { id: 'alpha', name: '标题字母序' },
+    { id: 'click', name: '点击热度' },
+    { id: 'added', name: '最近添加' },
+] as const
+const SEARCH_ENGINES = [
+    { id: 'bing', name: '必应' },
+    { id: 'baidu', name: '百度' },
+    { id: 'google', name: 'Google' },
+    { id: 'duckduckgo', name: 'DuckDuckGo' },
+] as const
 
 const TEMPLATES: Array<{ id: string; name: string; note: string }> = [
     { id: 'grid', name: '经典宫格', note: '分组宫格卡片，最像浏览器主页' },
@@ -37,13 +71,22 @@ export function NavSites() {
     const [pane, setPane] = useState<PaneKey>('site')
     const [templateSaved, setTemplateSaved] = useState<string>('grid')
     const initRef = useRef(false)
-    // 原型 13：导航站配置（与私有新标签页配置相互独立，D29）
+    // 原型 13：导航站配置（与私有新标签页配置相互独立，D29）；D164 扩展键
     const [themeColor, setThemeColor] = useState('#4f46e5')
+    const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>('system')
     const [showSummary, setShowSummary] = useState(true)
     const [snapshotBadge, setSnapshotBadge] = useState(true)
     const [watermark, setWatermark] = useState(true)
     const [customCards, setCustomCards] = useState<Array<{ title: string; url: string; desc?: string }>>([])
     const [cardDraft, setCardDraft] = useState({ title: '', url: '' })
+    const [groupSort, setGroupSort] = useState<'natural' | 'alpha' | 'click'>('natural')
+    const [itemSort, setItemSort] = useState<'alpha' | 'click' | 'added'>('alpha')
+    const [showTopCards, setShowTopCards] = useState(true)
+    const [searchEngine, setSearchEngine] = useState<'bing' | 'baidu' | 'google' | 'duckduckgo'>('bing')
+    const [semanticSearch, setSemanticSearch] = useState(false)
+    const [showClock, setShowClock] = useState(true)
+    // D164 A6：删除站点两步确认
+    const [confirmDelete, setConfirmDelete] = useState(false)
     const [projection, setProjection] = useState<{ counts: Record<string, number>; built_at?: string } | null>(null)
     const [projectionRows, setProjectionRows] = useState<
         Array<{ domain: string; title: string; url: string; upgraded: boolean; count: number }>
@@ -105,10 +148,17 @@ export function NavSites() {
                         setSelected(new Set(d.scope.folderIds ?? []))
                         if (d.config) {
                             setThemeColor(d.config.themeColor ?? '#4f46e5')
+                            setThemeMode(d.config.themeMode ?? 'system')
                             setShowSummary(d.config.showSummary !== false)
                             setSnapshotBadge(d.config.snapshotBadge !== false)
                             setWatermark(d.config.watermark !== false)
                             setCustomCards(d.config.customCards ?? [])
+                            setGroupSort(d.config.groupSort ?? 'natural')
+                            setItemSort(d.config.itemSort ?? 'alpha')
+                            setShowTopCards(d.config.showTopCards !== false)
+                            setSearchEngine(d.config.searchEngine ?? 'bing')
+                            setSemanticSearch(d.config.semanticSearch === true)
+                            setShowClock(d.config.showClock !== false)
                         }
                         setPane('site')
                     }
@@ -127,7 +177,20 @@ export function NavSites() {
             await apiCall(cfg, `/nav/sites/${site.slug}`, {
                 method: 'PATCH',
                 body: JSON.stringify({
-                    config: { themeColor, showSummary, snapshotBadge, watermark, customCards },
+                    config: {
+                        themeColor,
+                        themeMode,
+                        showSummary,
+                        snapshotBadge,
+                        watermark,
+                        customCards,
+                        groupSort,
+                        itemSort,
+                        showTopCards,
+                        searchEngine,
+                        semanticSearch,
+                        showClock,
+                    },
                 }),
             })
             toast.ok('外观配置已保存（站内实时生效）')
@@ -198,6 +261,22 @@ export function NavSites() {
             refreshBadges()
         } catch (e) {
             toast.err(`撤销失败：${e instanceof ApiError ? e.message : String(e)}`)
+        }
+    }
+
+    // D164 A6：删除站点（站点行 + 发布集合清除，公开链接立即失效；两步确认）
+    const deleteSite = async (slug: string) => {
+        try {
+            await apiCall(cfg, `/nav/sites/${slug}`, { method: 'DELETE' })
+            toast.ok('站点已删除（公开链接立即失效）')
+            setConfirmDelete(false)
+            initRef.current = false
+            setTitle('我的导航站')
+            setSelected(new Set())
+            load()
+            refreshBadges()
+        } catch (e) {
+            toast.err(`删除失败：${e instanceof ApiError ? e.message : String(e)}`)
         }
     }
 
@@ -318,7 +397,7 @@ export function NavSites() {
                                     <div className="flex items-center gap-3">
                                         {detail && (
                                             <span className="text-muted-foreground text-xs">
-                                                公开 {detail.itemCount} 项
+                                                公开 {detail.itemCount} 项{detail.clicks ? ` · 点击 ${detail.clicks}` : ''}
                                             </span>
                                         )}
                                         <button
@@ -327,8 +406,38 @@ export function NavSites() {
                                         >
                                             <RotateCcw className="size-3" /> 撤销发布
                                         </button>
+                                        {confirmDelete ? (
+                                            <>
+                                                <button
+                                                    className="text-destructive inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+                                                    onClick={() => void deleteSite(site.slug)}
+                                                >
+                                                    确认删除（不可恢复）
+                                                </button>
+                                                <button
+                                                    className="text-muted-foreground text-xs hover:underline"
+                                                    onClick={() => setConfirmDelete(false)}
+                                                >
+                                                    取消
+                                                </button>
+                                            </>
+                                        ) : (
+                                            <button
+                                                className="text-destructive inline-flex items-center gap-1 text-xs hover:underline"
+                                                onClick={() => setConfirmDelete(true)}
+                                                title="删除站点与发布范围，公开链接立即失效"
+                                            >
+                                                删除站点
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
+                                {/* D143：设为浏览器主页指引（web 无法程序化修改主页设置，只做指引） */}
+                                <div className="border-border/40 mt-3.5 border-t" />
+                                <p className="text-muted-foreground mt-2.5 text-[11px] leading-relaxed">
+                                    设为浏览器主页：先「复制」上方站点地址，再到浏览器设置里填到启动页——Chrome / Edge：设置 →
+                                    外观 → 启动时；Firefox：设置 → 主页；Safari：设置 → 通用 → 主页。
+                                </p>
                             </div>
                         ) : (
                             <EmptyState
@@ -473,7 +582,7 @@ export function NavSites() {
                                 </div>
                                 {selected.size > 0 && (
                                     <p className="mt-1.5 text-xs">
-                                        将公开这 {selected.size} 个目录下的书签（不含私密/归档项）
+                                        将公开这 {selected.size} 个目录（含子目录）下的书签（不含私密/归档项）
                                     </p>
                                 )}
                             </div>
@@ -505,7 +614,80 @@ export function NavSites() {
                                         />
                                     ))}
                                 </div>
+                                {/* D164：明暗三态 */}
+                                <div className="mb-3 flex items-center gap-2">
+                                    <span className="text-muted-foreground w-20 text-xs">明暗</span>
+                                    <div className="bg-muted/60 flex gap-0.5 rounded-lg p-0.5">
+                                        {THEME_MODES.map(m => (
+                                            <button
+                                                key={m.id}
+                                                onClick={() => setThemeMode(m.id)}
+                                                className={cn(
+                                                    'rounded-md px-2.5 py-1 text-xs transition-colors',
+                                                    themeMode === m.id
+                                                        ? 'bg-primary font-medium text-primary-foreground'
+                                                        : 'text-muted-foreground hover:text-foreground',
+                                                )}
+                                            >
+                                                {m.name}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                                {/* D164：排序与搜索 */}
+                                <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                                    <span className="flex items-center gap-2">
+                                        <span className="text-muted-foreground text-xs">组排序</span>
+                                        <select
+                                            value={groupSort}
+                                            onChange={e => setGroupSort(e.target.value as typeof groupSort)}
+                                            className="border-border bg-card text-foreground h-7 rounded-lg border px-2 text-xs"
+                                        >
+                                            {GROUP_SORTS.map(s => (
+                                                <option key={s.id} value={s.id}>
+                                                    {s.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </span>
+                                    <span className="flex items-center gap-2">
+                                        <span className="text-muted-foreground text-xs">组内排序</span>
+                                        <select
+                                            value={itemSort}
+                                            onChange={e => setItemSort(e.target.value as typeof itemSort)}
+                                            className="border-border bg-card text-foreground h-7 rounded-lg border px-2 text-xs"
+                                        >
+                                            {ITEM_SORTS.map(s => (
+                                                <option key={s.id} value={s.id}>
+                                                    {s.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </span>
+                                    <span className="flex items-center gap-2">
+                                        <span className="text-muted-foreground text-xs">外搜引擎</span>
+                                        <select
+                                            value={searchEngine}
+                                            onChange={e => setSearchEngine(e.target.value as typeof searchEngine)}
+                                            className="border-border bg-card text-foreground h-7 rounded-lg border px-2 text-xs"
+                                        >
+                                            {SEARCH_ENGINES.map(s => (
+                                                <option key={s.id} value={s.id}>
+                                                    {s.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </span>
+                                </div>
                                 <div className="space-y-1.5 text-xs">
+                                    <label className="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={showTopCards}
+                                            onChange={e => setShowTopCards(e.target.checked)}
+                                        />
+                                        顶部「常用」大卡行（真实点击排行；宫格/卡片/主页模板生效）
+                                    </label>
                                     <label className="flex items-center gap-2">
                                         <input
                                             type="checkbox"
@@ -529,6 +711,25 @@ export function NavSites() {
                                             onChange={e => setWatermark(e.target.checked)}
                                         />
                                         页脚水印「由 my-favorites 生成」（自建端可关，D12）
+                                    </label>
+                                    <label className="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={showClock}
+                                            onChange={e => setShowClock(e.target.checked)}
+                                        />
+                                        主页模板显示日期时钟
+                                    </label>
+                                    <label className="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={semanticSearch}
+                                            onChange={e => setSemanticSearch(e.target.checked)}
+                                        />
+                                        站内搜索启用语义排序
+                                        <span className="text-muted-foreground">
+                                            （需已分配 Embedding 模型；访客查询词会发送到你的模型端点）
+                                        </span>
                                     </label>
                                 </div>
                                 <p className="text-muted-foreground mt-3 mb-1.5 text-xs font-medium">
