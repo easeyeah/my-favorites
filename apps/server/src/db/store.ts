@@ -5,8 +5,12 @@
  *  运行时依赖只有 rows.ts（类型与载荷助手），无循环。接口签名与实现的一致性由 DomainCheck 编译期校验。 */
 import { randomBytes } from 'node:crypto'
 import { type Db } from './connection'
-import { type FolderRow, type BookmarkRow, type MaterialConversionCandidate, type ClassificationSignalRow, type ClassificationModelRow, type TaxonomyCandidateRow, type LinkCheckTaskRow, type OrganizeTaskScope, type OrganizeTaskRow, type OrganizeTaskItemRow, type MaterialFilter, type DuplicateSuggestion } from './store/rows'
-import { foldersMethods } from './store/folders'
+import type { BrowserReimportCounts, BrowserReimportItem, BrowserReimportTask } from '@mf/shared'
+import { bindLibraryWriteEpoch } from './reimport-guard'
+import { browserReimportMethods, type ReimportCreateInput } from './store/browser-reimport'
+import { type FolderRow, type BookmarkRow, type MaterialConversionCandidate, type ClassificationSignalRow, type ClassificationModelRow, type TaxonomyCandidateRow, type LinkCheckTaskRow, type OrganizeTaskScope, type OrganizeTaskRow, type OrganizeTaskItemRow, type MaterialFilter, type DuplicateSuggestion, type FolderMergeSuggestionRow } from './store/rows'
+import { foldersMethods, type ImportedFolderPathInput } from './store/folders'
+import { foldersSynonymMethods, type FolderSynonymSide, type FolderMergeResult, type SynonymPatrolCandidate } from './store/folders-synonym'
 import { bookmarksMethods, type BookmarkListFilter } from './store/bookmarks'
 import { materialsMethods } from './store/materials'
 import { sensitiveMethods } from './store/sensitive'
@@ -20,6 +24,8 @@ import { navMethods } from './store/nav'
 import { inboxMethods } from './store/inbox'
 
 export * from './store/rows'
+export type { ReimportCreateInput } from './store/browser-reimport'
+export type { FolderSynonymSide, FolderMergeResult, SynonymPatrolCandidate } from './store/folders-synonym'
 
 export class Store {
     /**
@@ -33,7 +39,9 @@ export class Store {
     }
 
     get db(): Db {
-        return typeof this.dbSource === 'function' ? this.dbSource() : this.dbSource
+        const db = typeof this.dbSource === 'function' ? this.dbSource() : this.dbSource
+        bindLibraryWriteEpoch(db)
+        return db
     }
 
     // ---------- 变更日志（多端同步） ----------
@@ -80,9 +88,18 @@ export interface Store {
         root?: string,
     ): FolderRow
     ensurePath(path: string[], root?: string): FolderRow
+    ensureImportedPath(input: ImportedFolderPathInput, deviceId?: string): FolderRow
     moveFolder(id: string, newParentId: string | null, newRoot?: string): FolderRow | undefined
     updateSubtreeRoot(rootId: string, root: string): void
     inboxFolder(): FolderRow | undefined
+    recreateFolder(row: {
+        id: string
+        name: string
+        parent_id: string | null
+        root?: string
+        sort?: number
+        source?: string
+    }): void
     deleteFolderIfEmpty(id: string): boolean
     deleteFolderTree(
         id: string,
@@ -103,6 +120,8 @@ export interface Store {
         description?: string | null
         faviconUrl?: string | null
         addedAt?: string
+        /** D151：继承的私密标记与首次 INSERT/变更载荷原子写入。 */
+        isPrivate?: boolean | 0 | 1
         /** 查重键规则版本（DEV-13；与 @mf/shared URL_KEY_RULES_VERSION 一致） */
         urlKeyVersion?: number
     }): BookmarkRow
@@ -177,6 +196,23 @@ export interface Store {
     countBookmarksPage(filter?: BookmarkListFilter): number
     batchMoveBookmarks(ids: string[], toFolderId: string): { moved: number; versionId: string | null }
     storeMoveWithinBatch(id: string, toFolderId: string): void
+    resetLibraryForReimport(deviceId?: string): {
+        bookmarks: number
+        folders: number
+        materials: number
+        identities: number
+    }
+    browserReimportInventory(): { counts: BrowserReimportCounts; revision: string }
+    getBrowserReimport(id: string): BrowserReimportTask | null
+    activeBrowserReimport(): BrowserReimportTask | null
+    latestBrowserReimport(deviceId: string): BrowserReimportTask | null
+    createBrowserReimport(input: ReimportCreateInput): BrowserReimportTask
+    stageBrowserReimport(id: string, offset: number, items: BrowserReimportItem[]): BrowserReimportTask
+    cancelBrowserReimport(id: string): BrowserReimportTask
+    prepareBrowserReimportCommit(id: string): BrowserReimportTask
+    finishBrowserReimport(id: string, backupFilename: string): BrowserReimportTask
+    failBrowserReimport(id: string, code: string, hint: string, backupFilename?: string): BrowserReimportTask
+    recoverBrowserReimports(backups?: Record<string, { filename: string; createdAt: string }>): void
     search(q: string, limit?: number, opts?: { includePrivate?: boolean }): BookmarkRow[]
     countInvalid(folderId?: string): { dead: number; suspect: number }
     archiveDead(folderId?: string): number
@@ -274,6 +310,8 @@ export interface Store {
     materialWhere(filter: MaterialFilter): { conds: string[]; args: (string | number)[] }
     countFilteredMaterials(filter: MaterialFilter): number
     listMaterials(filter: MaterialFilter): Array<Record<string, unknown>>
+    listMaterialsForExport(filter: MaterialFilter, limit: number, offset: number): Array<Record<string, unknown>>
+    setContentCleanText(bookmarkId: string, text: string): void
     getMaterial(id: string): Record<string, unknown> | undefined
     materialExists(id: string): boolean
     materialFacets(includePrivate?: boolean): {
@@ -315,6 +353,7 @@ export interface Store {
     clearMaterialCover(id: string): void
     lookupDomain(domain: string): string | undefined
     bumpDomain(domain: string, category: string): void
+    forgetDomain(domain: string): void
     saveVersion(
         sessionId: string | null,
         actions: unknown[],
@@ -553,6 +592,26 @@ export interface Store {
         directCount: number
         totalCount: number
     }>
+    // ---------- D156 分类池膨胀治理 ----------
+    folderUsageScores(halfLifeDays?: number): Map<string, number>
+    synonymPatrolCandidates(minBookmarks: number, limit: number): SynonymPatrolCandidate[]
+    folderSynonymSide(folderId: string, sampleLimit?: number): FolderSynonymSide | undefined
+    markSynonymChecked(folderIds: string[]): void
+    listSynonymPairs(candidateIds: string[]): Array<{ a: FolderRow; b: FolderRow }>
+    upsertFolderMergeSuggestion(input: {
+        a: { id: string; name: string }
+        b: { id: string; name: string }
+        score: number
+        method: string
+        evidence: unknown
+    }): void
+    listFolderMergeSuggestions(): Array<
+        FolderMergeSuggestionRow & { from_name: string; to_name: string; aCount: number; bCount: number }
+    >
+    dismissFolderMergeSuggestion(id: string): boolean
+    staleSynonymSuggestionsFor(folderIds: string[]): void
+    openSynonymFolderIds(): string[]
+    mergeFoldersAtomic(fromId: string, toId: string, label: string): { movedBookmarks: number; removedFolders: number; versionId: string }
     saveNavSite(slug: string, title: string): void
     getNavSite(slug: string): { slug: string; title: string } | undefined
     getNavSiteFull(slug: string):
@@ -574,6 +633,7 @@ export interface Store {
         meta?: { title?: string; template?: string; passwordHash?: string | null },
     ): { itemCount: number }
     deleteNavSiteRow(slug: string): void
+    deleteNavSiteFull(slug: string): boolean
     unpublishNavSite(slug: string): boolean
     navSiteScope(slug: string): { folderIds: string[]; bookmarkIds: string[] }
     navSiteItems(slug: string): Array<{
@@ -768,11 +828,12 @@ export interface Store {
     setOrganizeTaskItemVersion(itemId: string, versionId: string): void
 }
 
-Object.assign(Store.prototype, foldersMethods, bookmarksMethods, materialsMethods, sensitiveMethods, contentMethods, organizeMethods, syncMethods, privacyMethods, maintenanceMethods, settingsMethods, navMethods, inboxMethods)
+Object.assign(Store.prototype, foldersMethods, foldersSynonymMethods, bookmarksMethods, materialsMethods, sensitiveMethods, contentMethods, organizeMethods, syncMethods, privacyMethods, maintenanceMethods, settingsMethods, navMethods, inboxMethods, browserReimportMethods)
 
 /** 编译期校验：各领域方法组必须可赋值到 Store 对应签名（防接口与实现漂移） */
 type DomainCheck<U> = U extends { [K in keyof U]: K extends keyof Store ? Store[K] : never } ? true : never
 const _check_folders: DomainCheck<typeof foldersMethods> = true
+const _check_folders_synonym: DomainCheck<typeof foldersSynonymMethods> = true
 const _check_bookmarks: DomainCheck<typeof bookmarksMethods> = true
 const _check_materials: DomainCheck<typeof materialsMethods> = true
 const _check_sensitive: DomainCheck<typeof sensitiveMethods> = true
@@ -784,3 +845,4 @@ const _check_maintenance: DomainCheck<typeof maintenanceMethods> = true
 const _check_settings: DomainCheck<typeof settingsMethods> = true
 const _check_nav: DomainCheck<typeof navMethods> = true
 const _check_inbox: DomainCheck<typeof inboxMethods> = true
+const _check_browser_reimport: DomainCheck<typeof browserReimportMethods> = true

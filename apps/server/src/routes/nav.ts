@@ -8,8 +8,64 @@ import { Store } from '../db/store'
 import { currentUserId } from '../db/tenancy'
 import { analyzeSiteProjection, type SiteProjection } from '../services/site-analysis'
 import { hashPassword } from '../security/password'
-import { NAV_TEMPLATES, type NavData, type NavTemplate } from '../views/nav'
+import {
+    NAV_TEMPLATES,
+    NAV_SEARCH_ENGINES,
+    NAV_THEME_COLOR_RE,
+    type NavData,
+    type NavTemplate,
+} from '../views/nav'
 import { clientKeyOf, type RouteContext } from './context'
+
+/**
+ * D164：config 写入校验（写侧收口，渲染侧 themeColor 白名单只是纵深防御）。
+ * 已知键按枚举/布尔校验，未知键忽略（向前兼容 F4.9 模板 DSL）；customCards 同 here 校验。
+ */
+function validateNavConfig(config: Record<string, unknown>): string | null {
+    const themeColor = config.themeColor
+    if (
+        themeColor !== undefined &&
+        themeColor !== null &&
+        (typeof themeColor !== 'string' || !NAV_THEME_COLOR_RE.test(themeColor))
+    ) {
+        return 'themeColor 需为 #RRGGBB 十六进制色值'
+    }
+    const enumChecks: Array<[string, readonly string[]]> = [
+        ['themeMode', ['system', 'light', 'dark']],
+        ['groupSort', ['natural', 'alpha', 'click']],
+        ['itemSort', ['alpha', 'click', 'added']],
+        ['searchEngine', Object.keys(NAV_SEARCH_ENGINES)],
+    ]
+    for (const [key, allowed] of enumChecks) {
+        const v = config[key]
+        if (v !== undefined && !allowed.includes(v as string)) {
+            return `${key} 需为 ${allowed.join(' / ')} 之一`
+        }
+    }
+    for (const key of ['showSummary', 'snapshotBadge', 'watermark', 'showTopCards', 'semanticSearch', 'showClock']) {
+        const v = config[key]
+        if (v !== undefined && typeof v !== 'boolean') return `${key} 需为布尔值`
+    }
+    // D134：自定义卡是公开页唯一允许任意 URL 的手动例外——必须 http(s)，
+    // 否则属主可写入 javascript: href 渲染进公开页（对第三方访问者的存储型 XSS 向量）
+    const cards = config.customCards
+    if (cards !== undefined) {
+        const valid =
+            Array.isArray(cards) &&
+            cards.every(card => {
+                if (!card || typeof card !== 'object') return false
+                const c = card as { title?: unknown; url?: unknown; favicon?: unknown }
+                if (typeof c.title !== 'string' || !isHttpUrl(c.url)) return false
+                if (c.favicon !== undefined && c.favicon !== null) {
+                    if (typeof c.favicon !== 'string') return false
+                    if (!isHttpUrl(c.favicon) && !c.favicon.startsWith('data:image/')) return false
+                }
+                return true
+            })
+        if (!valid) return '自定义卡需要标题与 http(s) 链接（favicon 仅限 http(s) 或 data:image）'
+    }
+    return null
+}
 
 export function mountNav(api: Hono, ctx: RouteContext): void {
     const { store, registry } = ctx
@@ -159,11 +215,25 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
         return c.json({ unpublished: true })
     })
 
-    // 站点配置回显（管理面；password_hash 不回传，只回传是否有密码）
+    // D164（A6）：删除站点——站点行 + 发布集合行清除 + slug 索引删除（公开链接立即失效）。
+    // 已发布站点允许直接删（删除即下线）；与撤销发布（保留行）是两个动作。
+    api.delete('/nav/sites/:slug', c => {
+        const slug = c.req.param('slug')
+        const ok = store.deleteNavSiteFull(slug)
+        if (!ok) return c.json({ error: 'not_found' }, 404)
+        registry.deleteSlug(slug)
+        store.audit('nav.deleted', `删除导航站 /s/${slug}`, clientKeyOf(c))
+        return c.json({ deleted: true })
+    })
+
+    // 站点配置回显（管理面；password_hash 不回传，只回传是否有密码）。
+    // D164（C3）：clicks = 该站条目的公开+应用内点击求和（发布效果可见）。
     api.get('/nav/sites/:slug', c => {
         const site = store.getNavSiteFull(c.req.param('slug'))
         if (!site) return c.json({ error: 'not_found' }, 404)
         const scope = store.navSiteScope(site.slug)
+        const items = store.navSiteItems(site.slug)
+        const clicks = [...store.bookmarkClickCounts(items.map(i => i.id)).values()].reduce((s, n) => s + n, 0)
         return c.json({
             slug: site.slug,
             title: site.title,
@@ -173,7 +243,8 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
             revision: site.revision,
             scope,
             config: store.getNavSiteConfig(site.slug),
-            itemCount: store.navSiteItems(site.slug).length,
+            itemCount: items.length,
+            clicks,
         })
     })
 
@@ -201,28 +272,10 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
             ...(passwordHash !== undefined ? { passwordHash } : {}),
         })
         if (body.config !== undefined) {
-            // D134：自定义卡是公开页唯一允许任意 URL 的手动例外——必须 http(s)，
-            // 否则属主可写入 javascript: href 渲染进公开页（对第三方访问者的存储型 XSS 向量）
-            const cards = (body.config as { customCards?: unknown }).customCards
-            if (cards !== undefined) {
-                const valid =
-                    Array.isArray(cards) &&
-                    cards.every(card => {
-                        if (!card || typeof card !== 'object') return false
-                        const c = card as { title?: unknown; url?: unknown; favicon?: unknown }
-                        if (typeof c.title !== 'string' || !isHttpUrl(c.url)) return false
-                        if (c.favicon !== undefined && c.favicon !== null) {
-                            if (typeof c.favicon !== 'string') return false
-                            if (!isHttpUrl(c.favicon) && !c.favicon.startsWith('data:image/')) return false
-                        }
-                        return true
-                    })
-                if (!valid) {
-                    return c.json(
-                        { error: 'invalid_custom_cards', hint: '自定义卡需要标题与 http(s) 链接（favicon 仅限 http(s) 或 data:image）' },
-                        400,
-                    )
-                }
+            // D164：已知键枚举/布尔/themeColor/customCards 统一写侧校验（失败可解释 D102⑤）
+            const cfgErr = validateNavConfig(body.config)
+            if (cfgErr) {
+                return c.json({ error: 'invalid_nav_config', hint: cfgErr }, 400)
             }
             store.setNavSiteConfig(c.req.param('slug'), body.config)
         }

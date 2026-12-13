@@ -12,6 +12,9 @@ import { cosine } from './proto-classify' // 余弦统一用 proto-classify 的�
 /** D135：语义扫描上限（M1 内存余弦的数据量级决策；超限响应带 truncated，不静默） */
 export const SEMANTIC_SCAN_CAP = 10_000
 
+/** D164：语义命中阈值（库内搜索与公开站融合排序同口径，收口命名） */
+export const SEMANTIC_SCORE_MIN = 0.15
+
 export class SemanticService {
     /** D135：客户端惰性解析（此前启动期以 owner 上下文求值一次 + env 模型门控——
      * 管理台 BYOK 分配 embedding 用途后不重启永不生效，多用户只反映 owner 库 = 配置死锁）。
@@ -109,7 +112,7 @@ export class SemanticService {
                 bookmark: r,
                 score: cosine(qv, JSON.parse(r.embedding) as number[]),
             }))
-            .filter(x => x.score > 0.15)
+            .filter(x => x.score > SEMANTIC_SCORE_MIN)
             .sort((a, b) => b.score - a.score)
             .slice(0, limit)
         return {
@@ -117,6 +120,32 @@ export class SemanticService {
             mode: 'semantic',
             ...(rows.length >= SEMANTIC_SCAN_CAP ? { truncated: true } : {}),
         }
+    }
+
+    /**
+     * D164：公开站语义融合——只在给定书签 id 集合的向量内余弦排序。
+     * 集合边界（显式发布集合）由调用方保证；私密/归档在 navSiteItems 已排除，
+     * 向量本身是 DEV-03 隐私判定后落库的，这里只读不外发。
+     */
+    rankScoped(ids: string[], queryVector: number[], limit: number): Array<{ id: string; score: number }> {
+        const wanted = new Set(ids)
+        if (wanted.size === 0) return []
+        const scored: Array<{ id: string; score: number }> = []
+        const all = [...wanted]
+        for (let i = 0; i < all.length; i += 500) {
+            const chunk = all.slice(i, i + 500)
+            const rows = this.store.db
+                .prepare(
+                    `SELECT bookmark_id, embedding FROM content_cache WHERE embedding IS NOT NULL
+                     AND bookmark_id IN (${chunk.map(() => '?').join(',')})`,
+                )
+                .all(...chunk) as unknown as Array<{ bookmark_id: string; embedding: string }>
+            for (const r of rows) {
+                const score = cosine(queryVector, JSON.parse(r.embedding) as number[])
+                if (score > SEMANTIC_SCORE_MIN) scored.push({ id: r.bookmark_id, score })
+            }
+        }
+        return scored.sort((a, b) => b.score - a.score).slice(0, limit)
     }
 
     /**

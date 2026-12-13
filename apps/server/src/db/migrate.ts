@@ -12,6 +12,7 @@ import { mkdirSync, existsSync, copyFileSync, rmSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { canonicalizeUrl } from '@mf/shared'
+import { registerReimportGuard } from './reimport-guard'
 
 /** 迁移步骤：version 单调递增；name 进日志；up 只前进 */
 export interface Migration {
@@ -1045,6 +1046,188 @@ export const MIGRATION_V29_PERF_INDEXES: Migration = {
     },
 }
 
+/** D151：正式库的写入汇聚面；账号、凭据、设置和重导暂存表不受此闸影响。 */
+export const BROWSER_REIMPORT_PROTECTED_TABLES = [
+    'bookmarks',
+    'folders',
+    'material',
+    'content_cache',
+    'inbox_state',
+    'material_conversion_candidate',
+    'bookmark_identity',
+    'folder_identity',
+    'pending_browser_ops',
+    'changes',
+    'snapshot',
+    'bookmark_embedding',
+    'folder_prototype',
+] as const
+
+/**
+ * v30（D151 浏览器重新导入统一流程）：
+ *  - 独立任务/批次暂存，单账号一个活动槽；正式库只在备份后的最终事务中替换。
+ *  - trigger 同时拦普通写者与重导完成后迟到的旧异步写者（持久 epoch）。
+ *  - UDF 只读 ALS，活动任务和 epoch 由 trigger 查询，避免 SQLite UDF 重入当前连接。
+ *  - 使用 ABORT 而非 ROLLBACK：调用方的 SAVEPOINT/事务仍负责完整回滚。
+ */
+export const MIGRATION_V30_BROWSER_REIMPORT: Migration = {
+    version: 30,
+    name: 'browser_reimport_staging_and_write_guard',
+    up: db => {
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS browser_reimport_task (
+        id TEXT PRIMARY KEY,
+        client_key TEXT NOT NULL UNIQUE,
+        device_id TEXT NOT NULL,
+        scope TEXT NOT NULL CHECK(scope IN ('all','bar','other')),
+        state TEXT NOT NULL CHECK(state IN ('uploading','committing','completed','cancelled','failed','expired')),
+        total INTEGER NOT NULL CHECK(total > 0),
+        received INTEGER NOT NULL DEFAULT 0 CHECK(received >= 0 AND received <= total),
+        before_json TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        backup_file TEXT,
+        backup_created_at TEXT,
+        report_json TEXT,
+        error_code TEXT,
+        error_hint TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_reimport_active
+        ON browser_reimport_task((1)) WHERE state IN ('uploading','committing');
+      CREATE INDEX IF NOT EXISTS idx_browser_reimport_device
+        ON browser_reimport_task(device_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS browser_reimport_batch (
+        task_id TEXT NOT NULL REFERENCES browser_reimport_task(id) ON DELETE CASCADE,
+        offset INTEGER NOT NULL CHECK(offset >= 0),
+        payload TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        item_count INTEGER NOT NULL CHECK(item_count > 0),
+        PRIMARY KEY(task_id, offset)
+      );
+      CREATE TABLE IF NOT EXISTS library_write_epoch (
+        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        epoch INTEGER NOT NULL DEFAULT 0 CHECK(epoch >= 0)
+      );
+      INSERT OR IGNORE INTO library_write_epoch(singleton, epoch) VALUES (1, 0);
+    `)
+        const guard = `
+          SELECT CASE
+            WHEN mf_reimport_task() = '__schema__' THEN NULL
+            WHEN EXISTS (
+              SELECT 1 FROM browser_reimport_task
+              WHERE (state = 'committing' OR (state = 'uploading' AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')))
+                AND id != mf_reimport_task()
+            ) THEN RAISE(ABORT, 'browser_reimport_active')
+            WHEN mf_reimport_task() != '' AND NOT EXISTS (
+              SELECT 1 FROM browser_reimport_task WHERE id = mf_reimport_task() AND state = 'committing'
+            ) THEN RAISE(ABORT, 'library_write_stale')
+            WHEN mf_library_epoch() IS NOT NULL
+              AND mf_library_epoch() != (SELECT epoch FROM library_write_epoch WHERE singleton = 1)
+              AND NOT EXISTS (
+                SELECT 1 FROM browser_reimport_task WHERE id = mf_reimport_task() AND state = 'committing'
+              ) THEN RAISE(ABORT, 'library_write_stale')
+          END;
+        `
+        for (const table of BROWSER_REIMPORT_PROTECTED_TABLES) {
+            for (const op of ['INSERT', 'UPDATE', 'DELETE'] as const) {
+                db.exec(`CREATE TRIGGER IF NOT EXISTS guard_reimport_${table}_${op.toLowerCase()}
+                  BEFORE ${op} ON ${table} BEGIN ${guard} END;`)
+            }
+        }
+        // 长任务必须在创建时即拒绝，不能先开始模型/网络工作、最后写正式库才发现账号已上锁。
+        for (const table of ['organize_task', 'organize_session', 'link_check_task']) {
+            db.exec(`CREATE TRIGGER IF NOT EXISTS guard_reimport_${table}_insert
+              BEFORE INSERT ON ${table} BEGIN ${guard} END;`)
+        }
+    },
+}
+
+/**
+ * v31（D156 分类池膨胀治理）：
+ *  - folders.synonym_checked_at：同义体检涓流的幂等标记（书签数显著变化允许重检）。
+ *  - folder_merge_suggestion：合并建议清单。语义打分只用于排序与证据，合并永不自动执行。
+ *    from/to 入库前归一为有序对（防双向重复行）；status: open | merged | dismissed | stale。
+ */
+export const MIGRATION_V31_FOLDER_SYNONYM: Migration = {
+    version: 31,
+    name: 'folder_synonym_suggestions',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(folders)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'synonym_checked_at')) {
+            db.prepare('ALTER TABLE folders ADD COLUMN synonym_checked_at TEXT').run()
+        }
+        // 检时的书签数：书签数变化 ±50% 允许重检（PATROL_RECHECK_DELTA），结构显著变动后旧结论可能失效
+        if (!cols.some(c => c.name === 'synonym_checked_count')) {
+            db.prepare('ALTER TABLE folders ADD COLUMN synonym_checked_count INTEGER').run()
+        }
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS folder_merge_suggestion (
+        id TEXT PRIMARY KEY,
+        from_folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+        to_folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+        method TEXT NOT NULL,
+        score REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        evidence TEXT,
+        fail_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_merge_pair
+        ON folder_merge_suggestion(from_folder_id, to_folder_id) WHERE status IN ('open','dismissed');
+      CREATE INDEX IF NOT EXISTS idx_folder_merge_status ON folder_merge_suggestion(status, score DESC);
+    `)
+    },
+}
+
+/**
+ * v32（D156 补列）：folders.synonym_checked_count。
+ * v31 开发期间被 tsx watch 中间态提前应用到真实实例（当时只含 checked_at 一列）；
+ * 迁移只前进不回滚，补列以新版本号落地。新库（v31 完整形态）此列已存在，幂等跳过。
+ */
+export const MIGRATION_V32_FOLDER_SYNONYM_COUNT_COLUMN: Migration = {
+    version: 32,
+    name: 'folder_synonym_checked_count',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(folders)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'synonym_checked_count')) {
+            db.prepare('ALTER TABLE folders ADD COLUMN synonym_checked_count INTEGER').run()
+        }
+    },
+}
+
+/**
+ * v33（D162 正文提纯）：content_cache.l2_clean_text——AI 正文提纯的落库列。
+ * 查看/导出渲染优先取提纯版（NULL = 未提纯，回退 l2_text 原文）；幂等加列（v32 同模式）。
+ */
+export const MIGRATION_V33_CONTENT_CLEAN_TEXT: Migration = {
+    version: 33,
+    name: 'content_clean_text',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(content_cache)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'l2_clean_text')) {
+            db.prepare('ALTER TABLE content_cache ADD COLUMN l2_clean_text TEXT').run()
+        }
+    },
+}
+
+/**
+ * v34（D164 导航站改版）：nav_site.visibility 残留列退役。
+ * D23 后以 published 为公开位，visibility 恒写 'private' 且无读方（14-导航站.md §6⑪）；幂等删列（v32 同模式）。
+ */
+export const MIGRATION_V34_DROP_NAV_VISIBILITY: Migration = {
+    version: 34,
+    name: 'drop_nav_visibility',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(nav_site)').all() as Array<{ name: string }>
+        if (cols.some(c => c.name === 'visibility')) {
+            db.prepare('ALTER TABLE nav_site DROP COLUMN visibility').run()
+        }
+    },
+}
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
     BASELINE_MIGRATION,
@@ -1076,6 +1259,11 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V27_ORGANIZE_TAXONOMY,
     MIGRATION_V28_USER_CLASSIFICATION,
     MIGRATION_V29_PERF_INDEXES,
+    MIGRATION_V30_BROWSER_REIMPORT,
+    MIGRATION_V31_FOLDER_SYNONYM,
+    MIGRATION_V32_FOLDER_SYNONYM_COUNT_COLUMN,
+    MIGRATION_V33_CONTENT_CLEAN_TEXT,
+    MIGRATION_V34_DROP_NAV_VISIBILITY,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {
@@ -1100,6 +1288,8 @@ export interface MigrateResult {
  * - 任何一步失败：抛错且不留半套（单版本事务回滚）。
  */
 export function migrateWithBackup(db: DatabaseSync, dataDir: string): MigrateResult {
+    // 直接迁移的工具/测试连接也必须拥有 UDF；openDb 先注册的逻辑库 key 不会被覆盖。
+    registerReimportGuard(db)
     mkdirSync(path.join(dataDir, 'backups'), { recursive: true })
     const current = appliedVersions(db)
     const pending = MIGRATIONS.filter(m => !current.has(m.version)).sort((a, b) => a.version - b.version)

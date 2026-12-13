@@ -44,26 +44,28 @@ const MAX_ATTEMPTS = 5
 /** 上限保护 + 过期清理：防无界内存增长 */
 const MAX_KEYS = 10_000
 
+/** 滑窗容量淘汰内核（登录限速与 D164 通用限速共用）：过期项清理挡不住攻击窗口内的
+ *  海量唯一 key 时，按最近一次尝试时间淘汰最旧 key（限速是保护不是账本）。 */
+function evictOverCap(bucket: Map<string, number[]>, nowTs: number, windowMs: number): void {
+    for (const [k, v] of bucket) {
+        if (v.every(t => nowTs - t >= windowMs)) bucket.delete(k)
+        if (bucket.size <= MAX_KEYS / 2) break
+    }
+    if (bucket.size > MAX_KEYS) {
+        const byRecency = [...bucket.entries()].sort(
+            (a, b) => (a[1][a[1].length - 1] ?? 0) - (b[1][b[1].length - 1] ?? 0),
+        )
+        for (const [k] of byRecency) {
+            bucket.delete(k)
+            if (bucket.size <= MAX_KEYS / 2) break
+        }
+    }
+}
+
 export function loginRateLimited(key: string): boolean {
     const nowTs = Date.now()
     const list = (attempts.get(key) ?? []).filter(t => nowTs - t < WINDOW_MS)
-    if (attempts.size > MAX_KEYS) {
-        for (const [k, v] of attempts) {
-            if (v.every(t => nowTs - t >= WINDOW_MS)) attempts.delete(k)
-            if (attempts.size <= MAX_KEYS / 2) break
-        }
-        // D134：攻击窗口内海量唯一 key 全部未过期时，仅清过期项挡不住无界增长——
-        // 按最近一次尝试时间淘汰最旧 key（限速是保护不是账本，淘汰最旧不放过最新攻击）
-        if (attempts.size > MAX_KEYS) {
-            const byRecency = [...attempts.entries()].sort(
-                (a, b) => (a[1][a[1].length - 1] ?? 0) - (b[1][b[1].length - 1] ?? 0),
-            )
-            for (const [k] of byRecency) {
-                attempts.delete(k)
-                if (attempts.size <= MAX_KEYS / 2) break
-            }
-        }
-    }
+    if (attempts.size > MAX_KEYS) evictOverCap(attempts, nowTs, WINDOW_MS)
     attempts.set(key, list)
     return list.length >= MAX_ATTEMPTS
 }
@@ -79,9 +81,25 @@ export function clearLoginFailures(key: string): void {
     attempts.delete(key)
 }
 
+/**
+ * D164：通用滑动窗限速——每次调用记一次并判定（与登录「先查后记」两步式不同：
+ * 公开导航点击 120/min、语义搜索 10/min 是「每请求计数」的配额语义）。
+ * key 前缀区分端点互不拖累；淘汰内核与登录限速同一份实现。
+ */
+const rateBuckets = new Map<string, number[]>()
+export function rateLimitExceeded(key: string, max: number, windowMs = WINDOW_MS): boolean {
+    const nowTs = Date.now()
+    const list = (rateBuckets.get(key) ?? []).filter(t => nowTs - t < windowMs)
+    if (rateBuckets.size > MAX_KEYS) evictOverCap(rateBuckets, nowTs, windowMs)
+    list.push(nowTs)
+    rateBuckets.set(key, list)
+    return list.length > max
+}
+
 /** 测试隔离：清空进程内限速滑窗（生产代码不调用）。 */
 export function resetRateLimits(): void {
     attempts.clear()
+    rateBuckets.clear()
 }
 
 // ---------- DEV-05 首启引导凭据 ----------

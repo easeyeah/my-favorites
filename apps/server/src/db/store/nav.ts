@@ -3,9 +3,10 @@ import type { Store } from '../store'
 
 export const navMethods = {
     saveNavSite(this: Store, slug: string, title: string): void {
+        // D164 迁移 v34：visibility 残留列已退役（D23 后以 published 为公开位）
         this.db
             .prepare(
-                "INSERT INTO nav_site (slug, title, visibility, template, password_hash, published, revision, created_at, updated_at) VALUES (?,?, 'private', 'grid', NULL, 0, 1, ?, ?)",
+                'INSERT INTO nav_site (slug, title, template, password_hash, published, revision, created_at, updated_at) VALUES (?,? , \'grid\', NULL, 0, 1, ?, ?)',
             )
             .run(slug, title, now(), now())
     },
@@ -133,6 +134,27 @@ export const navMethods = {
         this.db.prepare('DELETE FROM nav_site WHERE slug = ?').run(slug)
     },
 
+    /**
+     * D164（A6）：删除站点——站点行 + 发布集合行一并清除（公开链接随路由层 registry.deleteSlug 失效）。
+     * 已发布站点允许直接删（删除即下线）；不存在返回 false。
+     */
+    deleteNavSiteFull(this: Store, slug: string): boolean {
+        const site = this.getNavSiteFull(slug)
+        if (!site) return false
+        const db = this.db
+        db.exec('BEGIN')
+        try {
+            db.prepare('DELETE FROM nav_site WHERE slug = ?').run(slug)
+            db.prepare('DELETE FROM nav_site_folder WHERE slug = ?').run(slug)
+            db.prepare('DELETE FROM nav_site_bookmark WHERE slug = ?').run(slug)
+            db.exec('COMMIT')
+            return true
+        } catch (err) {
+            db.exec('ROLLBACK')
+            throw err
+        }
+    },
+
     /** 撤销发布：published=0 + bump revision（旧访问凭证与发布集合同时失效） */
     unpublishNavSite(this: Store, slug: string): boolean {
         const site = this.getNavSiteFull(slug)
@@ -158,8 +180,10 @@ export const navMethods = {
     },
 
     /**
-     * 公开站数据：仅显式集合内的书签（目录展开 + 单选书签），过滤私密/软归档/归档态，
+     * 公开站数据：仅显式集合内的书签，过滤私密/软归档/归档态，
      * 仅元数据 + 允许的 L1 摘要——不含正文（l2_text）、不含快照内容、不含内部字段。
+     * D164（A5）：目录选择递归展开子树——发布「目录」= 公开该目录子树的当前内容；
+     * 子树 id 一次求出后进 IN 列表（成员实时，发布后子目录新增书签无需重新发布）。
      */
     navSiteItems(this: Store, slug: string): Array<{
         id: string
@@ -173,6 +197,12 @@ export const navMethods = {
         has_snapshot: boolean
         added_at: string
     }> {
+        const scopeFolderIds = this.navSiteScope(slug).folderIds
+        const scopeIds = new Set(scopeFolderIds)
+        for (const fid of scopeFolderIds) for (const id of this.folderSubtreeIds(fid)) scopeIds.add(id)
+        const scopeList = [...scopeIds]
+        const folderMatch =
+            scopeList.length > 0 ? ` OR b.folder_id IN (${scopeList.map(() => '?').join(',')})` : ''
         const rows = this.db
             .prepare(
                 `SELECT DISTINCT b.id, b.folder_id, b.title, b.url_raw, b.favicon_url, b.status, b.site_type, b.added_at, c.l1_summary,
@@ -180,10 +210,9 @@ export const navMethods = {
          FROM bookmarks b
          LEFT JOIN content_cache c ON c.bookmark_id = b.id
          WHERE b.archived_into IS NULL AND b.materialized_at IS NULL AND b.is_private = 0 AND b.status != 'archived'
-           AND (b.id IN (SELECT bookmark_id FROM nav_site_bookmark WHERE slug = ?)
-                OR b.folder_id IN (SELECT folder_id FROM nav_site_folder WHERE slug = ?))`,
+           AND (b.id IN (SELECT bookmark_id FROM nav_site_bookmark WHERE slug = ?)${folderMatch})`,
             )
-            .all(slug, slug) as unknown as Array<{
+            .all(slug, ...scopeList) as unknown as Array<{
             id: string
             folder_id: string
             title: string

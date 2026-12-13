@@ -43,7 +43,8 @@ export function buildUserExport(db: Db, account: AdminUserRow | null): Record<st
         ),
         nav_sites: rows(
             db,
-            `SELECT slug, title, visibility, created_at, template, published, revision, updated_at, config
+            // D164 迁移 v34 后 nav_site 无 visibility 列（以 published 为公开位）
+            `SELECT slug, title, created_at, template, published, revision, updated_at, config
        FROM nav_site ORDER BY created_at, slug`,
         ),
         nav_site_folders: rows(db, 'SELECT * FROM nav_site_folder ORDER BY slug, folder_id'),

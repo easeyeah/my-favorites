@@ -69,7 +69,7 @@ describe('D134：收纳盒永不公开（服务端强制）', () => {
 })
 
 describe('D134：customCards scheme 白名单 + 公开页 CSP', () => {
-    it('PATCH config 带 javascript: 卡 → 400 invalid_custom_cards', async () => {
+    it('PATCH config 带 javascript: 卡 → 400 invalid_nav_config（D164 统一校验收口）', async () => {
         env = makeEnv()
         const { slug } = await seedPublicSite()
         const res = await env.app.request(`/api/v1/nav/sites/${slug}`, {
@@ -78,7 +78,7 @@ describe('D134：customCards scheme 白名单 + 公开页 CSP', () => {
             body: JSON.stringify({ config: { customCards: [{ title: 'x', url: 'javascript:alert(1)' }] } }),
         })
         expect(res.status).toBe(400)
-        expect(((await res.json()) as { error: string }).error).toBe('invalid_custom_cards')
+        expect(((await res.json()) as { error: string }).error).toBe('invalid_nav_config')
     })
 
     it('合法 http 卡通过；渲染侧对存量坏 config 仍过滤（纵深防御）', async () => {
