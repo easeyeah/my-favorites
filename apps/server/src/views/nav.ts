@@ -112,9 +112,10 @@ function sortGroups(
 }
 
 /**
- * DEV-01：公开导航数据只来自该站点的显式发布集合（store.navSiteItems 已过滤
- * 私密/软归档/归档态，仅元数据 + L1 摘要；D164 起目录选择递归子树）。
- * 不再提供全库渲染入口。排序消费站点 config（缺省 natural/alpha）。
+ * DEV-01：公开导航数据只来自该站点已发布的范围（store.navSiteItems 已过滤
+ * 私密/软归档/归档态，仅元数据 + L1 摘要；D164 起目录选择递归子树；
+ * D170 起范围可为「全部目录减去不公开的目录」，收纳盒与「私人收藏」固定不公开）。
+ * 不提供绕过站点范围的渲染入口。排序消费站点 config（缺省 natural/alpha）。
  */
 export function navData(store: Store, slug: string, titleOverride?: string, cfg: NavSiteConfig = {}): NavData {
     const folders = new Map(store.listFolders().map(f => [f.id, f]))

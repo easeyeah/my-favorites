@@ -43,12 +43,14 @@ export function buildUserExport(db: Db, account: AdminUserRow | null): Record<st
         ),
         nav_sites: rows(
             db,
-            // D164 迁移 v34 后 nav_site 无 visibility 列（以 published 为公开位）
-            `SELECT slug, title, created_at, template, published, revision, updated_at, config
+            // D164 迁移 v34 后 nav_site 无 visibility 列（以 published 为公开位）；
+            // D170：scope_mode = 公开范围模式（custom 显式集合 / all 全部目录减排除目录）
+            `SELECT slug, title, created_at, template, published, revision, updated_at, config, scope_mode
        FROM nav_site ORDER BY created_at, slug`,
         ),
         nav_site_folders: rows(db, 'SELECT * FROM nav_site_folder ORDER BY slug, folder_id'),
         nav_site_bookmarks: rows(db, 'SELECT * FROM nav_site_bookmark ORDER BY slug, bookmark_id'),
+        nav_site_excluded_folders: rows(db, 'SELECT * FROM nav_site_excluded_folder ORDER BY slug, folder_id'),
         preferences: rows(db, 'SELECT * FROM prefs ORDER BY key'),
         privacy_domains: rows(db, 'SELECT * FROM privacy_domain ORDER BY pattern'),
         providers: rows(

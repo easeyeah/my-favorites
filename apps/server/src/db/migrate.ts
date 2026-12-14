@@ -1228,6 +1228,28 @@ export const MIGRATION_V34_DROP_NAV_VISIBILITY: Migration = {
     },
 }
 
+/**
+ * v35（D170 导航站公开范围反转）：nav_site.scope_mode + nav_site_excluded_folder。
+ * D23 的范围层从「显式挑选目录」扩为两种模式——custom = 显式集合（存量站点，默认值保持原语义）；
+ * all = 全部目录减去 nav_site_excluded_folder 记下的「不公开的目录」（收纳盒与「私人收藏」由读侧固定排除）。
+ * 幂等加列 + 建表（v5 / v32 同模式）。
+ */
+export const MIGRATION_V35_NAV_SCOPE_MODE: Migration = {
+    version: 35,
+    name: 'nav_scope_mode',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(nav_site)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'scope_mode')) {
+            db.prepare("ALTER TABLE nav_site ADD COLUMN scope_mode TEXT NOT NULL DEFAULT 'custom'").run()
+        }
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS nav_site_excluded_folder (
+                slug TEXT NOT NULL, folder_id TEXT NOT NULL, PRIMARY KEY (slug, folder_id)
+            );
+        `)
+    },
+}
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
     BASELINE_MIGRATION,
@@ -1264,6 +1286,7 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V32_FOLDER_SYNONYM_COUNT_COLUMN,
     MIGRATION_V33_CONTENT_CLEAN_TEXT,
     MIGRATION_V34_DROP_NAV_VISIBILITY,
+    MIGRATION_V35_NAV_SCOPE_MODE,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

@@ -65,6 +65,23 @@ export function bookmarkGate(store: Store, opts: GateOptions = {}): SensitiveGat
     return Object.assign(gate, { words })
 }
 
+/**
+ * D170：导航站范围预览的敏感词计数——与出网闸的词表分支同一快照口径（内置 + 用户词表），只读 title / url。
+ * 「全部目录」模式下是产品替用户做了「全公开」的选择：自家词表能认出的风险必须显式摆出来
+ * （只提示，不拦发布，由用户决定）。不算语义层——那需要逐条取向量，不进这条同步预览。
+ */
+export function countSensitiveWords(
+    store: Store,
+    items: ReadonlyArray<{ url_canonical: string; title: string }>,
+): number {
+    const words = store.userSensitivePatterns()
+    let count = 0
+    for (const it of items) {
+        if (isSensitiveContent(it.url_canonical, it.title ?? '', { words })) count++
+    }
+    return count
+}
+
 export interface SensitiveAuditCandidate {
     bookmarkId: string
     title: string

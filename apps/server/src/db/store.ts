@@ -20,12 +20,13 @@ import { syncMethods } from './store/sync'
 import { privacyMethods } from './store/privacy'
 import { maintenanceMethods } from './store/maintenance'
 import { settingsMethods } from './store/settings'
-import { navMethods } from './store/nav'
+import { navMethods, type NavItem, type NavScope, type NavScopeItem } from './store/nav'
 import { inboxMethods } from './store/inbox'
 
 export * from './store/rows'
 export type { ReimportCreateInput } from './store/browser-reimport'
 export type { FolderSynonymSide, FolderMergeResult, SynonymPatrolCandidate } from './store/folders-synonym'
+export type { NavItem, NavScope, NavScopeItem, NavScopeMode } from './store/nav'
 
 export class Store {
     /**
@@ -92,6 +93,7 @@ export interface Store {
     moveFolder(id: string, newParentId: string | null, newRoot?: string): FolderRow | undefined
     updateSubtreeRoot(rootId: string, root: string): void
     inboxFolder(): FolderRow | undefined
+    protectedFolderIds(): string[]
     recreateFolder(row: {
         id: string
         name: string
@@ -622,6 +624,7 @@ export interface Store {
               password_hash: string | null
               published: number
               revision: number
+              scope_mode: string
               updated_at: string | null
           }
         | undefined
@@ -629,25 +632,15 @@ export interface Store {
     bumpNavRevision(slug: string): void
     publishNavSite(
         slug: string,
-        selection: { folderIds: string[]; bookmarkIds: string[] },
+        scope: NavScope,
         meta?: { title?: string; template?: string; passwordHash?: string | null },
     ): { itemCount: number }
     deleteNavSiteRow(slug: string): void
     deleteNavSiteFull(slug: string): boolean
     unpublishNavSite(slug: string): boolean
-    navSiteScope(slug: string): { folderIds: string[]; bookmarkIds: string[] }
-    navSiteItems(slug: string): Array<{
-        id: string
-        folder_id: string
-        title: string
-        url_raw: string
-        favicon_url: string | null
-        dead: boolean
-        summary: string | null
-        site_type: string | null
-        has_snapshot: boolean
-        added_at: string
-    }>
+    navSiteScope(slug: string): NavScope
+    navItemsInScope(scope: NavScope): NavScopeItem[]
+    navSiteItems(slug: string): NavItem[]
     navSites(): Array<{
         slug: string
         title: string

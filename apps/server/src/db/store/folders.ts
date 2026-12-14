@@ -1,4 +1,4 @@
-import { sortFoldersByName } from '@mf/shared'
+import { PRIVATE_FOLDER_NAME, sortFoldersByName } from '@mf/shared'
 import { newId, now } from '../connection'
 import { type FolderRow, folderChangePayload } from './rows'
 import type { Store } from '../store'
@@ -236,6 +236,18 @@ export const foldersMethods = {
 
     inboxFolder(this: Store): FolderRow | undefined {
         return this.db.prepare('SELECT * FROM folders WHERE is_system_inbox = 1 LIMIT 1').get() as FolderRow | undefined
+    },
+
+    /**
+     * D170：自动范围永不参与的目录子树——系统收纳盒 + 「私人收藏」（敏感内容专用目录，D43）及其后代。
+     * 消费方：整库整理范围（D110）、导航站「全部目录」模式的固定排除。同一规则只留这一份实现。
+     */
+    protectedFolderIds(this: Store): string[] {
+        const ids: string[] = []
+        for (const f of this.listFolders()) {
+            if (f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME) ids.push(...this.folderSubtreeIds(f.id))
+        }
+        return ids
     },
 
     deleteFolderIfEmpty(this: Store, id: string): boolean {

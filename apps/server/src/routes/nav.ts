@@ -1,12 +1,14 @@
 /**
  * 导航站管理面（/api/v1/nav/*）：预览数据、站点化投影（D30/D31）、发布 / 下线 / 站点配置。
- * 默认私有：发布必须显式给出书签或目录集合（DEV-01）；公开渲染在 ./nav-site.ts。
+ * 默认私有：不点发布不公开（DEV-01）。公开范围两种模式（D170）——
+ * custom = 显式集合（D23 原语义）；all = 全部目录减去「不公开的目录」。公开渲染在 ./nav-site.ts。
  */
 import type { Hono } from 'hono'
 import { isHttpUrl } from '@mf/shared'
-import { Store } from '../db/store'
+import { Store, type NavScope } from '../db/store'
 import { currentUserId } from '../db/tenancy'
 import { analyzeSiteProjection, type SiteProjection } from '../services/site-analysis'
+import { countSensitiveWords } from '../services/sensitive/sensitive'
 import { hashPassword } from '../security/password'
 import {
     NAV_TEMPLATES,
@@ -67,6 +69,39 @@ function validateNavConfig(config: Record<string, unknown>): string | null {
         if (!valid) return '自定义卡需要标题与 http(s) 链接（favicon 仅限 http(s) 或 data:image）'
     }
     return null
+}
+
+/**
+ * D170：发布与预览共用的范围解析。scopeMode 缺省 = custom（D23 原语义，旧调用方不传即不变）。
+ * 范围是公开边界：非法值一律拒绝，不做「猜一个合理值」的宽容。all 模式只认排除目录——
+ * 同一请求里带的 folderIds / bookmarkIds 被忽略（发布时集合行整体替换，不会残留）。
+ */
+function parseNavScope(body: Record<string, unknown>): { scope: NavScope } | { error: string; hint: string } {
+    const rawMode = body.scopeMode
+    if (rawMode !== undefined && rawMode !== 'all' && rawMode !== 'custom') {
+        return { error: 'invalid_scope', hint: 'scopeMode 需为 all / custom 之一' }
+    }
+    const list = (key: string): string[] | null => {
+        const v = body[key]
+        if (v === undefined) return []
+        if (!Array.isArray(v) || !v.every(x => typeof x === 'string')) return null
+        return v as string[]
+    }
+    const folderIds = list('folderIds')
+    const bookmarkIds = list('bookmarkIds')
+    const excludeFolderIds = list('excludeFolderIds')
+    if (!folderIds || !bookmarkIds || !excludeFolderIds) {
+        return { error: 'invalid_scope', hint: 'folderIds / bookmarkIds / excludeFolderIds 需为字符串数组' }
+    }
+    if (rawMode === 'all') return { scope: { mode: 'all', folderIds: [], bookmarkIds: [], excludeFolderIds } }
+    return { scope: { mode: 'custom', folderIds, bookmarkIds, excludeFolderIds: [] } }
+}
+
+/** 空范围的失败原因（D102⑤：按模式说人话） */
+function emptyScopeHint(scope: NavScope): string {
+    return scope.mode === 'all'
+        ? '没有可公开的书签（私密 / 归档 / 已转资料 / 收纳盒 / 私人收藏不公开，或目录都被排除）'
+        : '发布前必须显式选择书签或目录'
 }
 
 export function mountNav(api: Hono, ctx: RouteContext): void {
@@ -138,29 +173,26 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
     api.get('/nav/sites', c => c.json(store.navSites()))
 
     /**
-     * 发布（新建或更新）。默认私有：必须显式提供 folderIds/bookmarkIds 至少一项。
-     * 返回 itemCount（“将公开 N 项”确认页数据源）；仅元数据/摘要进入公开响应。
+     * 发布（新建或更新）。默认私有：不点发布不公开。
+     * 范围两种模式（D170）：scopeMode 缺省 = custom（显式集合，空集合拒绝）；all = 全部目录减去
+     * excludeFolderIds。返回 itemCount；仅元数据/摘要进入公开响应。
      * D169：可带 config（管理台单一保存——发布范围与外观一次落库，不再分两次请求）；
-     * 校验前置在建站壳之前，非法 config 不留任何痕迹。
+     * 校验前置在建站壳之前，非法 config / 范围不留任何痕迹。
      */
     api.post('/nav/publish', async c => {
-        const body = (await c.req.json().catch(() => ({}))) as {
-            slug?: string
-            title?: string
-            template?: string
-            password?: string | null
-            folderIds?: string[]
-            bookmarkIds?: string[]
-            config?: Record<string, unknown>
-        }
-        if (body.config !== undefined) {
-            const cfgErr = validateNavConfig(body.config)
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+        const config = body.config as Record<string, unknown> | undefined
+        if (config !== undefined) {
+            const cfgErr = validateNavConfig(config)
             if (cfgErr) return c.json({ error: 'invalid_nav_config', hint: cfgErr }, 400)
         }
+        const parsed = parseNavScope(body)
+        if ('error' in parsed) return c.json({ error: parsed.error, hint: parsed.hint }, 400)
+        const scope = parsed.scope
         const template = NAV_TEMPLATES.includes(body.template as NavTemplate) ? (body.template as NavTemplate) : 'grid'
         const passwordHash =
-            body.password === null ? null : body.password ? (await hashPassword(body.password)).hash : undefined // undefined = 保持原密码（仅更新范围/模板）
-        let slug = body.slug ?? ''
+            body.password === null ? null : body.password ? (await hashPassword(body.password as string)).hash : undefined // undefined = 保持原密码（仅更新范围/模板）
+        let slug = (body.slug as string | undefined) ?? ''
         if (slug) {
             const site = store.getNavSiteFull(slug)
             if (!site) return c.json({ error: 'site_not_found' }, 404)
@@ -169,21 +201,21 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
             do {
                 slug = Store.newNavSlug()
             } while (store.getNavSiteFull(slug) !== undefined)
-            store.saveNavSite(slug, body.title ?? '我的导航')
+            store.saveNavSite(slug, (body.title as string | undefined) ?? '我的导航')
         }
         try {
-            const { itemCount } = store.publishNavSite(
-                slug,
-                { folderIds: body.folderIds ?? [], bookmarkIds: body.bookmarkIds ?? [] },
-                {
-                    title: body.title,
-                    template,
-                    passwordHash,
-                },
-            )
-            if (body.config !== undefined) store.setNavSiteConfig(slug, body.config)
+            const { itemCount } = store.publishNavSite(slug, scope, {
+                title: body.title as string | undefined,
+                template,
+                passwordHash,
+            })
+            if (config !== undefined) store.setNavSiteConfig(slug, config)
             const site = store.getNavSiteFull(slug)!
-            store.audit('nav.published', `发布导航站 /s/${slug}（公开 ${itemCount} 项）`, clientKeyOf(c))
+            const scopeNote =
+                scope.mode === 'all'
+                    ? `全部目录${scope.excludeFolderIds.length > 0 ? `，不公开 ${scope.excludeFolderIds.length} 个目录` : ''}`
+                    : `${scope.folderIds.length} 个目录`
+            store.audit('nav.published', `发布导航站 /s/${slug}（${scopeNote}，公开 ${itemCount} 项）`, clientKeyOf(c))
             // D67：登记 slug → 数据属主（云端 /s/:slug 借此路由到用户库；自建恒 self）
             registry.setSlugOwner(slug, currentUserId())
             return c.json(
@@ -199,11 +231,11 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
             )
         } catch (err) {
             if (String(err).includes('empty_publication_scope')) {
-                // 未选择任何内容：拒绝发布并回滚新建的空站点（默认私有红线）
+                // 无可公开内容：拒绝发布并回滚新建的空站点（默认私有红线）
                 if (!body.slug) {
                     store.deleteNavSiteRow(slug)
                 }
-                return c.json({ error: 'empty_publication_scope', hint: '发布前必须显式选择书签或目录' }, 400)
+                return c.json({ error: 'empty_publication_scope', hint: emptyScopeHint(scope) }, 400)
             }
             if (String(err).includes('inbox_not_publishable')) {
                 // D134：收纳盒永不公开（服务端强制，不再只靠 web 过滤）
@@ -214,6 +246,25 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
             }
             throw err
         }
+    })
+
+    /**
+     * D170：公开范围预览——管理台「将公开 N 项书签 · M 个分组」的数据源，与发布同一份求值实现
+     * （store.navItemsInScope），页面显示的数不会和发布结果对不上。
+     * sensitiveCount = 范围内命中敏感词表（内置 + 用户词表）但未标私密的条数：只提示，不拦发布。
+     */
+    api.post('/nav/scope/preview', async c => {
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+        const parsed = parseNavScope(body)
+        if ('error' in parsed) return c.json({ error: parsed.error, hint: parsed.hint }, 400)
+        const items = store.navItemsInScope(parsed.scope)
+        // 分组按目录名计（与公开渲染同一口径：同名目录合并为一组，缺失目录落「未整理」）
+        const names = new Map(store.listFolders().map(f => [f.id, f.name]))
+        return c.json({
+            itemCount: items.length,
+            groupCount: new Set(items.map(i => names.get(i.folder_id) ?? '未整理')).size,
+            sensitiveCount: countSensitiveWords(store, items),
+        })
     })
 
     api.post('/nav/sites/:slug/unpublish', c => {

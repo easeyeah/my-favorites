@@ -11,7 +11,7 @@
  * 多租户：任务与明细落当前用户独立 SQLite（Store.db 按请求/任务上下文解析），后台执行固定在 runAsUser 内；
  * 跨 await 不持有数据库句柄（用户库会被闲置回收，下一次访问透明重开）。
  */
-import { classifyMaterialKind, PRIVATE_FOLDER_NAME } from '@mf/shared'
+import { classifyMaterialKind } from '@mf/shared'
 import { isLlmContentModeration, type LlmClient } from '@mf/ai/llm-client'
 import type {
     BookmarkRow,
@@ -430,14 +430,12 @@ export class OrganizeTaskService {
         return { task, created: true, existing: false }
     }
 
-    /** D110：整库范围不参与的目录子树——系统收纳盒（由收纳盒流程处理）与「私人收藏」及其后代（用户明确的手动归置） */
+    /**
+     * D110：整库范围不参与的目录子树——系统收纳盒（由收纳盒流程处理）与「私人收藏」及其后代（用户明确的手动归置）。
+     * D170：规则收口到 store.protectedFolderIds——导航站「全部目录」模式的固定排除与之同源。
+     */
     private excludedLibraryFolderIds(): string[] {
-        const ids: string[] = []
-        for (const f of this.store.listFolders()) {
-            if (f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME)
-                ids.push(...this.store.folderSubtreeIds(f.id))
-        }
-        return ids
+        return this.store.protectedFolderIds()
     }
 
     get(taskId: string): OrganizeTaskRow {
