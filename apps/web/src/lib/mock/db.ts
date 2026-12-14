@@ -407,7 +407,7 @@ export function seed(): MockDb {
                 published: 1,
                 revision: 3,
                 hasPassword: false,
-                scope: { folderIds: ['f-dev', 'f-design'] },
+                scope: { mode: 'custom', folderIds: ['f-dev', 'f-design'] },
                 itemCount: 16,
             },
         },

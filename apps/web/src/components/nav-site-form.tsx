@@ -1,15 +1,18 @@
 /**
  * D169：导航站设置表单（纯展示、受控）——内容 / 外观 / 访问 三块常显，其余收进「高级设置」折叠区。
  * 首屏只留换风格最常动的三样（模板 / 主题色 / 明暗）；保存按钮的标签与可用态由父级决定。
+ * D170：「公开范围」= 全部目录（默认，只挑不公开的）/ 指定目录 两种模式，目录经「选择目录」弹窗挑选——
+ * 不再把全量目录平铺成胶囊（真实库上百个目录没人愿意用）。
  */
 import { useState, type ReactNode } from 'react'
-import { Check, ChevronDown, ChevronRight, Loader2, SlidersHorizontal } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Loader2, Lock, Plus, SlidersHorizontal, TriangleAlert } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { SectionTitle } from '@/components/settings/section-title'
 import { Btn, Switch, toast } from '@/components/shared'
-import type { FolderTreeNode } from '@/lib/api'
-import { countNonDefault, type NavConfigForm } from '@/lib/nav-config'
+import type { FolderTreeNode, NavScopePreview } from '@/lib/api'
+import { countNonDefault, type NavConfigForm, type NavScopeForm } from '@/lib/nav-config'
+import { NavFolderPicker } from './nav-folder-picker'
 import { cn } from '@/lib/utils'
 
 /** 主题色板（与 views/nav.ts 主题色白名单 #RRGGBB 同口径） */
@@ -49,6 +52,12 @@ const SEARCH_ENGINES = [
     { id: 'duckduckgo', name: 'DuckDuckGo' },
 ] as const
 
+/** 公开范围两种模式（D170）：全部目录是默认——不再让用户在上百个目录里逐个挑 */
+const SCOPE_MODES = [
+    { id: 'all', name: '全部目录' },
+    { id: 'custom', name: '指定目录' },
+] as const
+
 const TEMPLATES: Array<{ id: string; name: string; note: string }> = [
     { id: 'grid', name: '经典宫格', note: '分组宫格卡片，最像浏览器主页' },
     { id: 'list', name: '极简清单', note: '单列清单，信息密度最高' },
@@ -57,11 +66,17 @@ const TEMPLATES: Array<{ id: string; name: string; note: string }> = [
 ]
 
 export interface NavSiteFormProps {
-    folders: FolderTreeNode[]
+    /** 可选的目录（收纳盒以外，含空目录）；树是扁平的，带 parent_id */
+    candidates: FolderTreeNode[]
+    /** 公开范围（全部目录 / 指定目录）与两份集合 */
+    scope: NavScopeForm
+    onScope: (next: NavScopeForm) => void
+    /** 全部目录模式下固定不公开的目录子树（收纳盒 + 私人收藏）——选择目录弹窗里锁定 */
+    lockedIds: ReadonlySet<string>
+    /** 「将公开 N 项」：'loading' 统计中 / 'error' 统计失败（如实说，不冒充 0）/ 对象 = 服务端现算结果 */
+    preview: NavScopePreview | 'loading' | 'error'
     title: string
     onTitle: (v: string) => void
-    selected: Set<string>
-    onSelected: (next: Set<string>) => void
     hasPassword: boolean
     password: string
     onPassword: (v: string) => void
@@ -74,17 +89,19 @@ export interface NavSiteFormProps {
     saveDisabled: boolean
     busy: boolean
     onSave: () => void
-    /** 本次保存会走发布但没选目录：按钮旁的一行提示 */
-    noScopeHint: boolean
+    /** 本次保存会走发布但范围里没有可公开的内容：按钮旁的一行提示（按模式给文案） */
+    noScopeHint: string | null
 }
 
 export function NavSiteForm(props: NavSiteFormProps) {
     const {
-        folders,
+        candidates,
+        scope,
+        onScope,
+        lockedIds,
+        preview,
         title,
         onTitle,
-        selected,
-        onSelected,
         hasPassword,
         password,
         onPassword,
@@ -100,9 +117,12 @@ export function NavSiteForm(props: NavSiteFormProps) {
     } = props
     const [advancedOpen, setAdvancedOpen] = useState(false)
     const [cardDraft, setCardDraft] = useState({ title: '', url: '' })
+    // 「选择目录」弹窗：exclude = 挑不公开的目录（全部目录模式）；include = 挑公开的目录（指定目录模式）
+    const [picker, setPicker] = useState<'exclude' | 'include' | null>(null)
     const tuned = countNonDefault(config)
     const patch = <K extends keyof NavConfigForm>(key: K, value: NavConfigForm[K]) =>
         onConfig({ ...config, [key]: value })
+    const nameOf = (id: string) => candidates.find(f => f.id === id)?.name ?? '已删除的目录'
 
     const addCard = () => {
         const name = cardDraft.title.trim()
@@ -121,38 +141,69 @@ export function NavSiteForm(props: NavSiteFormProps) {
                 <Field label="站点标题">
                     <Input value={title} onChange={e => onTitle(e.target.value)} className="max-w-sm" />
                 </Field>
-                <Field label="公开目录" hint="私密 / 归档 / 收纳盒永不公开">
-                    <div className="flex flex-wrap gap-1.5">
-                        {folders.map(f => (
-                            <button
-                                key={f.id}
-                                aria-pressed={selected.has(f.id)}
-                                onClick={() => {
-                                    const next = new Set(selected)
-                                    if (next.has(f.id)) next.delete(f.id)
-                                    else next.add(f.id)
-                                    onSelected(next)
-                                }}
-                                className={cn(
-                                    'rounded-full border px-2.5 py-1 text-xs transition-colors',
-                                    selected.has(f.id)
-                                        ? 'border-primary/40 bg-primary text-primary-foreground'
-                                        : 'border-border hover:bg-accent',
-                                )}
-                            >
-                                {f.name} · {f.totalCount}
-                            </button>
-                        ))}
-                        {folders.length === 0 && (
-                            <span className="text-muted-foreground text-xs">暂无目录，先去书签库整理</span>
+                <Field label="公开范围" hint="私密 / 归档 / 已转资料 / 收纳盒永不公开">
+                    <div className="space-y-4">
+                        <Segmented
+                            label="公开范围"
+                            value={scope.mode}
+                            options={SCOPE_MODES}
+                            onChange={mode => onScope({ ...scope, mode })}
+                        />
+                        {scope.mode === 'all' ? (
+                            <ScopeRow
+                                label="不公开的目录"
+                                hint="其余全部公开，含子目录与之后新建的目录"
+                                lockedNote
+                                ids={scope.excludeFolderIds}
+                                nameOf={nameOf}
+                                onRemove={id =>
+                                    onScope({
+                                        ...scope,
+                                        excludeFolderIds: new Set([...scope.excludeFolderIds].filter(x => x !== id)),
+                                    })
+                                }
+                                onPick={() => setPicker('exclude')}
+                            />
+                        ) : (
+                            <ScopeRow
+                                label="公开的目录"
+                                hint="只公开选中的目录（含子目录）"
+                                ids={scope.folderIds}
+                                nameOf={nameOf}
+                                onRemove={id =>
+                                    onScope({
+                                        ...scope,
+                                        folderIds: new Set([...scope.folderIds].filter(x => x !== id)),
+                                    })
+                                }
+                                onPick={() => setPicker('include')}
+                            />
                         )}
+                        <ScopeSummary preview={preview} />
                     </div>
-                    {selected.size > 0 && (
-                        <p className="text-muted-foreground mt-1.5 text-xs">
-                            公开这 {selected.size} 个目录（含子目录）下的书签
-                        </p>
-                    )}
                 </Field>
+                <NavFolderPicker
+                    open={picker !== null}
+                    onOpenChange={open => {
+                        if (!open) setPicker(null)
+                    }}
+                    title={picker === 'include' ? '选择公开的目录' : '选择不公开的目录'}
+                    description={
+                        picker === 'include'
+                            ? '勾选的目录连同子目录一起公开。'
+                            : '勾选的目录连同子目录一起不公开，其余目录全部公开。'
+                    }
+                    candidates={candidates}
+                    selected={picker === 'include' ? scope.folderIds : scope.excludeFolderIds}
+                    lockedIds={picker === 'include' ? undefined : lockedIds}
+                    onConfirm={next =>
+                        onScope(
+                            picker === 'include'
+                                ? { ...scope, folderIds: next }
+                                : { ...scope, excludeFolderIds: next },
+                        )
+                    }
+                />
             </section>
 
             <section className="bg-muted/40 space-y-4 rounded-xl p-4">
@@ -196,23 +247,12 @@ export function NavSiteForm(props: NavSiteFormProps) {
                     ))}
                 </Row>
                 <Row label="明暗">
-                    <div className="bg-muted/60 flex gap-0.5 rounded-lg p-0.5">
-                        {THEME_MODES.map(m => (
-                            <button
-                                key={m.id}
-                                onClick={() => patch('themeMode', m.id)}
-                                aria-pressed={config.themeMode === m.id}
-                                className={cn(
-                                    'rounded-md px-2.5 py-1 text-xs transition-colors',
-                                    config.themeMode === m.id
-                                        ? 'bg-primary font-medium text-primary-foreground'
-                                        : 'text-muted-foreground hover:text-foreground',
-                                )}
-                            >
-                                {m.name}
-                            </button>
-                        ))}
-                    </div>
+                    <Segmented
+                        label="明暗"
+                        value={config.themeMode}
+                        options={THEME_MODES}
+                        onChange={v => patch('themeMode', v)}
+                    />
                 </Row>
             </section>
 
@@ -428,6 +468,127 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
                 {hint && <span className="ml-2">{hint}</span>}
             </p>
             {children}
+        </div>
+    )
+}
+
+/** 分段切换：明暗三态 / 公开范围两态共用同一形态（选中态品牌主色） */
+function Segmented<T extends string>({
+    label,
+    value,
+    options,
+    onChange,
+}: {
+    label: string
+    value: T
+    options: ReadonlyArray<{ id: T; name: string }>
+    onChange: (next: T) => void
+}) {
+    return (
+        <div role="group" aria-label={label} className="bg-muted/60 flex w-fit gap-0.5 rounded-lg p-0.5">
+            {options.map(m => (
+                <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => onChange(m.id)}
+                    aria-pressed={value === m.id}
+                    className={cn(
+                        'rounded-md px-2.5 py-1 text-xs transition-colors',
+                        value === m.id
+                            ? 'bg-primary font-medium text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground',
+                    )}
+                >
+                    {m.name}
+                </button>
+            ))}
+        </div>
+    )
+}
+
+/** 公开范围下的目录清单：已选目录（可移除）+「选择目录」入口；全部目录模式多一行固定不公开说明 */
+function ScopeRow({
+    label,
+    hint,
+    lockedNote,
+    ids,
+    nameOf,
+    onRemove,
+    onPick,
+}: {
+    label: string
+    hint: string
+    lockedNote?: boolean
+    ids: ReadonlySet<string>
+    nameOf: (id: string) => string
+    onRemove: (id: string) => void
+    onPick: () => void
+}) {
+    return (
+        <div>
+            <p className="text-[13px]">
+                {label}
+                <span className="text-muted-foreground ml-2 text-xs">{hint}</span>
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {lockedNote && (
+                    <span className="text-muted-foreground bg-muted inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs">
+                        <Lock className="size-3" />
+                        收纳盒、「私人收藏」及其子目录固定不公开
+                    </span>
+                )}
+                {[...ids].map(id => (
+                    <span
+                        key={id}
+                        className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs"
+                    >
+                        {nameOf(id)}
+                        <button
+                            type="button"
+                            aria-label={`移除 ${nameOf(id)}`}
+                            onClick={() => onRemove(id)}
+                            className="text-muted-foreground hover:text-foreground -mr-1 rounded-full p-0.5"
+                        >
+                            ×
+                        </button>
+                    </span>
+                ))}
+                <Btn size="xs" onClick={onPick}>
+                    <Plus /> 选择目录
+                </Btn>
+            </div>
+        </div>
+    )
+}
+
+/**
+ * 「将公开 N 项书签」：服务端按真实发布口径现算，与发布结果同一份实现。
+ * 统计中 / 统计失败如实说，不冒充 0；命中敏感词表的条数只提示不拦（D170）。
+ */
+function ScopeSummary({ preview }: { preview: NavScopePreview | 'loading' | 'error' }) {
+    return (
+        <div>
+            <div className="border-border/40 border-t" />
+            <p className="text-muted-foreground mt-2.5 text-xs" aria-live="polite">
+                {preview === 'loading' && '正在统计将公开的书签…'}
+                {preview === 'error' && '暂时统计不出将公开的书签（不影响保存，发布时服务端仍会校验）'}
+                {typeof preview === 'object' && (
+                    <>
+                        将公开 <span className="text-foreground font-medium">{preview.itemCount.toLocaleString('zh-CN')}</span> 项书签
+                        {' · '}
+                        {preview.groupCount} 个分组
+                    </>
+                )}
+            </p>
+            {typeof preview === 'object' && preview.sensitiveCount > 0 && (
+                <p className="text-amber-700 mt-1 flex items-start gap-1.5 text-xs">
+                    <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                    <span>
+                        其中 {preview.sensitiveCount.toLocaleString('zh-CN')} 条命中敏感词表但未标私密，公开前建议先去「设置 →
+                        敏感内容」体检
+                    </span>
+                </p>
+            )}
         </div>
     )
 }

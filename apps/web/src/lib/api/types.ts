@@ -438,9 +438,27 @@ export interface NavSite {
     revision: number
 }
 
+/** D170：公开范围模式——custom = 显式集合；all = 全部目录减去「不公开的目录」 */
+export type NavScopeMode = 'all' | 'custom'
+
+/** D170：站点的公开范围回显（不含展开的子树；excludeFolderIds 只在 all 模式有意义） */
+export interface NavSiteScope {
+    mode?: NavScopeMode
+    folderIds?: string[]
+    bookmarkIds?: string[]
+    excludeFolderIds?: string[]
+}
+
+/** D170：`POST /nav/scope/preview` 的现算统计（与发布同一口径） */
+export interface NavScopePreview {
+    itemCount: number
+    groupCount: number
+    sensitiveCount: number
+}
+
 export interface NavSiteDetail extends NavSite {
     hasPassword: boolean
-    scope: { folderIds?: string[]; bookmarkIds?: string[] }
+    scope: NavSiteScope
     itemCount: number
     /** D164：该站条目的公开+应用内点击求和（发布效果可见） */
     clicks?: number

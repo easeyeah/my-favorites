@@ -1,12 +1,15 @@
 /**
  * 导航站管理（navsite 模块，单站点心智；D169 简化为单页表单）：
  * 顶部站点状态条 + 一张设置表单（内容 / 外观 / 访问常显，其余进「高级设置」折叠）+ 页尾站点化投影。
- * 全页一个保存按钮：公开目录变了（或站点未发布）走发布，否则走配置更新——不重新发布，
+ * 全页一个保存按钮：公开范围变了（或站点未发布）走发布，否则走配置更新——不重新发布，
  * 已通过密码进入的访客凭证不失效。无改动时按钮置灰显示「已保存」。
- * 公开页仅元数据 + 摘要，快照内容永不可见（红线④）；默认私有，显式选范围。
+ * 公开页仅元数据 + 摘要，快照内容永不可见（红线④）；不点发布不公开。
+ * D170：公开范围默认「全部目录」（只挑不公开的目录），可切「指定目录」；「将公开 N 项」由服务端
+ * 按真实发布口径现算（lib/nav-scope-preview.ts：/nav/scope/preview + 防抖）。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, Globe, RotateCcw } from 'lucide-react'
+import { PRIVATE_FOLDER_NAME } from '@mf/shared'
 import { Badge } from '@/components/ui/badge'
 import { NavProjectionPanel } from '@/components/nav-projection-panel'
 import { NavSiteForm } from '@/components/nav-site-form'
@@ -16,25 +19,31 @@ import { ApiError, apiCall, fetchers, apiUrl, type FolderTreeNode, type NavSite,
 import {
     DEFAULT_NAV_CONFIG,
     defaultNavConfig,
+    defaultNavScope,
     navConfigDiffers,
     normalizeNavConfig,
-    sameFolderIds,
+    sameScope,
+    scopeBody,
+    scopeKey,
+    scopeOf,
     type NavConfigForm,
+    type NavScopeForm,
 } from '@/lib/nav-config'
+import { useNavScopePreview } from '@/lib/nav-scope-preview'
 
 /** 「已保存」基线：详情加载与每次保存成功后更新，脏判定逐项比较 */
 interface SiteSnapshot {
     slug: string | null
     title: string
     template: string
-    folderIds: string[]
+    scope: NavScopeForm
     config: NavConfigForm
 }
 
 interface FormValues {
     title: string
     template: string
-    selected: Set<string>
+    scope: NavScopeForm
     password: string
     config: NavConfigForm
 }
@@ -43,7 +52,7 @@ const EMPTY_SNAPSHOT: SiteSnapshot = {
     slug: null,
     title: '我的导航站',
     template: 'grid',
-    folderIds: [],
+    scope: defaultNavScope(),
     config: DEFAULT_NAV_CONFIG,
 }
 
@@ -52,20 +61,46 @@ function snapshotOf(d: NavSiteDetail): SiteSnapshot {
         slug: d.slug,
         title: d.title,
         template: d.template,
-        folderIds: d.scope.folderIds ?? [],
+        scope: scopeOf(d.scope),
         config: normalizeNavConfig(d.config),
     }
 }
 
-/** 表单当前值相对基线是否有改动（目录顺序无关） */
+/** 表单当前值相对基线是否有改动（范围集合顺序无关） */
 function isDirty(v: FormValues, base: SiteSnapshot): boolean {
     return (
         v.title !== base.title ||
         v.template !== base.template ||
         v.password !== '' ||
-        !sameFolderIds(v.selected, base.folderIds) ||
+        !sameScope(v.scope, base.scope) ||
         navConfigDiffers(v.config, base.config)
     )
+}
+
+const cloneScope = (s: NavScopeForm): NavScopeForm => ({
+    mode: s.mode,
+    folderIds: new Set(s.folderIds),
+    excludeFolderIds: new Set(s.excludeFolderIds),
+})
+
+/** 目录树里这些根的子树闭包（收纳盒 / 私人收藏及其后代） */
+function subtreeOfRoots(tree: FolderTreeNode[], isRoot: (f: FolderTreeNode) => boolean): Set<string> {
+    const ids = new Set<string>()
+    for (const root of tree.filter(isRoot)) {
+        const set = new Set<string>([root.id])
+        let grew = true
+        while (grew) {
+            grew = false
+            for (const x of tree) {
+                if (x.parent_id && set.has(x.parent_id) && !set.has(x.id)) {
+                    set.add(x.id)
+                    grew = true
+                }
+            }
+        }
+        for (const id of set) ids.add(id)
+    }
+    return ids
 }
 
 export function NavSites() {
@@ -77,7 +112,7 @@ export function NavSites() {
     const [title, setTitle] = useState(EMPTY_SNAPSHOT.title)
     const [template, setTemplate] = useState(EMPTY_SNAPSHOT.template)
     const [password, setPassword] = useState('')
-    const [selected, setSelected] = useState<Set<string>>(new Set())
+    const [scope, setScope] = useState<NavScopeForm>(() => defaultNavScope())
     const [config, setConfig] = useState<NavConfigForm>(() => defaultNavConfig())
     const [saved, setSaved] = useState<SiteSnapshot>(EMPTY_SNAPSHOT)
     const [busy, setBusy] = useState(false)
@@ -105,7 +140,7 @@ export function NavSites() {
         setSaved(snap)
         setTitle(snap.title)
         setTemplate(snap.template)
-        setSelected(new Set(snap.folderIds))
+        setScope(cloneScope(snap.scope))
         setConfig(snap.config)
         setPassword('')
     }, [])
@@ -138,15 +173,35 @@ export function NavSites() {
             .catch(() => {})
     }, [slug, cfg, applyDetail, applySnapshot])
 
+    /** 可选目录 = 收纳盒以外的全部目录（含空目录：以后才会填内容的目录也能提前排除） */
+    const candidates = useMemo(() => tree.filter(f => f.is_system_inbox !== 1), [tree])
+    /** 全部目录模式下固定不公开的子树：收纳盒 + 「私人收藏」（与服务端读侧同一规则） */
+    const lockedIds = useMemo(
+        () => subtreeOfRoots(tree, f => f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME),
+        [tree],
+    )
+
+    // 「将公开 N 项」：与发布同一口径现算，范围变化后防抖刷新（防抖 / 重取 / 过期丢弃见 hook）
+    const preview = useNavScopePreview(scope, cfg)
+
     // 脏判定与「保存后刷新是否可对齐表单」共用同一比较、读同一份最新表单值
-    const formRef = useRef<FormValues>({ title, template, selected, password, config })
-    formRef.current = { title, template, selected, password, config }
+    const formRef = useRef<FormValues>({ title, template, scope, password, config })
+    formRef.current = { title, template, scope, password, config }
     const dirty = isDirty(formRef.current, saved)
-    const scopeChanged = !site || !sameFolderIds(selected, saved.folderIds)
+    const scopeChanged = !site || !sameScope(scope, saved.scope)
     const usePublish = scopeChanged || !published
-    const noScope = usePublish && selected.size === 0
+    // 指定目录模式一个都没选 = 没有范围；全部目录模式由服务端现算说了算（库里没有可公开的书签 / 都被排除）
+    const emptyScope =
+        scope.mode === 'custom' ? scope.folderIds.size === 0 : typeof preview === 'object' && preview.itemCount === 0
+    const noScope = usePublish && emptyScope
     const canSave = ready && (dirty || !published) && !noScope
     const saveLabel = !site ? '发布导航站' : !published ? '发布' : dirty ? '保存' : '已保存'
+    const noScopeHint =
+        ready && noScope && (dirty || !published)
+            ? scope.mode === 'custom'
+                ? '至少选择一个目录'
+                : '没有可公开的书签'
+            : null
 
     const save = async () => {
         if (busy || !canSave) return
@@ -166,8 +221,8 @@ export function NavSites() {
                         title,
                         template,
                         password: password || undefined,
-                        folderIds: [...selected],
                         config,
+                        ...scopeBody(scope),
                     }),
                 })
                 toast.ok(`${published ? '已保存' : '已发布'}：公开 ${r.itemCount} 项`)
@@ -198,7 +253,7 @@ export function NavSites() {
         }
     }
 
-    // 删除站点（站点行 + 发布集合清除，公开链接立即失效；两步确认）。slug 消失后表单由上面的 effect 清空
+    // 删除站点（站点行 + 发布范围清除，公开链接立即失效；两步确认）。slug 消失后表单由上面的 effect 清空
     const deleteSite = async (target: string) => {
         try {
             await apiCall(cfg, `/nav/sites/${target}`, { method: 'DELETE' })
@@ -216,14 +271,12 @@ export function NavSites() {
         toast.ok('链接已复制')
     }
 
-    const folders = tree.filter(f => f.is_system_inbox !== 1 && f.directCount + f.totalCount > 0)
-
     return (
         <PageScroll>
             <PageHeader
                 title="导航站"
                 icon={<Globe className="size-4" />}
-                sub="挑一批目录，生成一个可以发给朋友的导航主页。公开页仅元数据 + 摘要。"
+                sub="把书签目录生成一个可以发给朋友的导航主页。公开页仅元数据 + 摘要。"
             />
 
             {ready && site && (
@@ -298,7 +351,7 @@ export function NavSites() {
                                 <button
                                     className="text-destructive inline-flex items-center gap-1 text-xs hover:underline"
                                     onClick={() => setConfirmDelete(true)}
-                                    title="删除站点与发布范围，公开链接立即失效"
+                                    title="删除站点与公开范围，公开链接立即失效"
                                 >
                                     删除站点
                                 </button>
@@ -318,16 +371,18 @@ export function NavSites() {
             )}
             {ready && !site && (
                 <p className="text-muted-foreground mb-3 text-xs">
-                    还没有发布站点——选好要公开的目录，点「发布导航站」。
+                    还没有发布站点——默认公开全部目录（私密内容除外），点「发布导航站」；只想公开部分目录，在下方把公开范围切到「指定目录」。
                 </p>
             )}
 
             <NavSiteForm
-                folders={folders}
+                candidates={candidates}
+                scope={scope}
+                onScope={setScope}
+                lockedIds={lockedIds}
+                preview={preview}
                 title={title}
                 onTitle={setTitle}
-                selected={selected}
-                onSelected={setSelected}
                 hasPassword={detail?.hasPassword ?? false}
                 password={password}
                 onPassword={setPassword}
@@ -339,7 +394,7 @@ export function NavSites() {
                 saveDisabled={busy || !canSave}
                 busy={busy}
                 onSave={() => void save()}
-                noScopeHint={ready && noScope && (dirty || !published)}
+                noScopeHint={noScopeHint}
             />
 
             <NavProjectionPanel />

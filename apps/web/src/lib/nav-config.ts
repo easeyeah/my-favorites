@@ -3,7 +3,7 @@
  * （预填 / 「已保存」置灰 / 请求体三处同一次求值，不再各写一遍缺省）。
  * 服务端渲染缺省（views/nav.ts：`!== false` 默认开、枚举 `??` 缺省）与此保持一致。
  */
-import type { NavSiteConfig } from './api'
+import { type NavScopeMode, type NavSiteConfig, type NavSiteScope } from './api'
 
 export type NavCard = { title: string; url: string; desc?: string; favicon?: string }
 
@@ -88,7 +88,58 @@ export function countNonDefault(cfg: NavConfigForm): number {
     ).length
 }
 
-/** 公开目录集合比较（顺序无关） */
-export function sameFolderIds(selected: ReadonlySet<string>, saved: readonly string[]): boolean {
-    return selected.size === saved.length && saved.every(id => selected.has(id))
+// ---------- D170：公开范围 ----------
+
+/** 表单里的公开范围：folderIds 只在指定目录模式有意义，excludeFolderIds 只在全部目录模式有意义 */
+export interface NavScopeForm {
+    mode: NavScopeMode
+    folderIds: Set<string>
+    excludeFolderIds: Set<string>
+}
+
+/** 没有站点时的范围：全部目录（D170 默认——不再让用户在上百个目录里逐个挑） */
+export function defaultNavScope(): NavScopeForm {
+    return { mode: 'all', folderIds: new Set(), excludeFolderIds: new Set() }
+}
+
+/**
+ * 站点已存范围 → 表单值。指定目录但一个都没选 = 从没定过范围 → 按「全部目录」呈现（D170 默认）；
+ * 指定目录且有选择 = 存量站点的原范围，原样保留。每个模式只带回自己那一份集合。
+ */
+export function scopeOf(scope: NavSiteScope | undefined): NavScopeForm {
+    const excludeFolderIds = new Set(scope?.excludeFolderIds ?? [])
+    if (scope?.mode === 'all') return { mode: 'all', folderIds: new Set(), excludeFolderIds }
+    const folderIds = new Set(scope?.folderIds ?? [])
+    if (folderIds.size === 0 && (scope?.bookmarkIds?.length ?? 0) === 0) {
+        return { mode: 'all', folderIds: new Set(), excludeFolderIds: new Set() }
+    }
+    return { mode: 'custom', folderIds, excludeFolderIds: new Set() }
+}
+
+function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+    return a.size === b.size && [...a].every(id => b.has(id))
+}
+
+/**
+ * 两份范围是否相同（集合顺序无关）——脏判定与「是否走发布」共用。
+ * 每个模式只看自己在用的那份集合：切换模式时另一份集合保留在表单里（方便切回来），不参与比较。
+ */
+export function sameScope(a: NavScopeForm, b: NavScopeForm): boolean {
+    if (a.mode !== b.mode) return false
+    return a.mode === 'all'
+        ? sameIdSet(a.excludeFolderIds, b.excludeFolderIds)
+        : sameIdSet(a.folderIds, b.folderIds)
+}
+
+/** 发布 / 预览请求体里的范围字段（两处共用，预览的数才对得上发布结果） */
+export function scopeBody(scope: NavScopeForm): { scopeMode: NavScopeMode; folderIds?: string[]; excludeFolderIds?: string[] } {
+    return scope.mode === 'all'
+        ? { scopeMode: 'all', excludeFolderIds: [...scope.excludeFolderIds] }
+        : { scopeMode: 'custom', folderIds: [...scope.folderIds] }
+}
+
+/** 范围的稳定键（只含当前模式在用的集合，顺序无关）——预览防抖的依赖 */
+export function scopeKey(scope: NavScopeForm): string {
+    const ids = scope.mode === 'all' ? scope.excludeFolderIds : scope.folderIds
+    return `${scope.mode}|${[...ids].sort().join(',')}`
 }

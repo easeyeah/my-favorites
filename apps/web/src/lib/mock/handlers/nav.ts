@@ -1,5 +1,5 @@
 import { db, nid, type MockCtx } from '../db'
-import { subtreeIds } from '../helpers'
+import { navScopeStats } from '../helpers'
 import type { NavSiteConfig } from '../../api'
 
 export function handleNav(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
@@ -48,22 +48,27 @@ export function handleNav(method: string, path: string, seg: string[], ctx: Mock
     }
 
     // ---------- 导航站 ----------
+    // D170：公开范围预览——与发布同一口径（navScopeStats），对应真实服务端 POST /nav/scope/preview
+    if (method === 'POST' && path === '/nav/scope/preview') {
+        return navScopeStats((ctx.body ?? {}) as { scopeMode?: string; folderIds?: string[]; excludeFolderIds?: string[] })
+    }
+
     if (method === 'POST' && path === '/nav/publish') {
         const body = (ctx.body ?? {}) as {
             title: string
             template: string
             password?: string
-            folderIds: string[]
+            folderIds?: string[]
+            scopeMode?: string
+            excludeFolderIds?: string[]
             config?: NavSiteConfig
         }
         const existing = db.sites[0]
         const slug = existing?.slug ?? nid('s').slice(-8)
         const revision = (existing?.revision ?? 0) + 1
-        // D169 parity：公开计数递归子目录（真实服务端 navSiteItems 自 D164 起按子树展开，与目录胶囊的 totalCount 同口径）
-        const scopeFolders = new Set((body.folderIds ?? []).flatMap(id => [...subtreeIds(id)]))
-        const count = db.bookmarks.filter(
-            b => scopeFolders.has(b.folder_id) && b.is_private !== 1 && b.status !== 'archived',
-        ).length
+        // D169 parity：公开计数递归子目录；D170 parity：两种范围模式与服务端 navItemsInScope 同口径
+        const stats = navScopeStats(body)
+        const all = body.scopeMode === 'all'
         db.sites = [{ slug, title: body.title, template: body.template, published: 1, revision }]
         db.siteDetail[slug] = {
             slug,
@@ -73,11 +78,13 @@ export function handleNav(method: string, path: string, seg: string[], ctx: Mock
             revision,
             // D169：与真实服务端同口径——密码留空保持原值；config 随发布一并落库（此前直接丢弃）
             hasPassword: Boolean(body.password) || db.siteDetail[slug]?.hasPassword === true,
-            scope: { folderIds: body.folderIds },
-            itemCount: count,
+            scope: all
+                ? { mode: 'all', excludeFolderIds: body.excludeFolderIds ?? [] }
+                : { mode: 'custom', folderIds: body.folderIds ?? [] },
+            itemCount: stats.itemCount,
             ...(body.config ? { config: body.config } : {}),
         }
-        return { slug, url: `/s/${slug}`, template: body.template, itemCount: count, revision, published: true }
+        return { slug, url: `/s/${slug}`, template: body.template, itemCount: stats.itemCount, revision, published: true }
     }
 
     if (method === 'PATCH' && seg[0] === 'nav' && seg[1] === 'sites' && seg.length === 3) {

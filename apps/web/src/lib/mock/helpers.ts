@@ -1,5 +1,5 @@
-import type { Bookmark, DupSuggestion, DupView, FolderTreeNode, LinkCheckReport } from '../api'
-import { sortFoldersByName } from '@mf/shared'
+import type { Bookmark, DupSuggestion, DupView, FolderTreeNode, LinkCheckReport, NavScopePreview } from '../api'
+import { PRIVATE_FOLDER_NAME, isSensitiveContent, sortFoldersByName } from '@mf/shared'
 import { type MockVersion, type DemoBookmark, cacheFail, db, nid, now, type MockCtx } from './db'
 
 // ---------- 派生数据 ----------
@@ -163,6 +163,38 @@ export const subtreeIds = (folderId: string): Set<string> => {
         }
     }
     return ids
+}
+
+/**
+ * D170 parity：公开范围统计——与服务端 store.navItemsInScope 同口径。指定目录 = 选中目录的子树；
+ * 全部目录 = 不限目录，再剔除收纳盒 / 「私人收藏」/ 排除目录的子树；私密与归档永不公开。
+ * 演示桩的发布计数与 /nav/scope/preview 共用这一份（预览的数才对得上发布结果）。
+ */
+export function navScopeStats(scope: {
+    scopeMode?: string
+    folderIds?: string[]
+    excludeFolderIds?: string[]
+}): NavScopePreview {
+    const custom = scope.scopeMode !== 'all'
+    const scopeFolders = new Set((custom ? scope.folderIds ?? [] : []).flatMap(id => [...subtreeIds(id)]))
+    const hidden = new Set<string>()
+    const hideSubtree = (folderId: string) => {
+        for (const id of subtreeIds(folderId)) hidden.add(id)
+    }
+    for (const f of db.folders) if (f.is_system_inbox === 1) hideSubtree(f.id)
+    if (!custom) {
+        for (const f of db.folders) if (f.name === PRIVATE_FOLDER_NAME) hideSubtree(f.id)
+        for (const id of scope.excludeFolderIds ?? []) hideSubtree(id)
+    }
+    const items = db.bookmarks.filter(
+        b => !hidden.has(b.folder_id) && (!custom || scopeFolders.has(b.folder_id)) && b.is_private !== 1 && b.status !== 'archived',
+    )
+    const names = new Set(items.map(b => db.folders.find(f => f.id === b.folder_id)?.name ?? '未整理'))
+    let sensitiveCount = 0
+    for (const b of items) {
+        if (isSensitiveContent(b.url_canonical, b.title, { words: db.sensitiveWords })) sensitiveCount++
+    }
+    return { itemCount: items.length, groupCount: names.size, sensitiveCount }
 }
 
 export function hostOf(url: string): string {
