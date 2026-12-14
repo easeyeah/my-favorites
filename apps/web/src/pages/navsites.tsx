@@ -15,7 +15,16 @@ import { NavProjectionPanel } from '@/components/nav-projection-panel'
 import { NavSiteForm } from '@/components/nav-site-form'
 import { PageHeader, PageScroll, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
-import { ApiError, apiCall, fetchers, apiUrl, type FolderTreeNode, type NavSite, type NavSiteDetail } from '@/lib/api'
+import {
+    ApiError,
+    apiCall,
+    apiPreviewHtml,
+    fetchers,
+    apiUrl,
+    type FolderTreeNode,
+    type NavSite,
+    type NavSiteDetail,
+} from '@/lib/api'
 import {
     DEFAULT_NAV_CONFIG,
     defaultNavConfig,
@@ -242,6 +251,29 @@ export function NavSites() {
         }
     }
 
+    const [previewBusy, setPreviewBusy] = useState(false)
+    /** D171：发布前预览——当前表单值按公开页同一渲染器出 HTML，blob 新标签打开（不落库、不记点击） */
+    const openPreview = useCallback(async () => {
+        if (previewBusy) return
+        setPreviewBusy(true)
+        try {
+            const html = await apiPreviewHtml(cfg, '/nav/preview', {
+                slug: site?.slug,
+                title,
+                template,
+                config,
+                ...scopeBody(scope),
+            })
+            const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+            window.open(url, '_blank', 'noopener')
+            setTimeout(() => URL.revokeObjectURL(url), 60_000)
+        } catch (e) {
+            toast.err(`预览失败：${e instanceof ApiError ? e.message : String(e)}`)
+        } finally {
+            setPreviewBusy(false)
+        }
+    }, [cfg, site?.slug, title, template, config, scope, previewBusy])
+
     const unpublish = async (target: string) => {
         try {
             await apiCall(cfg, `/nav/sites/${target}/unpublish`, { method: 'POST' })
@@ -394,6 +426,8 @@ export function NavSites() {
                 saveDisabled={busy || !canSave}
                 busy={busy}
                 onSave={() => void save()}
+                onPreview={() => void openPreview()}
+                previewBusy={previewBusy}
                 noScopeHint={noScopeHint}
             />
 

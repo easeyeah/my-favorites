@@ -277,4 +277,36 @@ describe('NavSites 公开范围（D170）', () => {
         await waitFor(() => expect(db.sites[0]?.published).toBe(1), { timeout: 5000 })
         expect(db.siteDetail[db.sites[0]!.slug]?.scope).toEqual({ mode: 'all', excludeFolderIds: [] })
     })
+
+    it('D171：点「预览」按当前表单值请求 /nav/preview，新标签页打开渲染结果（不落库）', async () => {
+        const open = vi.spyOn(window, 'open').mockReturnValue(null)
+        const created: Blob[] = []
+        const urlRecord = URL as unknown as Record<string, unknown>
+        urlRecord.createObjectURL = (b: Blob) => {
+            created.push(b)
+            return 'blob:preview'
+        }
+        urlRecord.revokeObjectURL = () => {}
+
+        try {
+            renderPage()
+            await waitLoaded()
+            const revisionBefore = db.sites[0]?.revision
+
+            fireEvent.click(screen.getByRole('button', { name: '预览' }))
+            await waitFor(() => expect(open).toHaveBeenCalledTimes(1), { timeout: 5000 })
+            expect(open.mock.calls[0]?.[0]).toBe('blob:preview')
+
+            // 演示桩按站点范围（开发工具 / 设计灵感及其子树）渲染：范围内的书签在、范围外（阅读清单）的不在
+            const html = await created[0]!.text()
+            expect(html).toContain('阮一峰的科技爱好者周刊')
+            expect(html).toContain('Dribbble')
+            expect(html).not.toContain('Paul Graham Essays')
+            expect(db.sites[0]?.revision).toBe(revisionBefore)
+        } finally {
+            open.mockRestore()
+            delete urlRecord.createObjectURL
+            delete urlRecord.revokeObjectURL
+        }
+    })
 })

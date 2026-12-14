@@ -101,3 +101,35 @@ export async function apiRawText(cfg: AdminConfig, path: string, body: string): 
     }
     return res.json()
 }
+
+/**
+ * D171：POST JSON → text/html（导航站发布前预览）。
+ * 服务端按公开页同一渲染器出完整 HTML；演示模式走桩（桩返回同口径的简版 HTML 字符串）。
+ */
+export async function apiPreviewHtml(cfg: AdminConfig, path: string, body: unknown): Promise<string> {
+    if (isMock()) {
+        const { mockRequestAsync } = await import('../mock/backend')
+        const data = await mockRequestAsync('POST', path, { query: new URLSearchParams(), body })
+        if (data === undefined) throw new ApiError(404, path, '演示模式未覆盖该接口')
+        return typeof data === 'string' ? data : JSON.stringify(data)
+    }
+    let res: Response
+    try {
+        res = await fetch(apiUrl(cfg, `/api/v1${path}`), {
+            method: 'POST',
+            signal: AbortSignal.timeout(60_000),
+            headers: {
+                'content-type': 'application/json',
+                ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}),
+            },
+            body: JSON.stringify(body),
+        })
+    } catch (err) {
+        throw new ApiError(0, path, err instanceof Error ? err.message : String(err))
+    }
+    if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string; hint?: string }
+        throw new ApiError(res.status, path, err.hint ?? err.error ?? `HTTP ${res.status}`)
+    }
+    return res.text()
+}

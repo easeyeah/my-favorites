@@ -5,7 +5,17 @@
  * 不再把全量目录平铺成胶囊（真实库上百个目录没人愿意用）。
  */
 import { useState, type ReactNode } from 'react'
-import { Check, ChevronDown, ChevronRight, Loader2, Lock, Plus, SlidersHorizontal, TriangleAlert } from 'lucide-react'
+import {
+    Check,
+    ChevronDown,
+    ChevronRight,
+    ExternalLink,
+    Loader2,
+    Lock,
+    Plus,
+    SlidersHorizontal,
+    TriangleAlert,
+} from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { SectionTitle } from '@/components/settings/section-title'
@@ -89,6 +99,9 @@ export interface NavSiteFormProps {
     saveDisabled: boolean
     busy: boolean
     onSave: () => void
+    /** D171：发布前预览——按当前表单值渲染公开页，新标签页打开（不发布、不记点击） */
+    onPreview: () => void
+    previewBusy: boolean
     /** 本次保存会走发布但范围里没有可公开的内容：按钮旁的一行提示（按模式给文案） */
     noScopeHint: string | null
 }
@@ -113,6 +126,8 @@ export function NavSiteForm(props: NavSiteFormProps) {
         saveDisabled,
         busy,
         onSave,
+        onPreview,
+        previewBusy,
         noScopeHint,
     } = props
     const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -450,7 +465,14 @@ export function NavSiteForm(props: NavSiteFormProps) {
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-3">
-                {noScopeHint && <span className="text-muted-foreground text-xs">至少选择一个目录</span>}
+                {noScopeHint && <span className="text-muted-foreground text-xs">{noScopeHint}</span>}
+                <Btn
+                    onClick={onPreview}
+                    disabled={previewBusy}
+                    title="在新标签页查看当前配置的公开页效果（不会发布，访客看不到）"
+                >
+                    {previewBusy ? <Loader2 className="animate-spin" /> : <ExternalLink />} 预览
+                </Btn>
                 <Btn primary onClick={onSave} disabled={saveDisabled} title={saveDisabled ? undefined : '保存全部改动'}>
                     {busy ? <Loader2 className="animate-spin" /> : <Check />} {saveLabel}
                 </Btn>

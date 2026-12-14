@@ -1,5 +1,5 @@
 import { db, nid, type MockCtx } from '../db'
-import { navScopeStats } from '../helpers'
+import { hostOf, navScopeItems, navScopeStats } from '../helpers'
 import type { NavSiteConfig } from '../../api'
 
 export function handleNav(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
@@ -51,6 +51,63 @@ export function handleNav(method: string, path: string, seg: string[], ctx: Mock
     // D170：公开范围预览——与发布同一口径（navScopeStats），对应真实服务端 POST /nav/scope/preview
     if (method === 'POST' && path === '/nav/scope/preview') {
         return navScopeStats((ctx.body ?? {}) as { scopeMode?: string; folderIds?: string[]; excludeFolderIds?: string[] })
+    }
+
+    // D171：发布前预览——按同口径范围求值渲染一份简版公开页（真实端是与公开页同一渲染器的完整 HTML；
+    // 版式示意以「演示预览」标注，主题色 / 明暗 / 摘要开关 / 水印开关如实生效）
+    if (method === 'POST' && path === '/nav/preview') {
+        const body = (ctx.body ?? {}) as {
+            title?: string
+            config?: { themeColor?: string; themeMode?: string; showSummary?: boolean; watermark?: boolean }
+            scopeMode?: string
+            folderIds?: string[]
+            excludeFolderIds?: string[]
+        }
+        const esc = (s: string) =>
+            s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+        const accent = /^#[0-9a-fA-F]{6}$/.test(body.config?.themeColor ?? '') ? body.config!.themeColor! : '#4f6ef7'
+        const items = navScopeItems(body)
+        const groups = new Map<string, typeof items>()
+        for (const b of items) {
+            const name = db.folders.find(f => f.id === b.folder_id)?.name ?? '未整理'
+            groups.set(name, [...(groups.get(name) ?? []), b])
+        }
+        const title = body.title?.trim() || '我的导航'
+        const dark = body.config?.themeMode === 'dark'
+        return `<!doctype html>
+<html lang="zh-CN" data-theme="${dark ? 'dark' : 'system'}"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>${esc(title)}</title>
+<style>
+  :root { --bg:#f7f7f8; --text:#222; --muted:#888; --card:#fff; --border:#e5e5e8; --accent:${accent}; }
+  :root[data-theme="dark"] { --bg:#161618; --text:#eee; --muted:#999; --card:#222225; --border:#333; }
+  @media (prefers-color-scheme: dark) { :root[data-theme="system"] { --bg:#161618; --text:#eee; --muted:#999; --card:#222225; --border:#333; } }
+  body { margin:0 auto; max-width:860px; padding:32px 20px; background:var(--bg); color:var(--text); font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+  h1 { font-size:20px; } h2 { font-size:15px; color:var(--accent); margin-top:28px; }
+  ul { list-style:none; padding:0; display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:8px; }
+  li { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:10px 14px; }
+  a { color:inherit; text-decoration:none; font-weight:600; }
+  .host { color:var(--muted); font-size:11px; font-weight:400; margin-left:6px; }
+  .sum { color:var(--muted); font-size:12px; margin:2px 0 0; }
+  footer { color:var(--muted); font-size:12px; margin-top:32px; }
+</style></head><body>
+<h1>${esc(title)}</h1>
+${[...groups.entries()]
+            .map(
+                ([name, arr]) =>
+                    `<h2>${esc(name)}</h2><ul>${arr
+                        .map(
+                            b =>
+                                `<li><a href="${esc(b.url_raw)}">${esc(b.title)}</a><span class="host">${esc(hostOf(b.url_raw))}</span>${
+                                    body.config?.showSummary === false
+                                        ? ''
+                                        : `<p class="sum">演示预览：${esc(hostOf(b.url_raw))} 的卡片与摘要示意</p>`
+                                }</li>`,
+                        )
+                        .join('')}</ul>`,
+            )
+            .join('')}
+${items.length === 0 ? '<p class="sum">当前范围没有可公开的书签。</p>' : ''}
+${body.config?.watermark === false ? '' : '<footer>⚡ 由 <a href="https://github.com/easeyeah/my-favorites">my-favorites</a> 生成（演示预览）</footer>'}
+</body></html>`
     }
 
     if (method === 'POST' && path === '/nav/publish') {

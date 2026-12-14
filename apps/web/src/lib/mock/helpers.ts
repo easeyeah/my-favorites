@@ -166,15 +166,15 @@ export const subtreeIds = (folderId: string): Set<string> => {
 }
 
 /**
- * D170 parity：公开范围统计——与服务端 store.navItemsInScope 同口径。指定目录 = 选中目录的子树；
+ * D170 parity：公开范围求值——与服务端 store.navItemsInScope 同口径。指定目录 = 选中目录的子树；
  * 全部目录 = 不限目录，再剔除收纳盒 / 「私人收藏」/ 排除目录的子树；私密与归档永不公开。
- * 演示桩的发布计数与 /nav/scope/preview 共用这一份（预览的数才对得上发布结果）。
+ * 范围统计（navScopeStats）与发布前预览渲染（/nav/preview，D171）共用这一份。
  */
-export function navScopeStats(scope: {
+export function navScopeItems(scope: {
     scopeMode?: string
     folderIds?: string[]
     excludeFolderIds?: string[]
-}): NavScopePreview {
+}): DemoBookmark[] {
     const custom = scope.scopeMode !== 'all'
     const scopeFolders = new Set((custom ? scope.folderIds ?? [] : []).flatMap(id => [...subtreeIds(id)]))
     const hidden = new Set<string>()
@@ -186,9 +186,18 @@ export function navScopeStats(scope: {
         for (const f of db.folders) if (f.name === PRIVATE_FOLDER_NAME) hideSubtree(f.id)
         for (const id of scope.excludeFolderIds ?? []) hideSubtree(id)
     }
-    const items = db.bookmarks.filter(
+    return db.bookmarks.filter(
         b => !hidden.has(b.folder_id) && (!custom || scopeFolders.has(b.folder_id)) && b.is_private !== 1 && b.status !== 'archived',
     )
+}
+
+/** D170 parity：公开范围统计（发布计数与 /nav/scope/preview 共用，预览的数才对得上发布结果） */
+export function navScopeStats(scope: {
+    scopeMode?: string
+    folderIds?: string[]
+    excludeFolderIds?: string[]
+}): NavScopePreview {
+    const items = navScopeItems(scope)
     const names = new Set(items.map(b => db.folders.find(f => f.id === b.folder_id)?.name ?? '未整理'))
     let sensitiveCount = 0
     for (const b of items) {

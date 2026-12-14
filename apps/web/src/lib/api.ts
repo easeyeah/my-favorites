@@ -21,6 +21,7 @@ export {
     api,
     apiUrl,
     apiDownload,
+    apiPreviewHtml,
     apiRawText,
     privateHeaders,
 } from './api/client'
