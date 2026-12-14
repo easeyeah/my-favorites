@@ -1,4 +1,6 @@
 import { db, nid, type MockCtx } from '../db'
+import { subtreeIds } from '../helpers'
+import type { NavSiteConfig } from '../../api'
 
 export function handleNav(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
     if (method === 'GET' && path === '/nav/sites') return db.sites
@@ -47,37 +49,57 @@ export function handleNav(method: string, path: string, seg: string[], ctx: Mock
 
     // ---------- 导航站 ----------
     if (method === 'POST' && path === '/nav/publish') {
-        const body = (ctx.body ?? {}) as { title: string; template: string; password?: string; folderIds: string[] }
+        const body = (ctx.body ?? {}) as {
+            title: string
+            template: string
+            password?: string
+            folderIds: string[]
+            config?: NavSiteConfig
+        }
         const existing = db.sites[0]
         const slug = existing?.slug ?? nid('s').slice(-8)
+        const revision = (existing?.revision ?? 0) + 1
+        // D169 parity：公开计数递归子目录（真实服务端 navSiteItems 自 D164 起按子树展开，与目录胶囊的 totalCount 同口径）
+        const scopeFolders = new Set((body.folderIds ?? []).flatMap(id => [...subtreeIds(id)]))
         const count = db.bookmarks.filter(
-            b => (body.folderIds ?? []).includes(b.folder_id) && b.is_private !== 1 && b.status !== 'archived',
+            b => scopeFolders.has(b.folder_id) && b.is_private !== 1 && b.status !== 'archived',
         ).length
-        db.sites = [
-            { slug, title: body.title, template: body.template, published: 1, revision: (existing?.revision ?? 0) + 1 },
-        ]
+        db.sites = [{ slug, title: body.title, template: body.template, published: 1, revision }]
         db.siteDetail[slug] = {
             slug,
             title: body.title,
             template: body.template,
             published: 1,
-            revision: (existing?.revision ?? 0) + 1,
-            hasPassword: Boolean(body.password),
+            revision,
+            // D169：与真实服务端同口径——密码留空保持原值；config 随发布一并落库（此前直接丢弃）
+            hasPassword: Boolean(body.password) || db.siteDetail[slug]?.hasPassword === true,
             scope: { folderIds: body.folderIds },
             itemCount: count,
+            ...(body.config ? { config: body.config } : {}),
         }
-        return { slug, url: `/s/${slug}`, itemCount: count, published: true }
+        return { slug, url: `/s/${slug}`, template: body.template, itemCount: count, revision, published: true }
     }
 
     if (method === 'PATCH' && seg[0] === 'nav' && seg[1] === 'sites' && seg.length === 3) {
         const slug = seg[2] ?? ''
-        const body = (ctx.body ?? {}) as { template?: string; config?: Record<string, unknown> }
+        const body = (ctx.body ?? {}) as {
+            title?: string
+            template?: string
+            password?: string
+            config?: Record<string, unknown>
+        }
         const s = db.sites.find(x => x.slug === slug)
-        if (s && body.template) s.template = body.template
-        if (db.siteDetail[slug]) {
-            if (body.template) db.siteDetail[slug].template = body.template
+        const d = db.siteDetail[slug]
+        // D169 parity：标题 / 模板 / 密码 / config 与真实服务端 PATCH 同口径（缺字段保持原值）
+        for (const row of [s, d]) {
+            if (!row) continue
+            if (body.title !== undefined) row.title = body.title
+            if (body.template) row.template = body.template
+        }
+        if (d) {
+            if (body.password) d.hasPassword = true
             // D164：config 整体替换语义与服务端一致（演示桩同口径）
-            if (body.config) db.siteDetail[slug] = { ...db.siteDetail[slug], config: body.config }
+            if (body.config) d.config = body.config
         }
         return { ok: true }
     }
