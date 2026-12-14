@@ -1,10 +1,11 @@
 /**
- * D169 回归锁：导航站设置页的「单一保存」必须真的落库（真服务端 + 真构建产物）。
- * 缘起：演示桩的发布处理此前直接丢弃 config——mock 比真实实现「更宽容」时，组件测试锁不住真实链路；
- * 而这个页面此前没有任何测试覆盖（改主题色后点「保存设置」不生效，就是这样长期存在的）。
- * 锁两件事：① 发布带外观 → 公开页生效；② 只改外观再保存 → 走配置更新，不重新发布（revision 不变）。
+ * 导航站设置页「单一保存 + 公开范围」回归锁（真服务端 + 真构建产物）。
+ * 缘起（D169）：演示桩的发布处理曾直接丢弃 config——mock 比真实实现「更宽容」时组件测试锁不住真实链路。
+ * D170：公开范围默认「全部目录」（只挑不公开的目录），私密 / 归档 / 收纳盒 / 「私人收藏」固定不公开。
+ * 锁四件事：① 全新实例不用挑目录即可发布，「将公开 N 项」与实际公开一致；② 不公开的目录连子树生效；
+ * ③ 指定目录模式可显式选「私人收藏」（现状不变），一个都没选时置灰；④ 只改外观不重新发布。
  */
-import { expect, test, chromium, type Browser } from '@playwright/test'
+import { expect, test, chromium, type Browser, type Page } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
@@ -16,6 +17,18 @@ const BASE = `http://127.0.0.1:${PORT}`
 let server: ChildProcess | null = null
 let browser: Browser
 let dataDir = ''
+let slug = ''
+
+interface SiteDetail {
+    revision: number
+    itemCount: number
+    config: { themeColor?: string; themeMode?: string }
+    scope: { mode: string; folderIds: string[]; bookmarkIds: string[]; excludeFolderIds: string[] }
+}
+
+const detailOf = async (): Promise<SiteDetail> =>
+    (await (await fetch(`${BASE}/api/v1/nav/sites/${slug}`)).json()) as SiteDetail
+const publicHtml = async (): Promise<string> => (await fetch(`${BASE}/s/${slug}`)).text()
 
 async function postJson<T>(path: string, body: unknown): Promise<T> {
     const res = await fetch(`${BASE}${path}`, {
@@ -26,6 +39,18 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     if (!res.ok) throw new Error(`${path} failed: HTTP ${res.status}`)
     return (await res.json()) as T
 }
+
+async function patchJson<T>(path: string, body: unknown): Promise<T> {
+    const res = await fetch(`${BASE}${path}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+    })
+    if (!res.ok) throw new Error(`${path} failed: HTTP ${res.status}`)
+    return (await res.json()) as T
+}
+
+let designId = ''
 
 test.beforeAll(async () => {
     dataDir = mkdtempSync(path.join(os.tmpdir(), 'mf-nav-settings-'))
@@ -54,13 +79,24 @@ test.beforeAll(async () => {
         }
         await new Promise(r => setTimeout(r, 500))
     }
-    // 一个目录、两条书签（全新实例：没有站点，页面从「还没有发布站点」起步）
-    const folder = await postJson<{ id: string }>('/api/v1/folders', { name: '开发' })
-    for (const [url, title] of [
-        ['https://github.com/easeyeah', 'GitHub 主页'],
-        ['https://developer.mozilla.org/zh-CN/', 'MDN 文档'],
-    ]) {
-        await postJson('/api/v1/bookmarks', { url, title, folderId: folder.id })
+    // 全新实例：没有站点。可公开 = 开发 2 条 + 设计 1 条 + 杂项 1 条（命中敏感词表）；另有私密 1 条、
+    // 「私人收藏」里未标私密 1 条——两者都不该进公开范围
+    const mk = (name: string) => postJson<{ id: string }>('/api/v1/folders', { name })
+    const dev = await mk('开发')
+    const design = await mk('设计')
+    const misc = await mk('杂项')
+    const priv = await mk('私人收藏')
+    designId = design.id
+    for (const [folderId, url, title] of [
+        [dev.id, 'https://github.com/easeyeah', 'GitHub 主页'],
+        [dev.id, 'https://developer.mozilla.org/zh-CN/', 'MDN 文档'],
+        [design.id, 'https://figma.com/', '设计灵感条目'],
+        [misc.id, 'https://porn.example/x', '敏感条目'],
+        [priv.id, 'https://private.example/a', '私人收藏未标私密条目'],
+        [dev.id, 'https://secret.example/a', '私密条目'],
+    ] as const) {
+        const bm = await postJson<{ id: string }>('/api/v1/bookmarks', { url, title, folderId })
+        if (title === '私密条目') await patchJson(`/api/v1/bookmarks/${bm.id}`, { isPrivate: true })
     }
     browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
@@ -71,52 +107,124 @@ test.afterAll(async () => {
     if (dataDir) rmSync(dataDir, { recursive: true, force: true })
 })
 
-test('单一保存：发布带外观落库生效；只改外观再保存不重新发布', async ({}, testInfo) => {
-    testInfo.setTimeout(40_000)
+async function openPage(): Promise<Page> {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
     await page.goto(`${BASE}/#nav`)
     await expect(page.getByRole('heading', { name: '导航站' })).toBeVisible()
+    return page
+}
 
-    // 全新实例：没有站点 → 一行提示；未选目录时「发布导航站」置灰并说明原因
-    await expect(page.getByText('还没有发布站点')).toBeVisible()
-    const publishBtn = page.getByRole('button', { name: '发布导航站' })
-    await expect(publishBtn).toBeDisabled()
-    await expect(page.getByText('至少选择一个目录')).toBeVisible()
+/** 打开「选择目录」弹窗并勾选若干目录后点完成 */
+async function pickFolders(page: Page, names: RegExp[]) {
+    await page.getByRole('button', { name: '选择目录' }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    for (const name of names) await dialog.getByRole('option', { name }).click()
+    await dialog.getByRole('button', { name: '完成' }).click()
+    await expect(dialog).toHaveCount(0)
+}
 
-    // 选目录 + 换主题色 → 发布（范围与外观一次保存）
-    await page.getByRole('button', { name: /^开发 · \d+$/ }).click()
-    await page.getByRole('button', { name: '主题色 #0e9384' }).click()
-    await expect(publishBtn).toBeEnabled()
-    await publishBtn.click()
+test.describe.serial('导航站设置页（真服务端）', () => {
+    test('① 全新实例默认「全部目录」：不用挑目录即可发布，公开内容与「将公开 N 项」一致', async ({}, testInfo) => {
+        testInfo.setTimeout(40_000)
+        const page = await openPage()
 
-    // 服务端真落库：config 随发布一并保存，公开页用所选主题色
-    await expect
-        .poll(async () => ((await (await fetch(`${BASE}/api/v1/nav/sites`)).json()) as unknown[]).length)
-        .toBe(1)
-    const sites = (await (await fetch(`${BASE}/api/v1/nav/sites`)).json()) as Array<{ slug: string }>
-    const slug = sites[0]!.slug
-    const detailOf = async () =>
-        (await (await fetch(`${BASE}/api/v1/nav/sites/${slug}`)).json()) as {
-            revision: number
-            config: { themeColor?: string; themeMode?: string }
-        }
-    const published = await detailOf()
-    expect(published.config.themeColor).toBe('#0e9384')
-    expect(await (await fetch(`${BASE}/s/${slug}`)).text()).toContain('--accent: #0e9384')
+        await expect(page.getByText('还没有发布站点')).toBeVisible()
+        await expect(page.getByRole('button', { name: '全部目录', exact: true })).toHaveAttribute('aria-pressed', 'true')
+        // 敏感词表命中的条目被点出来（只提示不拦）
+        await expect(page.getByText(/将公开 4 项书签 · 3 个分组/)).toBeVisible()
+        await expect(page.getByText(/其中 1 条命中敏感词表但未标私密/)).toBeVisible()
 
-    // 状态条出现（徽章与提示条「已发布：公开 N 项」同文，取精确匹配），无改动时按钮置灰「已保存」
-    await expect(page.getByText('已发布', { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+        // 换主题色 → 发布（范围与外观一次保存）
+        await page.getByRole('button', { name: '主题色 #0e9384' }).click()
+        const publishBtn = page.getByRole('button', { name: '发布导航站' })
+        await expect(publishBtn).toBeEnabled()
+        await publishBtn.click()
 
-    // 只改明暗 → 「保存」→ 走配置更新：revision 不变（访客密码凭证不失效），公开页生效
-    await page.getByRole('button', { name: '深色', exact: true }).click()
-    const saveBtn = page.getByRole('button', { name: '保存', exact: true })
-    await expect(saveBtn).toBeEnabled()
-    await saveBtn.click()
-    await expect.poll(async () => (await detailOf()).config.themeMode).toBe('dark')
-    expect((await detailOf()).revision).toBe(published.revision)
-    expect(await (await fetch(`${BASE}/s/${slug}`)).text()).toContain('data-theme="dark"')
-    await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+        await expect
+            .poll(async () => ((await (await fetch(`${BASE}/api/v1/nav/sites`)).json()) as unknown[]).length)
+            .toBe(1)
+        slug = ((await (await fetch(`${BASE}/api/v1/nav/sites`)).json()) as Array<{ slug: string }>)[0]!.slug
 
-    await page.close()
+        // 服务端真落库：范围 = 全部目录、无排除；公开页只有可公开的 4 条
+        const detail = await detailOf()
+        expect(detail.scope).toEqual({ mode: 'all', folderIds: [], bookmarkIds: [], excludeFolderIds: [] })
+        expect(detail.itemCount).toBe(4)
+        expect(detail.config.themeColor).toBe('#0e9384')
+        const html = await publicHtml()
+        for (const title of ['GitHub 主页', 'MDN 文档', '设计灵感条目', '敏感条目']) expect(html).toContain(title)
+        expect(html).not.toContain('私密条目')
+        expect(html).not.toContain('私人收藏未标私密条目')
+        expect(html).toContain('--accent: #0e9384')
+
+        // 状态条出现（徽章与提示条「已发布：公开 N 项」同文，取精确匹配），无改动时按钮置灰「已保存」
+        await expect(page.getByText('已发布', { exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+        await page.close()
+    })
+
+    test('② 不公开的目录：「私人收藏」固定不可勾，勾选目录后保存走发布，公开页随之收敛', async ({}, testInfo) => {
+        testInfo.setTimeout(40_000)
+        const page = await openPage()
+        await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+        const before = await detailOf()
+
+        await page.getByRole('button', { name: '选择目录' }).click()
+        const dialog = page.getByRole('dialog')
+        await expect(dialog.getByRole('option', { name: /私人收藏/ })).toBeDisabled()
+        await expect(dialog.getByText('固定不公开')).toBeVisible()
+        // 搜索按路径筛：输入「设计」只剩一行
+        await dialog.getByRole('textbox', { name: '搜索目录' }).fill('设计')
+        await expect(dialog.getByRole('option')).toHaveCount(1)
+        await dialog.getByRole('button', { name: '完成' }).click()
+        await expect(dialog).toHaveCount(0)
+
+        await pickFolders(page, [/^设计/])
+        await expect(page.getByRole('button', { name: '移除 设计' })).toBeVisible()
+        await expect(page.getByText(/将公开 3 项书签 · 2 个分组/)).toBeVisible()
+        await page.getByRole('button', { name: '保存', exact: true }).click()
+
+        await expect.poll(async () => (await detailOf()).scope.excludeFolderIds).toEqual([designId])
+        expect((await detailOf()).revision).toBeGreaterThan(before.revision)
+        const html = await publicHtml()
+        expect(html).not.toContain('设计灵感条目')
+        expect(html).toContain('GitHub 主页')
+        await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+        await page.close()
+    })
+
+    test('③ 指定目录：一个都没选时置灰；显式选「私人收藏」可发布；只改明暗不重新发布', async ({}, testInfo) => {
+        testInfo.setTimeout(40_000)
+        const page = await openPage()
+        await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+
+        await page.getByRole('button', { name: '指定目录', exact: true }).click()
+        await expect(page.getByText('至少选择一个目录')).toBeVisible()
+        await expect(page.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+
+        await pickFolders(page, [/私人收藏/])
+        await expect(page.getByRole('button', { name: '移除 私人收藏' })).toBeVisible()
+        // 敏感条目离开范围 → 警示行消失
+        await expect(page.getByText(/命中敏感词表/)).toHaveCount(0)
+        await page.getByRole('button', { name: '保存', exact: true }).click()
+
+        await expect.poll(async () => (await detailOf()).scope.mode).toBe('custom')
+        const custom = await detailOf()
+        expect(custom.scope.folderIds.length).toBe(1)
+        const html = await publicHtml()
+        expect(html).toContain('私人收藏未标私密条目')
+        expect(html).not.toContain('GitHub 主页')
+        await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+
+        // 只改明暗 → 「保存」→ 走配置更新：revision 不变（访客密码凭证不失效），公开页生效
+        await page.getByRole('button', { name: '深色', exact: true }).click()
+        const saveBtn = page.getByRole('button', { name: '保存', exact: true })
+        await expect(saveBtn).toBeEnabled()
+        await saveBtn.click()
+        await expect.poll(async () => (await detailOf()).config.themeMode).toBe('dark')
+        expect((await detailOf()).revision).toBe(custom.revision)
+        expect(await publicHtml()).toContain('data-theme="dark"')
+        await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+        await page.close()
+    })
 })
