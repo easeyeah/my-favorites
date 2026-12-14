@@ -2,8 +2,9 @@
  * 导航站设置页「单一保存 + 公开范围」回归锁（真服务端 + 真构建产物）。
  * 缘起（D169）：演示桩的发布处理曾直接丢弃 config——mock 比真实实现「更宽容」时组件测试锁不住真实链路。
  * D170：公开范围默认「全部目录」（只挑不公开的目录），私密 / 归档 / 收纳盒 / 「私人收藏」固定不公开。
- * 锁四件事：① 全新实例不用挑目录即可发布，「将公开 N 项」与实际公开一致；② 不公开的目录连子树生效；
- * ③ 指定目录模式可显式选「私人收藏」（现状不变），一个都没选时置灰；④ 只改外观不重新发布。
+ * D171：发布前预览——表单现值（含未保存的改动）按公开页同一渲染器出页面，新标签页打开。
+ * 锁四件事：① 全新实例不用挑目录即可发布（发布前可预览），「将公开 N 项」与实际公开一致；② 不公开的目录连子树生效、
+ * 未保存的排除在预览里就生效；③ 指定目录模式可显式选「私人收藏」（现状不变），一个都没选时置灰；④ 只改外观不重新发布。
  */
 import { expect, test, chromium, type Browser, type Page } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -124,6 +125,17 @@ async function pickFolders(page: Page, names: RegExp[]) {
     await expect(dialog).toHaveCount(0)
 }
 
+/** 点「预览」→ 等新标签页（blob 渲染）就绪，返回页面内容 */
+async function previewHtml(page: Page): Promise<string> {
+    const popupPromise = page.context().waitForEvent('page')
+    await page.getByRole('button', { name: '预览' }).click()
+    const popup = await popupPromise
+    await popup.waitForLoadState('load')
+    const html = await popup.content()
+    await popup.close()
+    return html
+}
+
 test.describe.serial('导航站设置页（真服务端）', () => {
     test('① 全新实例默认「全部目录」：不用挑目录即可发布，公开内容与「将公开 N 项」一致', async ({}, testInfo) => {
         testInfo.setTimeout(40_000)
@@ -134,6 +146,14 @@ test.describe.serial('导航站设置页（真服务端）', () => {
         // 敏感词表命中的条目被点出来（只提示不拦）
         await expect(page.getByText(/将公开 4 项书签 · 3 个分组/)).toBeVisible()
         await expect(page.getByText(/其中 1 条命中敏感词表但未标私密/)).toBeVisible()
+
+        // D171：还没有站点也能预览——发布前的样子与统计行同口径（默认全部目录，敏感条目被点出但不拦）
+        const early = await previewHtml(page)
+        for (const title of ['GitHub 主页', 'MDN 文档', '设计灵感条目', '敏感条目']) expect(early).toContain(title)
+        expect(early).not.toContain('私密条目')
+        expect(early).not.toContain('私人收藏未标私密条目')
+        expect(early).toContain('--accent: #4f46e5')
+        expect(((await (await fetch(`${BASE}/api/v1/nav/sites`)).json()) as unknown[]).length).toBe(0)
 
         // 换主题色 → 发布（范围与外观一次保存）
         await page.getByRole('button', { name: '主题色 #0e9384' }).click()
@@ -182,6 +202,13 @@ test.describe.serial('导航站设置页（真服务端）', () => {
         await pickFolders(page, [/^设计/])
         await expect(page.getByRole('button', { name: '移除 设计' })).toBeVisible()
         await expect(page.getByText(/将公开 3 项书签 · 2 个分组/)).toBeVisible()
+
+        // D171：未保存的排除在预览里就生效——设计条目消失，其余照旧；站点还没有重新发布
+        const previewed = await previewHtml(page)
+        expect(previewed).not.toContain('设计灵感条目')
+        expect(previewed).toContain('GitHub 主页')
+        expect((await detailOf()).itemCount).toBe(4)
+
         await page.getByRole('button', { name: '保存', exact: true }).click()
 
         await expect.poll(async () => (await detailOf()).scope.excludeFolderIds).toEqual([designId])
