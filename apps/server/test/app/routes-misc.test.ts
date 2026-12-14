@@ -117,12 +117,14 @@ describe('导航站（F4.1/F4.2 + DEV-01）', () => {
         expect(html).not.toContain('VS Code 编辑器')
     })
 
-    it('/nav/data 供 newtab 渲染（收纳盒不出现）', async () => {
+    it('/nav/data 已下线（D171）：410 并指向 /nav/preview（发布前预览与公开页同一渲染实现）', async () => {
         env = makeEnv()
         await seed(env)
-        await env.app.request('/api/v1/inbox/setup', { method: 'POST' })
-        const data = (await (await env.app.request('/api/v1/nav/data')).json()) as { groups: Array<{ name: string }> }
-        expect(data.groups.every(g => g.name !== '📥 收纳盒')).toBe(true)
+        const res = await env.app.request('/api/v1/nav/data')
+        expect(res.status).toBe(410)
+        const body = (await res.json()) as { error: string; hint: string }
+        expect(body.error).toBe('endpoint_removed')
+        expect(body.hint).toContain('/nav/preview')
     })
 })
 

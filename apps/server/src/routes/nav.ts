@@ -1,5 +1,5 @@
 /**
- * 导航站管理面（/api/v1/nav/*）：预览数据、站点化投影（D30/D31）、发布 / 下线 / 站点配置。
+ * 导航站管理面（/api/v1/nav/*）：发布前预览（D171）、站点化投影（D30/D31）、发布 / 下线 / 站点配置。
  * 默认私有：不点发布不公开（DEV-01）。公开范围两种模式（D170）——
  * custom = 显式集合（D23 原语义）；all = 全部目录减去「不公开的目录」。公开渲染在 ./nav-site.ts。
  */
@@ -14,7 +14,9 @@ import {
     NAV_TEMPLATES,
     NAV_SEARCH_ENGINES,
     NAV_THEME_COLOR_RE,
-    type NavData,
+    navDataInScope,
+    renderNavHtml,
+    type NavSiteConfig,
     type NavTemplate,
 } from '../views/nav'
 import { clientKeyOf, type RouteContext } from './context'
@@ -108,30 +110,37 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
     const { store, registry } = ctx
 
     // ---------- F4 导航站（DEV-01：显式发布集合 + 确认计数 + 撤销发布） ----------
-    api.get('/nav/data', c => {
-        // 管理面预览：过滤私密/软归档（与公开渲染同一边界；不提供全库公开渲染）
-        const folders = store.listFolders().filter(f => !f.is_system_inbox)
-        const data: NavData = {
-            title: '我的导航',
-            groups: folders
-                .map(f => ({
-                    name: f.name,
-                    items: store
-                        .listBookmarks({ folderId: f.id, limit: 200 })
-                        .filter(b => b.status !== 'archived' && b.is_private === 0)
-                        .map(b => ({
-                            title: b.title,
-                            url: b.url_raw,
-                            favicon: b.favicon_url,
-                            dead: b.status === 'dead',
-                            summary: (store.getCache(b.id)?.l1_summary as string | null) ?? null,
-                            siteType: b.site_type ?? null,
-                            hasSnapshot: store.hasSnapshot(b.id),
-                        })),
-                }))
-                .filter(g => g.items.length > 0),
+
+    // D171：/nav/data 下线（D114 盘点为零调用方的「预览数据」端点，与公开渲染口径各自为政）——
+    // 发布前预览由 POST /nav/preview 承担：与公开页同一渲染器，不再另供一套会漂移的 JSON 预览数据。
+    api.get('/nav/data', c =>
+        c.json({ error: 'endpoint_removed', hint: '预览请用 POST /nav/preview（与公开页同一渲染实现）' }, 410),
+    )
+
+    /**
+     * D171：发布前预览——表单现值（范围 / 标题 / 模板 / config）按公开页同一渲染器出完整 HTML，
+     * 不落库、不改发布状态，没有站点或未发布也能预览（发布即公开给访客，预览是发布前的确认手段）。
+     * 管理台在新标签页以 blob 渲染：版式与发布页一致；站内搜索结果页与点击上报在预览标签里
+     * 不可达——预览不记点击，符合语义；即时过滤与外搜引擎跳转仍然可用。
+     */
+    api.post('/nav/preview', async c => {
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+        const config = body.config as Record<string, unknown> | undefined
+        if (config !== undefined) {
+            const cfgErr = validateNavConfig(config)
+            if (cfgErr) return c.json({ error: 'invalid_nav_config', hint: cfgErr }, 400)
         }
-        return c.json(data)
+        const parsed = parseNavScope(body)
+        if ('error' in parsed) return c.json({ error: parsed.error, hint: parsed.hint }, 400)
+        const template = NAV_TEMPLATES.includes(body.template as NavTemplate) ? (body.template as NavTemplate) : 'grid'
+        const navCfg = (config ?? {}) as NavSiteConfig
+        const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : '我的导航'
+        // slug 仅作渲染上下文（搜索框 / 锚点条与发布页同形），占位值不出现在页面上
+        const slug = typeof body.slug === 'string' && body.slug && store.getNavSiteFull(body.slug) ? body.slug : 'preview'
+        const data = navDataInScope(store, parsed.scope, slug, title, navCfg)
+        c.header('cache-control', 'no-store')
+        c.header('content-type', 'text/html; charset=utf-8')
+        return c.body(renderNavHtml(data, { watermark: navCfg.watermark !== false, template, config: navCfg }))
     })
 
     // ---------- D30/D31 站点化分析（切片 B：投影可随时重建） ----------

@@ -6,7 +6,7 @@
  * 点击上报脚本 / 主题三态 + themeColor 白名单收口。
  */
 import { isHttpUrl, compareFolderNames } from '@mf/shared'
-import type { Store } from '../db/store'
+import type { NavScope, Store } from '../db/store'
 
 export interface NavItem {
     /** D164：书签 id（点击上报 data-bid 与语义融合回查用；customCards 无 id） */
@@ -111,17 +111,28 @@ function sortGroups(
     return sorted
 }
 
+/** 范围求值条目的公共形状（store.navSiteItems / store.navItemsInScope；公开装配与 D171 预览共用） */
+export interface NavSourceItem {
+    id: string
+    folder_id: string
+    title: string
+    url_raw: string
+    favicon_url: string | null
+    dead: boolean
+    summary: string | null
+    site_type: string | null
+    has_snapshot: boolean
+    added_at: string
+}
+
 /**
- * DEV-01：公开导航数据只来自该站点已发布的范围（store.navSiteItems 已过滤
- * 私密/软归档/归档态，仅元数据 + L1 摘要；D164 起目录选择递归子树；
- * D170 起范围可为「全部目录减去不公开的目录」，收纳盒与「私人收藏」固定不公开）。
- * 不提供绕过站点范围的渲染入口。排序消费站点 config（缺省 natural/alpha）。
+ * 公开数据的装配（分组 / 点击计数 / 排序）——navData（已发布站点）与 navDataInScope（D171 预览）
+ * 共用这一份，预览和发布才不会长成两套口径。
  */
-export function navData(store: Store, slug: string, titleOverride?: string, cfg: NavSiteConfig = {}): NavData {
+function assembleNavData(store: Store, items: readonly NavSourceItem[], title: string, cfg: NavSiteConfig): NavData {
     const folders = new Map(store.listFolders().map(f => [f.id, f]))
-    const items = store.navSiteItems(slug)
     // D136：接真实点击计数（D132 跨面计数同源）——「常用」不再拿前 8 条冒充
-    const clicks = store.bookmarkClickCounts(items.map(i => i.id))
+    const clicks = items.length > 0 ? store.bookmarkClickCounts(items.map(i => i.id)) : new Map<string, number>()
     const groups = new Map<string, NavItem[]>()
     for (const it of items) {
         const name = folders.get(it.folder_id)?.name ?? '未整理'
@@ -141,14 +152,37 @@ export function navData(store: Store, slug: string, titleOverride?: string, cfg:
         groups.set(name, arr)
     }
     return {
-        title: titleOverride ?? '我的导航',
-        slug,
+        title,
         groups: sortGroups(
             [...groups.entries()].filter(([, items]) => items.length > 0).map(([name, items]) => ({ name, items })),
             cfg.groupSort ?? 'natural',
             cfg.itemSort ?? 'alpha',
         ),
     }
+}
+
+/**
+ * DEV-01：公开导航数据只来自该站点已发布的范围（store.navSiteItems 已过滤
+ * 私密/软归档/归档态，仅元数据 + L1 摘要；D164 起目录选择递归子树；
+ * D170 起范围可为「全部目录减去不公开的目录」，收纳盒与「私人收藏」固定不公开）。
+ * 不提供绕过站点范围的渲染入口。排序消费站点 config（缺省 natural/alpha）。
+ */
+export function navData(store: Store, slug: string, titleOverride?: string, cfg: NavSiteConfig = {}): NavData {
+    return { ...assembleNavData(store, store.navSiteItems(slug), titleOverride ?? '我的导航', cfg), slug }
+}
+
+/**
+ * D171：发布前预览的数据装配——与 navData 同一份分组 / 排序 / 点击计数实现，条目来自范围求值
+ * （表单现值）而非已存发布集合。slug 仅作渲染上下文（搜索框、锚点条与发布页同形）。
+ */
+export function navDataInScope(
+    store: Store,
+    scope: NavScope,
+    slug: string,
+    title: string,
+    cfg: NavSiteConfig = {},
+): NavData {
+    return { ...assembleNavData(store, store.navItemsInScope(scope), title, cfg), slug }
 }
 
 const esc = (s: string): string =>
