@@ -439,3 +439,51 @@ describe('D164 D2：home 日期时钟', () => {
         expect(await publicPage(slug)).not.toContain('navclock')
     })
 })
+
+// ---------- D169：发布带 config（管理台单一保存：范围与外观一次落库） ----------
+
+describe('D169：POST /nav/publish 接受 config', () => {
+    it('发布带 config → 落库且公开页生效', async () => {
+        env = makeEnv()
+        const f = await createFolder('开发')
+        await createBookmark('https://pubcfg.example/a', '配置条目', f.id)
+        const res = await post('/api/v1/nav/publish', {
+            title: '一次保存站',
+            folderIds: [f.id],
+            config: { themeMode: 'dark', themeColor: '#059669', itemSort: 'click' },
+        })
+        expect(res.status).toBe(201)
+        const { slug } = (await res.json()) as { slug: string }
+        const html = await publicPage(slug)
+        expect(html).toContain('data-theme="dark"')
+        expect(html).toContain('--accent: #059669')
+        const detail = (await (await env!.app.request(`/api/v1/nav/sites/${slug}`)).json()) as {
+            config: Record<string, unknown>
+        }
+        expect(detail.config.itemSort).toBe('click')
+    })
+
+    it('发布带非法 config → 400 invalid_nav_config，不留站点壳', async () => {
+        env = makeEnv()
+        const f = await createFolder('开发')
+        await createBookmark('https://badcfg.example/a', '坏配置条目', f.id)
+        const res = await post('/api/v1/nav/publish', { folderIds: [f.id], config: { groupSort: 'random' } })
+        expect(res.status).toBe(400)
+        const body = (await res.json()) as { error: string; hint: string }
+        expect(body.error).toBe('invalid_nav_config')
+        expect(body.hint).toContain('groupSort')
+        expect(env!.store.navSites()).toHaveLength(0)
+    })
+
+    it('config 非对象（发布与 PATCH 两条写入口同闸）→ 400，原配置不变', async () => {
+        env = makeEnv()
+        const f = await createFolder('开发')
+        await createBookmark('https://objcfg.example/a', '对象配置条目', f.id)
+        const { slug } = await publishSite({ folderIds: [f.id] })
+        const republish = await post('/api/v1/nav/publish', { slug, folderIds: [f.id], config: 'not-an-object' })
+        expect(republish.status).toBe(400)
+        const patched = await patchSite(slug, { config: ['not', 'an', 'object'] })
+        expect(patched.status).toBe(400)
+        expect(env!.store.getNavSiteConfig(slug)).toEqual({})
+    })
+})

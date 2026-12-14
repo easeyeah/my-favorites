@@ -22,6 +22,8 @@ import { clientKeyOf, type RouteContext } from './context'
  * 已知键按枚举/布尔校验，未知键忽略（向前兼容 F4.9 模板 DSL）；customCards 同 here 校验。
  */
 function validateNavConfig(config: Record<string, unknown>): string | null {
+    // D169：非对象（字符串/数组/null）同样拒绝——否则整包原样落库，读侧拿到非对象 config
+    if (typeof config !== 'object' || config === null || Array.isArray(config)) return 'config 需为对象'
     const themeColor = config.themeColor
     if (
         themeColor !== undefined &&
@@ -138,6 +140,8 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
     /**
      * 发布（新建或更新）。默认私有：必须显式提供 folderIds/bookmarkIds 至少一项。
      * 返回 itemCount（“将公开 N 项”确认页数据源）；仅元数据/摘要进入公开响应。
+     * D169：可带 config（管理台单一保存——发布范围与外观一次落库，不再分两次请求）；
+     * 校验前置在建站壳之前，非法 config 不留任何痕迹。
      */
     api.post('/nav/publish', async c => {
         const body = (await c.req.json().catch(() => ({}))) as {
@@ -147,6 +151,11 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
             password?: string | null
             folderIds?: string[]
             bookmarkIds?: string[]
+            config?: Record<string, unknown>
+        }
+        if (body.config !== undefined) {
+            const cfgErr = validateNavConfig(body.config)
+            if (cfgErr) return c.json({ error: 'invalid_nav_config', hint: cfgErr }, 400)
         }
         const template = NAV_TEMPLATES.includes(body.template as NavTemplate) ? (body.template as NavTemplate) : 'grid'
         const passwordHash =
@@ -172,6 +181,7 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
                     passwordHash,
                 },
             )
+            if (body.config !== undefined) store.setNavSiteConfig(slug, body.config)
             const site = store.getNavSiteFull(slug)!
             store.audit('nav.published', `发布导航站 /s/${slug}（公开 ${itemCount} 项）`, clientKeyOf(c))
             // D67：登记 slug → 数据属主（云端 /s/:slug 借此路由到用户库；自建恒 self）
