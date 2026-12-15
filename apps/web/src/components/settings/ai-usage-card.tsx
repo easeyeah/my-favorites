@@ -160,7 +160,6 @@ export function AiUsageCard() {
                 </div>
                 <Btn
                     size="xs"
-                    variant="outline"
                     disabled={refreshing || loading}
                     onClick={() => void refreshPrices()}
                     className="ml-auto"
