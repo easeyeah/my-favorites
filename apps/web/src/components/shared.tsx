@@ -44,6 +44,7 @@ export function NumberedPagination({
     onPageChange,
     disabled = false,
     label = '列表分页',
+    className,
 }: {
     page: number
     total: number
@@ -51,6 +52,8 @@ export function NumberedPagination({
     onPageChange: (page: number) => void
     disabled?: boolean
     label?: string
+    /** 与所在列表行盒同缩进时传入（如 mx-1）——分页边缘跟着列表内缩，避免比列表更宽 */
+    className?: string
 }) {
     const pages = Math.max(1, Math.ceil(total / pageSize))
     const current = Math.max(1, Math.min(page, pages))
@@ -58,7 +61,7 @@ export function NumberedPagination({
         .filter(n => n >= 1 && n <= pages)
         .sort((a, b) => a - b)
     return (
-        <nav aria-label={label} className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label={label} className={cn('mt-4 flex flex-wrap items-center justify-between gap-3', className)}>
             <span className="text-muted-foreground text-xs" aria-live="polite">
                 共 {total} 条 · 第 {current} / {pages} 页 · 每页 {pageSize} 条
             </span>
@@ -126,7 +129,8 @@ export function PageHeader({
                 </h2>
                 {sub && <p className="text-muted-foreground mt-1 text-[13px]">{sub}</p>}
             </div>
-            {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
+            {/* ml-auto：窄栏放不下换行时，动作区仍贴右（justify-between 对折行次行无效） */}
+            {right && <div className="ml-auto flex flex-wrap items-center gap-2">{right}</div>}
         </div>
     )
 }
@@ -455,17 +459,33 @@ export function libraryAge(iso: string | null | undefined): string {
     return `${years} 年`
 }
 
+/** 本地日历日期差（天）：都取当天零点比较——跨午夜 / 月末 / 跨年都以日历差计，与时长无关 */
+export function calendarDayDiff(from: Date, to: Date): number {
+    const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+    return Math.round((startOfDay(to) - startOfDay(from)) / 86_400_000)
+}
+
+/**
+ * 相对时间（管理台唯一实现，各页复用——资料页此前的本地副本把毫秒/分钟换算写错，
+ * 1–24 小时全部显示「0 天前」）。规则（R6 复审口径）：**同一自然日**保留分钟 / 小时精度
+ * （刚刚 / N 分钟前 / N 小时前）；**跨自然日**按本地日历日期显示「昨天」（差 1 天）、
+ * 「N 天前」（2–29 天）、绝对日期（≥30 天）——跨午夜 / 月末 / 跨年都以日历差计，
+ * 与经过时长无关（昨晚 23:00 的条目今天看是「昨天」而不是「16 小时前」）。
+ * 未来时间与无效值安全降级：未来按「刚刚」，解析失败原样展示，空值「—」。
+ */
 export function timeAgo(iso: string | null | undefined): string {
     if (!iso) return '—'
     const t = Date.parse(iso)
     if (Number.isNaN(t)) return iso
-    const diff = Date.now() - t
-    const m = Math.floor(diff / 60_000)
-    if (m < 1) return '刚刚'
-    if (m < 60) return `${m} 分钟前`
-    const h = Math.floor(m / 60)
-    if (h < 24) return `${h} 小时前`
-    const days = Math.floor(h / 24)
+    const days = calendarDayDiff(new Date(t), new Date())
+    if (days <= 0) {
+        // 同一自然日（含未来）：保留分钟 / 小时精度
+        const m = Math.floor((Date.now() - t) / 60_000)
+        if (m < 1) return '刚刚'
+        if (m < 60) return `${m} 分钟前`
+        return `${Math.floor(m / 60)} 小时前`
+    }
+    if (days === 1) return '昨天'
     if (days < 30) return `${days} 天前`
     return iso.slice(0, 10)
 }

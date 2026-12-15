@@ -27,3 +27,86 @@
 }
 
 /* 页签制已取消（2026-11-20 单面化）：.ptabs/.ptab 样式随之删除 */
+
+/* ── AI 识别仪式感（D144 后续）：流光文字 + 呼吸星芒 + 骨架微光 ──
+ * 高级感 = 克制：不用转圈 spinner、不用闪烁彩边；一条流光渐变文案 + 两枚错拍星芒 + 三根等待
+ * 内容「长出来」的骨架条，明示 AI 正在读页面，随后候选区无缝替换。 */
+@keyframes ai-flow {
+    to {
+        background-position: -200% center;
+    }
+}
+.ai-flow {
+    background: linear-gradient(100deg, #007aff 0%, #6d5cff 30%, #b44dff 50%, #6d5cff 70%, #007aff 100%);
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: ai-flow 2.6s linear infinite;
+}
+@keyframes ai-breathe {
+    0%,
+    100% {
+        opacity: 0.3;
+        transform: scale(0.7);
+    }
+    50% {
+        opacity: 1;
+        transform: scale(1.15);
+    }
+}
+.ai-spark {
+    display: inline-block;
+    color: #6d5cff;
+    animation: ai-breathe 1.6s ease-in-out infinite;
+}
+/* 骨架条：底为静默浅灰，一道斜向高光周期性扫过（微光节奏自上而下错拍） */
+@keyframes mf-sweep {
+    to {
+        transform: translateX(100%);
+    }
+}
+.mf-skel {
+    position: relative;
+    overflow: hidden;
+    background: rgb(120 120 128 / 0.09);
+}
+.mf-skel::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.75), transparent);
+    transform: translateX(-100%);
+    animation: mf-sweep 1.6s ease-in-out infinite;
+}
+.mf-skel-stack > :nth-child(2)::after {
+    animation-delay: 0.2s;
+}
+.mf-skel-stack > :nth-child(3)::after {
+    animation-delay: 0.4s;
+}
+@media (prefers-color-scheme: dark) {
+    .mf-skel {
+        background: rgb(228 228 231 / 0.08);
+    }
+    .mf-skel::after {
+        background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.14), transparent);
+    }
+    .ai-spark {
+        color: #8e7bff;
+    }
+}
+/* 动效可关闭：系统要求减弱动效时保留构图、去掉全部动画 */
+@media (prefers-reduced-motion: reduce) {
+    .ai-flow,
+    .ai-spark,
+    .mf-skel::after {
+        animation: none;
+    }
+    .ai-spark {
+        opacity: 0.85;
+    }
+    .mf-skel::after {
+        display: none;
+    }
+}

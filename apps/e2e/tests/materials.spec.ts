@@ -41,6 +41,19 @@ test.beforeAll(async () => {
                 result = { results: items.map(it => ({ index: it.index, material: true, confidence: 0.9 })) }
             } else if (system.includes('摘要助手')) {
                 result = { summary: '端到端摘要', tags: ['端到端'], keywords: [], category: ['技术开发'] }
+            } else if (system.includes('正文提纯助手')) {
+                // D162 提纯桩：延迟 1.2s 让「AI 提纯中」等待页可被断言；输出 = 去噪核心文本
+                const raw = payload.messages?.find(m => m.role === 'user')?.content ?? ''
+                setTimeout(() => {
+                    const cleaned = `核心内容（AI 提纯）：${raw.slice(0, 120)}——以上已去除导航/页脚噪音。`
+                    res.writeHead(200, { 'content-type': 'application/json' })
+                    res.end(JSON.stringify({
+                        id: `mock-clean-${Date.now()}`, object: 'chat.completion', model: 'mock-chat',
+                        choices: [{ message: { role: 'assistant', content: cleaned }, finish_reason: 'stop' }],
+                        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+                    }))
+                }, 1200)
+                return
             }
             res.writeHead(200, { 'content-type': 'application/json' })
             res.end(
@@ -150,24 +163,45 @@ test('资料库行式列表 + 类型筛选（计数 chips）', async () => {
     await page.close()
 })
 
-test('行内导出 Markdown（front-matter + 全文）', async () => {
+test('行内查看 Markdown（D160）：新页签渲染文档 + 下载 .md / 打印存 PDF', async () => {
     const page = await browser.newPage()
     await page.goto(`${BASE}/#materials`)
     await page.waitForLoadState('domcontentloaded')
     const articleRow = row(page, '一篇深度文章')
     await expect(articleRow).toBeVisible({ timeout: 15_000 })
 
-    const download = page.waitForEvent('download')
-    await articleRow.getByTitle('导出 Markdown').click()
-    const dl = await download
-    const stream = await dl.createReadStream()
+    // 查看文档：新页签 blob + 工具栏（下载 Markdown / 打印存 PDF）+ 渲染后的全文在场
+    const popupPromise = page.waitForEvent('popup')
+    await articleRow.getByTitle('查看 Markdown').click()
+    const preview = await popupPromise
+    // D161：新页签打开服务端真实 URL（/materials/<id>/view?签名查询），不再是 blob:
+    await preview.waitForURL(/\/materials\/[\w-]+\/view$/, { timeout: 30_000 })
+    await preview.waitForLoadState('load')
+
+    // D162：首次打开 = 「AI 正在提纯正文」等待页（提纯桩延迟 1.2s，处理状态必须视觉可见），
+    // 完成后同页签自动刷新为干净核心内容版（含「已 AI 提纯」标识）
+    await expect(preview.getByText('AI 正在提纯正文')).toBeVisible({ timeout: 10_000 })
+    await expect(preview.getByText('已 AI 提纯')).toBeVisible({ timeout: 20_000 })
+    const body = await preview.locator('body').innerText()
+    expect(body).toContain('一篇深度文章')
+    expect(body).toContain('核心内容（AI 提纯）')
+    expect(body).toContain('以上已去除导航/页脚噪音') // 提纯结果在场（桩内嵌原文片段，故不断言原文缺失）
+    expect(body).toContain('原文：')
+    await expect(preview.getByRole('link', { name: '下载 Markdown' })).toBeVisible()
+    await expect(preview.getByRole('button', { name: '打印 / 存为 PDF' })).toBeVisible()
+
+    // 工具栏 .md 下载：front-matter + 全文
+    const dlPromise = preview.waitForEvent('download')
+    await preview.getByRole('link', { name: '下载 Markdown' }).click()
+    const dl = await dlPromise
+    expect(dl.suggestedFilename()).toBe('一篇深度文章.md')
     const chunks: Buffer[] = []
-    for await (const c of stream) chunks.push(c as Buffer)
+    for await (const c of (await dl.createReadStream()) as unknown as AsyncIterable<Buffer>) chunks.push(c)
     const md = Buffer.concat(chunks).toString('utf8')
     expect(md.startsWith('---')).toBe(true)
-    expect(md).toContain('一篇深度文章')
     expect(md).toContain('https://materials.example/blog/deep-dive')
-    expect(md).toContain('资料库端到端验证正文。')
+    expect(md).toContain('核心内容（AI 提纯）')
+    await preview.close()
     await page.close()
 })
 
@@ -187,5 +221,52 @@ test('移出资料库：行消失且书签仍在库', async () => {
     await expect(page.locator('[data-bid]').filter({ hasText: '一张直链图片' }).first()).toBeVisible({
         timeout: 15_000,
     })
+    await page.close()
+})
+
+test('知识库导出（D158/D160）：zip 直下（唯一形态）+ 模块开关门控', async () => {
+    const page = await browser.newPage()
+    await page.goto(`${BASE}/#materials`)
+    await page.waitForLoadState('domcontentloaded')
+    const exportBtn = page.getByRole('button', { name: '导出知识库' })
+    await expect(exportBtn).toBeVisible({ timeout: 15_000 })
+
+    // 弹窗只有范围选择（D160 撤掉方式/预览；在线查看收口在行内「查看 Markdown」）；唯一形态 = zip 直下
+    await exportBtn.click()
+    await expect(page.getByText('当前筛选')).toBeVisible()
+    await expect(page.getByText('在线预览')).toHaveCount(0)
+    const dlPromise = page.waitForEvent('download')
+    await page.getByRole('button', { name: '下载压缩包' }).click()
+    const dl = await dlPromise
+    expect(dl.suggestedFilename()).toMatch(/^materials-kb-\d{8}\.zip$/)
+    const chunks: Buffer[] = []
+    for await (const c of (await dl.createReadStream()) as unknown as AsyncIterable<Buffer>) chunks.push(c)
+    const zip = Buffer.concat(chunks)
+    expect(zip.subarray(0, 2).toString('latin1')).toBe('PK')
+    expect(zip.toString('latin1')).toContain('index.md')
+
+    // 模块门控：设置 → 功能模块 → 关闭「知识库导出」→ 资料页入口消失（数据与资料页签不受影响）
+    await page.goto(`${BASE}/#settings/modules`)
+    await page.waitForLoadState('domcontentloaded')
+    const kbSwitch = page.getByRole('switch', { name: '知识库导出' })
+    await expect(kbSwitch).toBeVisible({ timeout: 15_000 })
+    await expect(kbSwitch).toHaveAttribute('aria-checked', 'true')
+    await kbSwitch.click()
+    await expect(kbSwitch).toHaveAttribute('aria-checked', 'false')
+    // 账号级落库（D127）后重新加载，开关态保持
+    await page.reload()
+    await expect(page.getByRole('switch', { name: '知识库导出' })).toHaveAttribute('aria-checked', 'false', {
+        timeout: 15_000,
+    })
+    await page.goto(`${BASE}/#materials`)
+    await page.waitForLoadState('domcontentloaded')
+    await expect(page.getByRole('button', { name: '导出知识库' })).toHaveCount(0)
+    await expect(row(page, '一篇深度文章')).toBeVisible({ timeout: 15_000 }) // 资料页本体不受插件开关影响
+
+    // 恢复默认开（同文件其他用例与重跑稳定性）
+    await page.goto(`${BASE}/#settings/modules`)
+    await page.waitForLoadState('domcontentloaded')
+    await page.getByRole('switch', { name: '知识库导出' }).click()
+    await expect(page.getByRole('switch', { name: '知识库导出' })).toHaveAttribute('aria-checked', 'true')
     await page.close()
 })

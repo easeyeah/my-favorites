@@ -5,7 +5,8 @@
 import type { Hono } from 'hono'
 import { canonicalizeUrl, INBOX_FOLDER_TITLE } from '@mf/shared'
 import type { Store } from '../db/store'
-import { dispatchWebhooks } from '../services/hooks'
+import { mergeFolders } from '../services/folders/merge'
+import { runSynonymPatrol } from '../services/folders/synonym-patrol'
 import { clientKeyOf, privateVisible, type RouteContext } from './context'
 
 export function mountBookmarks(api: Hono, ctx: RouteContext): void {
@@ -16,6 +17,31 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
 
     // 目录树 + 计数聚合（服务端 GROUP BY，客户端不拉全量数数）
     api.get('/folders/tree', c => c.json(store.folderTree(!privateVisible(c))))
+
+    // ---------- D156 分类池膨胀治理（合并建议 + 显式合并） ----------
+    // 注意：静态段必须注册在 /folders/:id 之前（本文件后续才有 :id 路由）
+    api.get('/folders/synonym-suggestions', c => c.json({ suggestions: store.listFolderMergeSuggestions() }))
+
+    // 手动触发一轮体检（?mock / 排障 / 用户点「重新体检」都走这里；幂等可重跑）
+    // 静态段「scan」必须先于「:id/dismiss」注册（同一后缀两段，显式排序防歧义）
+    api.post('/folders/synonym-suggestions/scan', c => {
+        const r = runSynonymPatrol(store)
+        return c.json({ ok: true, ...r, suggestions: store.listFolderMergeSuggestions() })
+    })
+
+    api.post('/folders/synonym-suggestions/:id/dismiss', c => {
+        const ok = store.dismissFolderMergeSuggestion(c.req.param('id'))
+        if (!ok) return c.json({ error: 'not_found', hint: '建议不存在或已处理。' }, 404)
+        return c.json({ ok: true })
+    })
+
+    // 合并（用户显式确认；永不自动）：同事务写版本，撤销走 /organize/rollback
+    api.post('/folders/merge', async c => {
+        const body = (await c.req.json().catch(() => ({}))) as { fromFolderId?: string; toFolderId?: string }
+        const r = mergeFolders(store, body)
+        if (!r.ok) return c.json({ error: r.error, hint: r.hint }, r.status)
+        return c.json(r)
+    })
 
     // 按 URL 精确查重（索引命中 O(1)，替代拉列表遍历）
     api.get('/bookmarks/by-url', c => {
@@ -184,18 +210,9 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
                 source: 'extension',
             })
         }
-        // D33 出站 Hook（异步不阻塞；隐私命中永不外发）
-        dispatchWebhooks(store, 'bookmark.added', {
-            bookmarkId: bm.id,
-            url: body.url,
-            title: bm.title,
-            bookmark: { title: bm.title, folder: store.getFolder(folderId)?.name ?? null },
-        })
-        // D61 资料库：视频/图片凭 URL 形态即时入库（文章等捕获到全文后再显性化）
-        if (!store.getMaterialCandidate(bm.id)) {
-            if (pipeline.syncMode) await pipeline.materialize(bm.id)
-            else void pipeline.materialize(bm.id)
-        }
+        // D143 A2：创建后置动作收口 pipeline 单点（webhook + 媒体物化 + 无扩展捕获触发）——
+        // 与 MCP bookmarks_add 共用，路由层不再内联任何后置逻辑。
+        await pipeline.onBookmarkCreated(bm)
         return c.json({ ...bm, suggest }, 201)
     })
 

@@ -155,7 +155,7 @@ async function openAdmin(ctx: BrowserContext): Promise<Page> {
     return page
 }
 
-const tree = (page: Page) => page.locator('.scroll-slim').first()
+const tree = (page: Page) => page.getByRole('region', { name: '书签目录' })
 const treeBtn = (page: Page, name: string) => tree(page).locator('button').filter({ hasText: name }).first()
 const rows = (page: Page) => page.locator('li[data-bid]')
 const rowByTitle = (page: Page, title: string) => rows(page).filter({ hasText: title })
@@ -291,7 +291,7 @@ test('D82 行级收敛：删除/新增/改名/移动 + 时效 + 无请求风暴'
     )
     let listRequests = 0
     const counter = (req: { url: () => string }) => {
-        if (req.url().includes('/api/v1/bookmarks?')) listRequests++
+        if (req.url().includes('/api/v1/bookmarks/page?')) listRequests++
     }
     admin.on('request', counter)
     for (let i = 0; i < 4; i++) {
@@ -311,6 +311,7 @@ test('D82 行级收敛：删除/新增/改名/移动 + 时效 + 无请求风暴'
     )
     admin.off('request', counter)
     console.log(`[live-timing] 4 连增期间列表请求数=${listRequests}`)
+    expect(listRequests).toBeGreaterThan(0)
     expect(listRequests).toBeLessThanOrEqual(15) // 未合并时 SSE 叠加 + 多页窗口会远超此数
     await expect(subtitle(admin)).toContainText('6 条')
 
@@ -726,7 +727,7 @@ test('D82 连接恢复：SSE 断线重连补齐 / HTTP 失败保留旧列表 / �
     )
     // 只延迟首个列表请求（命中即撤路由，后续请求正常）；continue 容错——
     // 延迟期间页面可能已有并行刷新请求落地，被取消的旧请求 continue 会抛 already handled
-    const firstListRe = /\/api\/v1\/bookmarks\?/
+    const firstListRe = /\/api\/v1\/bookmarks\/page\?/
     await admin2.route(firstListRe, async route => {
         await admin2.unroute(firstListRe)
         await new Promise(r => setTimeout(r, 1800))
@@ -747,7 +748,7 @@ test('D82 连接恢复：SSE 断线重连补齐 / HTTP 失败保留旧列表 / �
         15_000,
         150,
     )
-    await admin2.unroute(/\/api\/v1\/bookmarks\?/)
+    await admin2.unroute(firstListRe)
 
     await page.locator('#sync-master').uncheck()
     await page.waitForTimeout(600)

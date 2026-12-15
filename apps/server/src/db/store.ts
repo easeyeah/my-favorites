@@ -113,6 +113,8 @@ export interface Store {
         acc: { folders: number; bookmarks: number },
     ): void
     getBookmark(id: string): BookmarkRow | undefined
+    /** D173：版本投影批量预载，禁止投影循环内逐条 getBookmark */
+    getBookmarksByIds(ids: string[]): Map<string, BookmarkRow>
     findByCanonical(urlCanonical: string): BookmarkRow | undefined
     createBookmark(input: {
         folderId: string
@@ -332,7 +334,7 @@ export interface Store {
     materialsMissingCategory(limit?: number): Array<{ id: string; bookmark_id: string }>
     getMaterialByBookmark(bookmarkId: string): { id: string } | undefined
     getActiveMaterialByBookmark(bookmarkId: string): { id: string } | undefined
-    countMaterials(): { total: number; article: number; video: number; image: number }
+    countMaterials(includePrivate?: boolean): { total: number; article: number; video: number; image: number }
     dismissMaterial(id: string): boolean
     setMaterialCover(id: string, cover: { mime: string; size: number; url: string; relPath: string }): void
     getMaterialCoverPath(id: string): { relPath: string; mime: string } | undefined
@@ -378,6 +380,8 @@ export interface Store {
               reverts_version_id: string | null
               label: string | null
               task_id: string | null
+              task_batch: number | null
+              created_at: string
           }
         | undefined
     getVersionBySession(sessionId: string): { id: string; actions: unknown[]; reverted: number } | undefined
@@ -396,6 +400,7 @@ export interface Store {
         label: string | null
         task_id: string | null
         task_batch: number | null
+        actions: unknown[]
     }>
     getIdempotent(key: string): unknown | undefined
     saveIdempotent(key: string, result: unknown): void

@@ -31,6 +31,62 @@ export const VIRTUAL_BOOKMARK_ROOT_TITLES: ReadonlySet<string> = new Set([
     'Other favorites',
 ])
 
+/**
+ * D145 导入范围：第一层书签容器树别分类。bar = 收藏夹栏/书签栏（含旧「链接」与
+ * Edge「收藏夹」），other = 其他收藏夹/移动收藏夹容器。Chromium 标准根 id（1/2/3）优先，
+ * 标题本地化变体兜底；无法归类返回 null（仅「全部」范围包含）。
+ * 只对第一层容器生效——深层同名目录是否虚拟根仍由 isVirtualBookmarkRootTitle（D55）判定。
+ */
+export type BookmarkRootScope = 'bar' | 'other'
+
+const BAR_ROOT_TITLES: ReadonlySet<string> = new Set([
+    '书签栏',
+    '收藏夹栏',
+    '收藏夹',
+    '书签工具栏',
+    '链接',
+    'Bookmarks Bar',
+    'Bookmarks Toolbar',
+    'Bookmarks',
+    'Favorites Bar',
+    'Favorites',
+    'Links',
+])
+const OTHER_ROOT_TITLES: ReadonlySet<string> = new Set([
+    '其他书签',
+    '其他收藏夹',
+    '移动书签',
+    '手机书签',
+    'Other bookmarks',
+    'Other favorites',
+    'Mobile Bookmarks',
+    'Mobile favorites',
+])
+
+export function classifyBookmarkRoot(node: { id?: string; title?: string }): BookmarkRootScope | null {
+    if (node.id === '1') return 'bar' // Chromium 标准根：1=收藏夹栏 2=其他 3=移动
+    if (node.id === '2' || node.id === '3') return 'other'
+    const title = (node.title ?? '').trim()
+    if (BAR_ROOT_TITLES.has(title)) return 'bar'
+    if (OTHER_ROOT_TITLES.has(title)) return 'other'
+    return null
+}
+
+/**
+ * Netscape/ingest 条目按范围过滤：folderPath[0] = 剥虚拟根之前的第一层容器名。
+ * 无容器条目（裸链接）只在 all 范围保留——收窄范围时无法证明归属，宁缺毋滥。
+ */
+export function filterItemsByRootScope<T extends { folderPath: string[] }>(
+    items: readonly T[],
+    scope: 'all' | BookmarkRootScope,
+): T[] {
+    if (scope === 'all') return [...items]
+    return items.filter(it => {
+        const first = it.folderPath[0]
+        return first !== undefined && classifyBookmarkRoot({ title: first }) === scope
+    })
+}
+
 export function isVirtualBookmarkRootTitle(title: string | undefined, depth: number): boolean {
     return depth === 0 && VIRTUAL_BOOKMARK_ROOT_TITLES.has((title ?? '').trim())
 }
@@ -92,8 +148,19 @@ export const bookmarkIngestItem = z.object({
     url: z.string().min(1),
     title: z.string().min(1).max(512),
     folderPath: z.array(z.string().max(256)).max(16).default([]),
+    // D152：只含 folderPath 对应的真实目录，平台根 1/2/3 不进入此链。
+    root: z.enum(['bar', 'other']).optional(),
+    browserFolderIds: z.array(z.string().min(1).max(64)).max(16).optional(),
     addedAt: z.string().datetime().optional(),
     browserId: z.string().min(1).max(64).optional(),
+}).superRefine((item, ctx) => {
+    if (item.browserFolderIds === undefined) return // 旧调用/文件导入不伪造来源身份。
+    if (item.browserFolderIds.length !== item.folderPath.length) {
+        ctx.addIssue({ code: 'custom', path: ['browserFolderIds'], message: 'browserFolderIds must align with folderPath' })
+    }
+    if (item.root === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['root'], message: 'root is required with browserFolderIds' })
+    }
 })
 
 export const ingestRequest = z.object({

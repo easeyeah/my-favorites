@@ -113,7 +113,8 @@ const TAB_MODULE: Partial<Record<TabKey, ModuleId>> = {
 
 function RoutePages() {
     const { tab } = useRoute()
-    const { modules } = useShell()
+    const { modules, cfg, currentUser } = useShell()
+    const account = JSON.stringify([cfg.serverUrl, currentUser?.userId])
     const need = TAB_MODULE[tab]
     if (need && !modules[need]) {
         const def = MODULES.find(m => m.id === need)
@@ -135,11 +136,11 @@ function RoutePages() {
     // 兜底：未注册页签（如已回滚的独立 #inbox）落回概览，杜绝白屏死路由
     return (
         <>
-            {tab === 'bookmarks' && <Library />}
+            {tab === 'bookmarks' && <Library key={account} />}
             {tab === 'materials' && <Materials />}
             {tab === 'nav' && <NavSites />}
             {tab === 'settings' && <Settings />}
-            {(tab === 'overview' || !['bookmarks', 'materials', 'nav', 'settings'].includes(tab)) && <Overview />}
+            {(tab === 'overview' || !['bookmarks', 'materials', 'nav', 'settings'].includes(tab)) && <Overview key={account} />}
         </>
     )
 }

@@ -18,14 +18,20 @@ export const NAV_ACCESS_COOKIE = (slug: string): string => `mf_nav_${slug}`
  * HMAC 密钥（D67：部署级状态 → registry 主库承载）。
  * 云端形态下签发（/s/:slug/auth 无用户上下文）与验证（/s/:slug 带站点属主上下文）
  * 必须用同一把密钥，不能随用户库走。
+ * D161：改名导出为部署级共享密钥——资料查看链接签名（security/material-view.ts）复用同一把，
+ * 不另起第二把部署级密钥。
  */
-function hmacSecret(store: Store, registry: Registry): string {
+export function deploymentHmacSecret(store: Store, registry: Registry): string {
     const key = registry.getSetting('nav_cookie_secret')
     if (key) return key
     // 首次生成并持久化（重启后已发凭证不失效；不写日志/不下发前端）
     const generated = randomBytes(32).toString('hex')
     registry.setSetting('nav_cookie_secret', generated)
     return generated
+}
+
+function hmacSecret(store: Store, registry: Registry): string {
+    return deploymentHmacSecret(store, registry)
 }
 
 export function signNavAccess(store: Store, registry: Registry, slug: string, revision: number): string {

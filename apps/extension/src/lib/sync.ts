@@ -21,8 +21,21 @@
 import { browser } from 'wxt/browser'
 import { INBOX_FOLDER_TITLE, isVirtualBookmarkRootTitle } from '@mf/shared'
 import { api, getConfig, saveConfig } from './api'
-import { getDeviceId, pruneEmptyMirrorFolders } from './device'
-import { withBrowserExecutor } from './executor'
+import { getDeviceId, pruneEmptyMirrorFolders, reportDeviceSyncState } from './device'
+import { drainBrowserExecutor, withBrowserExecutor } from './executor'
+import {
+    assertBrowserWritePause,
+    assertBrowserWritesAllowed,
+    assertConnectionIdentity,
+    beginBrowserWritePause,
+    BROWSER_WRITE_PAUSE_TIMEOUT_MS,
+    drainBrowserWriteActivities,
+    isBrowserWritePaused,
+    isBrowserWritePausedError,
+    setFavoritesSyncFlag,
+    waitForBrowserWriteStep,
+    type ConnectionIdentity,
+} from './browser-write-pause'
 import {
     AMBIGUOUS_FOLDER_COPIES,
     ambiguousBookmarkCopies,
@@ -1286,7 +1299,7 @@ async function doRebuild(mode: 'fresh' | 'recover'): Promise<SyncInfo> {
         [OUTBOX_KEY]: outbox,
         [REJECTED_KEY]: rejected,
         syncCursor: S.watermark,
-        favoritesSync: true,
+        // 开关只由显式控制入口写；在途 rebuild 收尾不得把用户刚关闭的同步重新打开（D151）。
         mfSyncLastError: info.state === 'error' ? info.error : outbox.length > 0 ? (info.error ?? null) : null,
     })
     console.log(
@@ -1687,7 +1700,8 @@ async function eventLoop(signal: AbortSignal): Promise<void> {
     let backoff = 5000
     while (!signal.aborted) {
         try {
-            const { serverUrl, token } = await getConfig()
+            const { serverUrl, token, favoritesSync } = await getConfig()
+            if (!favoritesSync || await isBrowserWritePaused()) return
             const res = await fetch(`${serverUrl}/api/v1/events/stream`, {
                 headers: token ? { Authorization: `Bearer ${token}` } : undefined,
                 signal,
@@ -1734,20 +1748,51 @@ export function stopEventStream(): void {
 }
 
 // ---------- 对外 API ----------
+/** 通用关停：先禁止新轮次，再等已开始的引擎完成；不暂停无关的普通浏览器操作。 */
+async function stopSyncEngine(): Promise<void> {
+    await setFavoritesSyncFlag(false)
+    await clearSyncTriggers()
+    if (running) {
+        try {
+            await running
+        } catch (err) {
+            // 排队中的引擎被临时闸拒绝也算已停稳；原有故障留痕，不让它冒充关停失败。
+            if (!isBrowserWritePausedError(err)) await markSyncError(err)
+        }
+    }
+    // 在途任务可能在收尾补过 catch-up；关停的最后一步再次撤掉触发器。
+    await clearSyncTriggers()
+}
+
+/** D151：持久封门 → 关引擎并排空执行器 → 同身份上报关闭成功，缺一步都不 ACK。 */
+export async function pauseForReimport(expected: ConnectionIdentity, leaseId: string): Promise<void> {
+    const account = { serverUrl: expected?.serverUrl, token: expected?.token }
+    const deadline = Date.now() + BROWSER_WRITE_PAUSE_TIMEOUT_MS
+    await waitForBrowserWriteStep(beginBrowserWritePause(account, leaseId), deadline)
+    await waitForBrowserWriteStep(stopSyncEngine(), deadline)
+    await waitForBrowserWriteStep(drainBrowserWriteActivities(), deadline)
+    await waitForBrowserWriteStep(drainBrowserExecutor(), deadline)
+    await waitForBrowserWriteStep(assertBrowserWritePause(account, leaseId), deadline)
+    await waitForBrowserWriteStep(
+        reportDeviceSyncState(false, account, AbortSignal.timeout(Math.max(1, deadline - Date.now()))),
+        deadline,
+    )
+    await waitForBrowserWriteStep(assertBrowserWritePause(account, leaseId), deadline)
+}
+
 export async function setFavoritesSync(on: boolean): Promise<SyncInfo> {
-    await saveConfig({ favoritesSync: on })
-    // 同步状态上报服务端——开启停发镜像 ops，关闭恢复 legacy 镜像语义
-    const deviceId = await getDeviceId()
-    void api('/devices/sync-state', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ deviceId, enabled: on }),
-    }).catch(() => undefined)
+    const account = await getConfig()
     if (!on) {
-        stopEventStream()
-        await browser.alarms.clear('mf-sync-tick')
+        await stopSyncEngine()
+        await reportDeviceSyncState(false, account)
         return { at: Date.now(), phase: 'tick', ok: true }
     }
+    // 和 pause 建标共用准入锁；重导期间用户主动开同步必须明确失败，不能覆盖暂停。
+    await setFavoritesSyncFlag(true, account)
+    await reportDeviceSyncState(true, account)
+    await assertBrowserWritesAllowed()
+    if (!(await assertConnectionIdentity(account)).favoritesSync)
+        return { at: Date.now(), phase: 'align', ok: false, error: 'sync_off' }
     await browser.alarms.create('mf-sync-tick', { periodInMinutes: 1 })
     startEventStream()
     // 有基线 → 增量 tick 即足够：pull（库→浏览器）+ push diff（浏览器→库，收敛关闭期删除）已完整闭环，
@@ -1782,14 +1827,28 @@ export async function runSyncTick(opts: { confirmDeletes?: boolean } = {}): Prom
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null
-export function scheduleSyncTick(delayMs = 8_000): void {
+let scheduleVersion = 0
+async function clearSyncTriggers(): Promise<void> {
+    scheduleVersion++ // 使正在读配置的旧调度也失效，不能在 clear 后重新挂 alarm
     if (timer) clearTimeout(timer)
-    timer = setTimeout(() => {
-        timer = null
-        void runSyncTick().catch(err => void markSyncError(err))
-    }, delayMs)
-    // D74：setTimeout 在 MV3 SW 休眠时静默丢失——一次性 alarm 兜底（alarm 可唤醒 SW）
-    void browser.alarms.create('mf-sync-kick', { delayInMinutes: Math.max(delayMs / 60_000, 0.5) })
+    timer = null
+    stopEventStream()
+    await browser.alarms.clear('mf-sync-tick')
+    await browser.alarms.clear('mf-sync-kick')
+}
+
+export function scheduleSyncTick(delayMs = 8_000): void {
+    const version = ++scheduleVersion
+    void (async () => {
+        if (await isBrowserWritePaused() || !(await getConfig()).favoritesSync || version !== scheduleVersion) return
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => {
+            timer = null
+            void runSyncTick().catch(err => void markSyncError(err))
+        }, delayMs)
+        // D74：setTimeout 在 MV3 SW 休眠时静默丢失——一次性 alarm 兜底（alarm 可唤醒 SW）
+        await browser.alarms.create('mf-sync-kick', { delayInMinutes: Math.max(delayMs / 60_000, 0.5) })
+    })().catch(err => void markSyncError(err))
 }
 
 async function runExclusive(fn: () => Promise<SyncInfo>, phase: 'align' | 'tick'): Promise<SyncInfo> {
@@ -1797,6 +1856,9 @@ async function runExclusive(fn: () => Promise<SyncInfo>, phase: 'align' | 'tick'
     // 统一执行器：引擎与镜像 ops 串行，杜绝双写者并发搬节点
     running = withBrowserExecutor(async (): Promise<SyncInfo> => {
         try {
+            // 请求入队后可能已经关同步；不能用排队前读到的 on 再启动一轮写入。
+            if (!(await getConfig()).favoritesSync)
+                return { at: Date.now(), phase, ok: false, error: 'sync_off' }
             return await fn()
         } catch (err) {
             // 整轮失败可观测：失败写状态 + 原因，下轮触发重试

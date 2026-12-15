@@ -6,6 +6,20 @@
  */
 import { stripFolderCodePrefix } from './classify-rules'
 
+/**
+ * D144：层级类目名拆分唯一口径——模型输出 / 手动输入里的「娱乐\\视频」「A > B」按常见
+ * 分隔符切成段，供层级复用与逐级建子目录消费（popup 新建、收纳盒落点共用）。
+ * 连字符/点号不算分隔符（属于目录名本身），空段丢弃。
+ */
+const CATEGORY_SEPARATOR = /\s*(?:->|→|\/|／|\\|＼|›|»|>|＞)\s*/
+
+export function splitCategoryPath(raw: string): string[] {
+    return raw
+        .split(CATEGORY_SEPARATOR)
+        .map(seg => seg.trim())
+        .filter(Boolean)
+}
+
 /** 候选目录的最小形状（store FolderRow / 各计划路径目录行的公共子集） */
 export interface CategoryFolderCandidate {
     id: string
@@ -65,10 +79,7 @@ export function matchCategoryFolderGlobally<T extends CategoryFolderCandidate>(
         )
     if (direct) return direct
 
-    const segments = category
-        .split(/[\/／]/)
-        .map(part => part.trim())
-        .filter(Boolean)
+    const segments = splitCategoryPath(category)
     if (segments.length < 2) return undefined
 
     let current: T | undefined
@@ -88,4 +99,32 @@ export function matchCategoryFolderGlobally<T extends CategoryFolderCandidate>(
     return leaf
         ? matchFolderExact(folders, leaf) ?? matchFolderByCodePrefix(folders, leaf)
         : undefined
+}
+
+/**
+ * D157：LLM freeSuggestion.primary → 本地顶级领域目录（语义锚定）。
+ * 模型的一级类目是通用词（「开发技术」「云通信」），与用户目录名（「开发」「影音」）存在
+ * 包含/同义关系——精确名与编号前缀之外，追加「唯一包含归一」：查询包含目录名、或目录名包含查询
+ * （双方剥编号前缀后 ≥2 字），同层唯一才命中，歧义不猜。只用于语义锚定（freeSuggestion → 本地
+ * 领域父级），不用于落点解析主梯子（那边保持精确/前缀/层级三档，避免模糊匹配扩大误伤面）。
+ */
+export function matchDomainLoose<T extends CategoryFolderCandidate>(
+    folders: readonly T[],
+    name: string,
+): T | undefined {
+    const q = stripFolderCodePrefix(name.trim())
+    if (q.length < 2) return undefined
+    const topLevel = folders.filter(f => f.parent_id === null && !f.is_system_inbox)
+    const direct = matchFolderExact(topLevel, q) ?? matchFolderByCodePrefix(topLevel, q)
+    if (direct) return direct
+    let hit: T | undefined
+    for (const f of topLevel) {
+        const n = stripFolderCodePrefix(f.name)
+        if (n.length < 2) continue
+        if (q.includes(n) || n.includes(q)) {
+            if (hit) return undefined // 两个目录都被包含归一命中：歧义不猜
+            hit = f
+        }
+    }
+    return hit
 }

@@ -11,21 +11,32 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+    ArchiveX,
     ArrowUpRight,
     Clapperboard,
-    Download,
+    Eye,
     FileText,
+    FolderDown,
     Image as ImageIcon,
     LibraryBig,
     Loader2,
+    RefreshCw,
     RotateCcw,
     Search,
     Trash2,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { EmptyState, NumberedPagination, PageScroll, PageHeader, toast } from '@/components/shared'
+import { EmptyState, NumberedPagination, PageScroll, PageHeader, timeAgo, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
 import { useLiveRefresh } from '@/lib/live-refresh'
 import { fetchers, type MaterialCounts, type MaterialDismissedItem, type MaterialFacets, type MaterialRow } from '@/lib/api'
@@ -33,8 +44,10 @@ import { categoryEmoji, tagEmoji } from '@/lib/tag-emoji'
 import { cn } from '@/lib/utils'
 
 type KindFilter = '' | 'article' | 'video' | 'image'
-type MaterialAction = 'export' | 'dismiss' | 'restore'
+type MaterialAction = 'export' | 'dismiss' | 'restore' | 'recapture'
 const PAGE_SIZE = 10
+/** D162 已移出弹窗内分页：规范默认每页 10 条。 */
+const DISMISSED_PAGE_SIZE = 10
 
 const KIND_META: Record<MaterialRow['type'], { label: string; icon: typeof FileText }> = {
     article: { label: '文章', icon: FileText },
@@ -42,13 +55,7 @@ const KIND_META: Record<MaterialRow['type'], { label: string; icon: typeof FileT
     image: { label: '图片', icon: ImageIcon },
 }
 
-const timeAgo = (iso: string): string => {
-    const diff = Date.now() - new Date(iso).getTime()
-    const mins = Math.floor(diff / 60_000)
-    if (mins < 60) return `${Math.max(1, mins)} 分钟前`
-    if (mins < 86400 / 60_000) return `${Math.floor(mins / 60)} 小时前`
-    return `${Math.floor(mins / 1440)} 天前`
-}
+// 相对时间统一复用 shared timeAgo（本地副本曾把毫秒/分钟换算写错，1–24 小时恒显「0 天前」）
 
 const hostOf = (url: string): string => {
     try {
@@ -59,7 +66,7 @@ const hostOf = (url: string): string => {
 }
 
 export function Materials() {
-    const { cfg } = useShell()
+    const { cfg, modules } = useShell()
     // D92 深链：整理结果里的「查看资料分类」跳 #materials?category=一级/二级，进入即选中该分类
     const deepCategory = useRoute().params.get('category')
     const [items, setItems] = useState<MaterialRow[]>([])
@@ -74,12 +81,18 @@ export function Materials() {
     const [loading, setLoading] = useState(true)
     const [refreshing, setRefreshing] = useState(false)
     const [loadError, setLoadError] = useState<string | null>(null)
-    // D136：已移出资料恢复入口（dismissed 此前不可逆，失败文案却称「可在资料页恢复」）
+    // D136：已移出资料恢复入口（dismissed 此前不可逆，失败文案却称「可在资料页恢复」）。
+    // D162 起入口收进工具栏弹窗、且只在有已移出条目时出现（D59）——计数须挂载即取。
     const [dismissed, setDismissed] = useState<MaterialDismissedItem[] | null>(null)
     const [dismissedOpen, setDismissedOpen] = useState(false)
+    const [dismissedPage, setDismissedPage] = useState(1)
     const [reinstating, setReinstating] = useState<string | null>(null)
     const [action, setAction] = useState<{ id: string; kind: MaterialAction } | null>(null)
     const actionInFlight = useRef(false)
+    // D158/D160 知识库导出（产品插件 kbexport；关闭时入口不渲染，数据与路由不受影响）
+    const [kbOpen, setKbOpen] = useState(false)
+    const [kbScope, setKbScope] = useState<'filtered' | 'all'>('filtered')
+    const [kbBusy, setKbBusy] = useState(false)
     useEffect(() => {
         setCatFilter(deepCategory)
         setUncategorized(false)
@@ -165,7 +178,7 @@ export function Materials() {
         void loadFacets()
     }, [loadFacets])
 
-    // D136：已移出清单（展开时加载；移出/恢复后刷新）
+    // D136：已移出清单（D162 起挂载即取，供工具栏入口计数；移出/恢复后刷新）
     const loadDismissed = useCallback(
         () =>
             fetchers
@@ -177,17 +190,19 @@ export function Materials() {
                 }),
         [cfg],
     )
-    const toggleDismissed = () => {
-        const next = !dismissedOpen
-        setDismissedOpen(next)
-        if (next && dismissed === null) void loadDismissed()
-    }
+    useEffect(() => {
+        void loadDismissed()
+    }, [loadDismissed])
     const reinstate = async (id: string) => {
         setReinstating(id)
         try {
             await fetchers.materialReinstate(cfg, id)
             toast.ok('已恢复入资料库')
+            const remaining = (dismissed?.length ?? 1) - 1
             setDismissed(prev => prev?.filter(x => x.id !== id) ?? prev)
+            // 增删后校准弹窗内合法页码；清空即收起（工具栏入口随之消失）。
+            setDismissedPage(p => Math.min(p, Math.max(1, Math.ceil(remaining / DISMISSED_PAGE_SIZE))))
+            if (remaining === 0) setDismissedOpen(false)
             void load(true)
             void loadFacets()
         } catch (err) {
@@ -223,6 +238,63 @@ export function Materials() {
     const categorized = (facets?.categories ?? []).reduce((s, c) => s + c.count, 0)
     const uncategorizedCount = Math.max(0, counts.total - categorized)
 
+    const downloadBlob = (blob: Blob, name: string) => {
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = name
+        a.click()
+        URL.revokeObjectURL(a.href)
+    }
+
+    // D162 补记：弹窗被拦截时把签名查看链接复制到剪贴板——用户粘贴到地址栏即可打开。
+    // clipboard API 需安全上下文（局域网 IP 访问不可用），退化 execCommand，再退化 prompt 手动复制。
+    const copyText = async (text: string): Promise<boolean> => {
+        try {
+            await navigator.clipboard.writeText(text)
+            return true
+        } catch {
+            try {
+                const ta = document.createElement('textarea')
+                ta.value = text
+                ta.style.position = 'fixed'
+                ta.style.opacity = '0'
+                document.body.appendChild(ta)
+                ta.select()
+                const ok = document.execCommand('copy')
+                ta.remove()
+                return ok
+            } catch {
+                return false
+            }
+        }
+    }
+
+    const openMaterialView = async (it: MaterialRow) => {
+        const win = window.open('', '_blank')
+        try {
+            const { url } = await fetchers.materialViewLink(cfg, it.id)
+            const full = new URL(url, cfg.serverUrl || location.origin).toString()
+            if (!win) {
+                const copied = await copyText(full)
+                if (copied) {
+                    toast.ok('浏览器拦截了查看页签——查看链接已复制到剪贴板，粘贴到地址栏即可打开')
+                } else {
+                    try {
+                        window.prompt('浏览器拦截了查看页签，且剪贴板不可用——请手动复制查看链接：', full)
+                    } catch {
+                        toast.err('浏览器拦截了查看页签且剪贴板不可用——请允许本站弹出窗口后重试')
+                    }
+                }
+                return
+            }
+            win.location.href = full
+            toast.ok('查看文档已在新页签打开：可下载 .md 或打印存为 PDF')
+        } catch (err) {
+            win?.close()
+            toast.err(`查看失败：${err instanceof Error ? err.message : String(err)}`)
+        }
+    }
+
     const runAction = async (it: MaterialRow, kind: MaterialAction) => {
         // ref 覆盖 React 提交前的同帧连击；行内操作与翻页共用 busy 禁用态。
         if (busy || actionInFlight.current) return
@@ -230,12 +302,7 @@ export function Materials() {
         setAction({ id: it.id, kind })
         try {
             if (kind === 'export') {
-                const blob = await fetchers.materialExport(cfg, it.id)
-                const a = document.createElement('a')
-                a.href = URL.createObjectURL(blob)
-                a.download = `${it.title.replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60) || 'material'}.md`
-                a.click()
-                URL.revokeObjectURL(a.href)
+                await openMaterialView(it)
                 return
             }
             if (kind === 'restore') {
@@ -243,13 +310,20 @@ export function Materials() {
                 // 服务端已确认恢复；即使随后刷新失败，也不能继续展示「恢复」旧操作。
                 setItems(rows => rows.map(row => (row.id === it.id ? { ...row, materialized: 0 } : row)))
                 toast.ok('已恢复为书签，资料仍保留；浏览器收藏夹将在同步后出现')
+            } else if (kind === 'recapture') {
+                // D168：服务端重抓正文并作废旧提纯版；下一面查看自动重提纯（等待页）。
+                const { textLength } = await fetchers.materialRecapture(cfg, it.id)
+                setItems(rows =>
+                    rows.map(row => (row.id === it.id ? { ...row, l2_len: Math.max(row.l2_len, textLength) } : row)),
+                )
+                toast.ok(`已重新提取正文（${textLength.toLocaleString()} 字）——查看时将自动重新 AI 提纯`)
             } else {
                 await fetchers.materialDismiss(cfg, it.id)
                 // D100：已转资料（隐藏态）的条目一步移出——资料软删 + 书签同事务回原目录
                 toast.ok(
                     it.materialized === 1
-                        ? '已移出资料库，书签已回原目录（下方「已移出的资料」可恢复）'
-                        : '已移出资料库，书签仍保留（下方「已移出的资料」可恢复）',
+                        ? '已移出资料库，书签已回原目录（右上角「已移出」可恢复）'
+                        : '已移出资料库，书签仍保留（右上角「已移出」可恢复）',
                 )
             }
             // 刷新失败独立可见，不把已确认的写入误报为失败；load 内校准合法页码。
@@ -261,7 +335,14 @@ export function Materials() {
                 if (dismissed !== null) void loadDismissed()
             }
         } catch (err) {
-            const message = kind === 'restore' ? '恢复失败' : kind === 'dismiss' ? '移出失败' : '导出失败'
+            const message =
+                kind === 'restore'
+                    ? '恢复失败'
+                    : kind === 'dismiss'
+                      ? '移出失败'
+                      : kind === 'recapture'
+                        ? '重新提取失败'
+                        : '导出失败'
             toast.err(`${message}${err instanceof Error ? `：${err.message}` : ''}`)
         } finally {
             actionInFlight.current = false
@@ -271,115 +352,182 @@ export function Materials() {
 
     const filtersActive = filter !== '' || q !== '' || catFilter !== null || uncategorized
 
+    // D158/D160 知识库导出：范围 = 当前筛选（与列表同一筛选参数）/全部；唯一形态 = Markdown
+    // 压缩包直下（在线查看收口在行内「查看 Markdown」，D160 用户拍板批量不留预览）。
+    // 空结果由服务端 400 nothing_to_export 兜底（ApiError.message = hint）。
+    const kbFilterParams = () => {
+        const scoped = kbScope === 'filtered'
+        return {
+            type: scoped ? filter || undefined : undefined,
+            q: scoped ? q || undefined : undefined,
+            category: scoped ? catFilter || undefined : undefined,
+            uncategorized: scoped ? uncategorized : false,
+        }
+    }
+
+    const runKbExport = async () => {
+        if (kbBusy) return
+        setKbBusy(true)
+        try {
+            const blob = await fetchers.materialKbExport(cfg, kbFilterParams())
+            const ymd = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+            downloadBlob(blob, `materials-kb-${ymd}.zip`)
+            toast.ok('知识库压缩包已开始下载')
+            setKbOpen(false)
+        } catch (err) {
+            toast.err(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+        } finally {
+            setKbBusy(false)
+        }
+    }
+
     return (
         <PageScroll>
             <PageHeader
                 icon={<LibraryBig className="size-4" />}
                 title="资料库"
                 sub="收藏内容经 AI 自动分类入库：文章存全文、视频留封面、图片存主图——AI 工具可经 MCP 直连本库检索与阅读"
+                right={
+                    <>
+                        {/* D162：已移出资料入口——只在有已移出条目时出现（D59），低频恢复收进弹窗；
+                            不再常驻列表底部（原折叠行在每种筛选态都占一席之地，用户反馈碍事） */}
+                        {dismissed !== null && dismissed.length > 0 && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                className="shrink-0"
+                                onClick={() => setDismissedOpen(true)}
+                            >
+                                <ArchiveX className="size-3.5" />
+                                已移出（{dismissed.length}）
+                            </Button>
+                        )}
+                        {/* D158 知识库导出入口（产品插件 kbexport 门控；关闭只藏入口，数据不删）；
+                            D162 与书签页统一：动作按钮住页头右侧 */}
+                        {modules.kbexport && (
+                            <Button variant="outline" size="sm" className="shrink-0" onClick={() => setKbOpen(true)}>
+                                <FolderDown className="size-3.5" />
+                                导出知识库
+                            </Button>
+                        )}
+                    </>
+                }
             />
 
             <div className="flex gap-5">
-                {/* 左：分面面板（AI 分类树 + AI 标签榜）——资料自有分类，不用书签目录（D65） */}
-                <aside className="scroll-slim hidden max-h-[calc(100vh-11rem)] w-52 shrink-0 self-start overflow-y-auto md:sticky md:top-32 md:block">
-                    <section>
-                        <p className="text-muted-foreground mb-1.5 text-[11px] font-medium">分类</p>
-                        <button
-                            onClick={() => {
-                                setCatFilter(null)
-                                setUncategorized(false)
+                {/* 左：分类菜单（D65 资料自有分类，不用书签目录；D162 同日补记视觉与书签页左栏同构：
+                    中性选中胶囊 bg-accent + 弱化计数 + 文字悬停，不再用 primary 色底） */}
+                {/* p-1：聚焦 ring-[3px] 画在输入框外侧，overflow 容器零内边距会把上/左/右三边裁掉
+                    （书签页搜索在页面流里无裁切——D162 补记三修复「高亮乱」）；w-[238px] 补回内容宽 230px */}
+                <aside className="scroll-slim hidden max-h-[calc(100vh-11rem)] w-[238px] shrink-0 self-start overflow-y-auto p-1 md:sticky md:top-32 md:block">
+                    {/* D162 同日补记三：搜索住左栏顶（分类上方）；<md 左栏隐藏，移动端副本见右栏顶行 */}
+                    <div className="relative mb-3">
+                        <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" />
+                        <Input
+                            value={q}
+                            onChange={e => {
+                                setQ(e.target.value)
                                 setPage(1)
                             }}
-                            className={cn(
-                                'data-row mb-0.5 flex w-full items-center gap-1.5 px-2 py-1 text-[13px]',
-                                catFilter === null && !uncategorized
-                                    ? 'bg-primary/10 font-medium text-primary'
-                                    : 'hover:bg-accent/60 text-foreground',
-                            )}
-                        >
-                            <span className="shrink-0">📚</span>
-                            <span className="min-w-0 flex-1 truncate text-left">全部资料</span>
-                            <span className="tabular text-muted-foreground shrink-0 text-[11px]">{counts.total}</span>
-                        </button>
-                        {catTree.map(top => (
-                            <Fragment key={top.name}>
-                                <button
-                                    onClick={() => {
-                                        setPage(1)
-                                        if (catFilter === top.name) setCatFilter(null)
-                                        else {
-                                            setCatFilter(top.name)
-                                            setUncategorized(false)
-                                        }
-                                    }}
-                                    className={cn(
-                                        'data-row flex w-full items-center gap-1.5 px-2 py-1 text-[13px]',
-                                        catFilter === top.name
-                                            ? 'bg-primary/10 font-medium text-primary'
-                                            : 'hover:bg-accent/60 text-foreground',
-                                    )}
-                                >
-                                    <span className="shrink-0">{categoryEmoji(top.name)}</span>
-                                    <span className="min-w-0 flex-1 truncate text-left">{top.name}</span>
-                                    <span className="tabular text-muted-foreground shrink-0 text-[11px]">
-                                        {top.count}
-                                    </span>
-                                </button>
-                                {top.subs.map(sub => {
-                                    const path = `${top.name}/${sub.name}`
-                                    return (
-                                        <button
-                                            key={sub.name}
-                                            onClick={() => {
-                                                setPage(1)
-                                                if (catFilter === path) setCatFilter(null)
-                                                else {
-                                                    setCatFilter(path)
-                                                    setUncategorized(false)
-                                                }
-                                            }}
-                                            className={cn(
-                                                'data-row flex w-full items-center gap-1.5 py-1 pr-2 text-xs',
-                                                catFilter === path
-                                                    ? 'bg-primary/10 font-medium text-primary'
-                                                    : 'hover:bg-accent/60 text-foreground',
-                                            )}
-                                            style={{ paddingLeft: 26 }}
-                                        >
-                                            <span className="shrink-0">{tagEmoji(sub.name)}</span>
-                                            <span className="min-w-0 flex-1 truncate text-left">{sub.name}</span>
-                                            <span className="tabular text-muted-foreground shrink-0 text-[11px]">
-                                                {sub.count}
-                                            </span>
-                                        </button>
-                                    )
-                                })}
-                            </Fragment>
-                        ))}
-                        {uncategorizedCount > 0 && (
+                            aria-label="搜索资料标题、摘要与全文"
+                            placeholder="搜索资料…"
+                            className="w-full rounded-full pl-8"
+                        />
+                    </div>
+                    <button
+                        onClick={() => {
+                            setCatFilter(null)
+                            setUncategorized(false)
+                            setPage(1)
+                        }}
+                        className={cn(
+                            'mb-0.5 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors',
+                            catFilter === null && !uncategorized
+                                ? 'bg-accent font-medium'
+                                : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+                        )}
+                    >
+                        <span className="truncate">📚 全部资料</span>
+                        <span className="tabular ml-auto text-[11px] text-muted-foreground/60">{counts.total}</span>
+                    </button>
+                    {catTree.map(top => (
+                        <Fragment key={top.name}>
                             <button
                                 onClick={() => {
                                     setPage(1)
-                                    if (uncategorized) setUncategorized(false)
+                                    if (catFilter === top.name) setCatFilter(null)
                                     else {
-                                        setUncategorized(true)
-                                        setCatFilter(null)
+                                        setCatFilter(top.name)
+                                        setUncategorized(false)
                                     }
                                 }}
                                 className={cn(
-                                    'data-row mt-0.5 flex w-full items-center gap-1.5 px-2 py-1 text-[13px]',
-                                    uncategorized
-                                        ? 'bg-primary/10 font-medium text-primary'
-                                        : 'hover:bg-accent/60 text-foreground',
+                                    'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors',
+                                    catFilter === top.name
+                                        ? 'bg-accent font-medium text-foreground'
+                                        : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
                                 )}
                             >
-                                <span className="min-w-0 flex-1 truncate text-left text-muted-foreground">未分类</span>
-                                <span className="tabular text-muted-foreground shrink-0 text-[11px]">
-                                    {uncategorizedCount}
+                                <span className="shrink-0">{categoryEmoji(top.name)}</span>
+                                <span className="min-w-0 flex-1 truncate">{top.name}</span>
+                                <span className="tabular shrink-0 text-[11px] text-muted-foreground/50">
+                                    {top.count}
                                 </span>
                             </button>
-                        )}
-                    </section>
+                            {top.subs.map(sub => {
+                                const path = `${top.name}/${sub.name}`
+                                return (
+                                    <button
+                                        key={sub.name}
+                                        onClick={() => {
+                                            setPage(1)
+                                            if (catFilter === path) setCatFilter(null)
+                                            else {
+                                                setCatFilter(path)
+                                                setUncategorized(false)
+                                            }
+                                        }}
+                                        className={cn(
+                                            'flex w-full items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[13px] transition-colors',
+                                            catFilter === path
+                                                ? 'bg-accent font-medium text-foreground'
+                                                : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+                                        )}
+                                        style={{ paddingLeft: 28 }}
+                                    >
+                                        <span className="shrink-0">{tagEmoji(sub.name)}</span>
+                                        <span className="min-w-0 flex-1 truncate">{sub.name}</span>
+                                        <span className="tabular shrink-0 text-[11px] text-muted-foreground/50">
+                                            {sub.count}
+                                        </span>
+                                    </button>
+                                )
+                            })}
+                        </Fragment>
+                    ))}
+                    {uncategorizedCount > 0 && (
+                        <button
+                            onClick={() => {
+                                setPage(1)
+                                if (uncategorized) setUncategorized(false)
+                                else {
+                                    setUncategorized(true)
+                                    setCatFilter(null)
+                                }
+                            }}
+                            className={cn(
+                                'mt-0.5 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors',
+                                uncategorized
+                                    ? 'bg-accent font-medium text-foreground'
+                                    : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+                            )}
+                        >
+                            <span className="min-w-0 flex-1 truncate">未分类</span>
+                            <span className="tabular shrink-0 text-[11px] text-muted-foreground/50">
+                                {uncategorizedCount}
+                            </span>
+                        </button>
+                    )}
 
                     {/* D66 简化：AI 标签不再作为人的浏览维度（分类与标签双维度并存仍嫌复杂）——
               标签退回数据层（仍生成、仍进 MCP/导出，供 AI 检索） */}
@@ -387,46 +535,46 @@ export function Materials() {
 
                 {/* 右：筛选 + 行式列表 */}
                 <div className="min-w-0 flex-1">
-                    <div className="mb-3 flex items-center gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                            {[
-                                { key: '' as KindFilter, label: '全部', n: counts.total },
-                                { key: 'article' as KindFilter, label: '文章', n: counts.article },
-                                { key: 'video' as KindFilter, label: '视频', n: counts.video },
-                                { key: 'image' as KindFilter, label: '图片', n: counts.image },
-                            ].map(f => (
-                                <button
-                                    key={f.key || 'all'}
-                                    onClick={() => {
-                                        setFilter(f.key)
-                                        setPage(1)
-                                    }}
-                                    aria-pressed={filter === f.key}
-                                    className={cn(
-                                        'rounded-full px-3 py-1 text-xs transition-colors',
-                                        filter === f.key
-                                            ? 'bg-primary font-medium text-primary-foreground'
-                                            : 'bg-muted text-muted-foreground hover:text-foreground',
-                                    )}
-                                >
-                                    {f.label}
-                                    <span className="tabular ml-1 opacity-70">{f.n}</span>
-                                </button>
-                            ))}
-                        </div>
-                        <div className="relative ml-auto w-48">
-                            <Search className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
-                            <Input
-                                value={q}
-                                onChange={e => {
-                                    setQ(e.target.value)
+                    {/* 移动端搜索（左栏 <md 隐藏；桌面端搜索住左栏分类上方，见 aside 顶部） */}
+                    <div className="relative mb-3 md:hidden">
+                        <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" />
+                        <Input
+                            value={q}
+                            onChange={e => {
+                                setQ(e.target.value)
+                                setPage(1)
+                            }}
+                            aria-label="搜索资料标题、摘要与全文"
+                            placeholder="搜索资料…"
+                            className="w-full rounded-full pl-8"
+                        />
+                    </div>
+                    {/* D162 同日补记三：类型 chips 右置，与左栏搜索保持同一水平带 */}
+                    <div className="mb-3 flex min-h-9 flex-wrap items-center justify-end gap-1.5">
+                        {[
+                            { key: '' as KindFilter, label: '全部', n: counts.total },
+                            { key: 'article' as KindFilter, label: '文章', n: counts.article },
+                            { key: 'video' as KindFilter, label: '视频', n: counts.video },
+                            { key: 'image' as KindFilter, label: '图片', n: counts.image },
+                        ].map(f => (
+                            <button
+                                key={f.key || 'all'}
+                                onClick={() => {
+                                    setFilter(f.key)
                                     setPage(1)
                                 }}
-                                aria-label="搜索资料标题、摘要与全文"
-                                placeholder="搜标题、摘要与全文"
-                                className="h-8 pl-8 text-xs"
-                            />
-                        </div>
+                                aria-pressed={filter === f.key}
+                                className={cn(
+                                    'rounded-full px-3 py-1 text-xs transition-colors',
+                                    filter === f.key
+                                        ? 'bg-primary font-medium text-primary-foreground'
+                                        : 'bg-muted text-muted-foreground hover:text-foreground',
+                                )}
+                            >
+                                {f.label}
+                                <span className="tabular ml-1 opacity-70">{f.n}</span>
+                            </button>
+                        ))}
                     </div>
 
                     {loadError && (
@@ -530,8 +678,8 @@ export function Materials() {
                                                     variant="ghost"
                                                     size="xs"
                                                     className="size-7 p-0"
-                                                    title="导出 Markdown"
-                                                    aria-label={`导出 Markdown：${it.title}`}
+                                                    title="查看 Markdown"
+                                                    aria-label={`查看 Markdown：${it.title}`}
                                                     disabled={busy}
                                                     onClick={() => void runAction(it, 'export')}
                                                 >
@@ -542,9 +690,32 @@ export function Materials() {
                                                             className="animate-spin"
                                                         />
                                                     ) : (
-                                                        <Download data-icon="inline-start" aria-hidden="true" />
+                                                        <Eye data-icon="inline-start" aria-hidden="true" />
                                                     )}
                                                 </Button>
+                                                {it.type === 'article' && (
+                                                    // D168：旧提取缺链接/缺正文时从原页重新抓取
+                                                    // （服务端重抓 + 旧提纯作废；查看时自动重提纯）。
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="xs"
+                                                        className="size-7 p-0"
+                                                        title="重新提取正文（原页重抓，下载地址等链接一并保留）"
+                                                        aria-label={`重新提取正文：${it.title}`}
+                                                        disabled={busy}
+                                                        onClick={() => void runAction(it, 'recapture')}
+                                                    >
+                                                        {pending === 'recapture' ? (
+                                                            <Loader2
+                                                                data-icon="inline-start"
+                                                                aria-hidden="true"
+                                                                className="animate-spin"
+                                                            />
+                                                        ) : (
+                                                            <RefreshCw data-icon="inline-start" aria-hidden="true" />
+                                                        )}
+                                                    </Button>
+                                                )}
                                                 {it.materialized === 1 && (
                                                     // D91：恢复保留资料（书签回原目录 + 资料仍留库，双份并存）。
                                                     <Button
@@ -593,7 +764,7 @@ export function Materials() {
                                             </div>
                                         </div>
                                         {i < items.length - 1 && (
-                                            <div aria-hidden="true" className="bg-border/40 mx-4 h-px" />
+                                            <div aria-hidden="true" className="bg-border/40 mx-1 h-px" />
                                         )}
                                     </li>
                                 )
@@ -601,6 +772,7 @@ export function Materials() {
                         </ul>
                     )}
                     <NumberedPagination
+                        className="mx-1"
                         label="资料列表分页"
                         page={page}
                         total={total}
@@ -610,40 +782,128 @@ export function Materials() {
                             if (!busy && !actionInFlight.current && next !== page) setPage(next)
                         }}
                     />
-                    {/* D136：已移出资料（dismissed 恢复入口；低频操作折叠，不占浏览面） */}
-                    <details className="mt-3" open={dismissedOpen} onToggle={e => {
-                        const open = (e.currentTarget as HTMLDetailsElement).open
-                        if (open !== dismissedOpen) toggleDismissed()
-                    }}>
-                        <summary className="text-muted-foreground cursor-pointer list-none text-xs [&::-webkit-details-marker]:hidden">
-                            已移出的资料{dismissed !== null ? `（${dismissed.length}）` : ''} · 可恢复
-                        </summary>
-                        {dismissed !== null && dismissed.length === 0 && (
-                            <p className="text-muted-foreground mt-2 text-xs">没有已移出的资料</p>
-                        )}
-                        {dismissed !== null && dismissed.length > 0 && (
-                            <ul className="mt-2 space-y-1">
-                                {dismissed.map(d => (
-                                    <li key={d.id} className="data-row flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs">
-                                        <span className="min-w-0 flex-1 truncate" title={d.url_raw}>{d.title}</span>
-                                        <span className="text-muted-foreground shrink-0">{timeAgo(d.updated_at)}移出</span>
-                                        <Button
-                                            size="xs"
-                                            variant="outline"
-                                            disabled={reinstating !== null}
-                                            onClick={() => void reinstate(d.id)}
-                                            aria-label={`恢复资料：${d.title}`}
-                                        >
-                                            {reinstating === d.id ? <Loader2 className="animate-spin" /> : <RotateCcw />}
-                                            恢复
-                                        </Button>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </details>
                 </div>
             </div>
+
+            {/* D158/D160 知识库导出弹窗：只选范围（唯一形态 = Markdown 压缩包；在线查看在行内「查看 Markdown」） */}
+            <Dialog open={kbOpen} onOpenChange={setKbOpen}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>导出知识库</DialogTitle>
+                        <DialogDescription>把资料导出为 Markdown 压缩包，交给 AI 工具建设知识库。</DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-4 text-sm">
+                        <fieldset>
+                            <legend className="mb-1.5 text-[13px] font-medium">范围</legend>
+                            <div className="grid gap-1.5">
+                                <KbOption
+                                    active={kbScope === 'filtered'}
+                                    onClick={() => setKbScope('filtered')}
+                                    title={`当前筛选（${total} 条）`}
+                                    desc="导出此刻分类、类型与关键词筛选下的资料"
+                                />
+                                <KbOption
+                                    active={kbScope === 'all'}
+                                    onClick={() => setKbScope('all')}
+                                    title={`全部资料（${counts.total} 条）`}
+                                    desc="不带筛选条件，导出整个资料库"
+                                />
+                            </div>
+                        </fieldset>
+                        <p className="text-muted-foreground text-xs">
+                            压缩包内每条资料一个 .md，按 AI 分类分目录并附 index 索引（适合 Obsidian / RAG
+                            / 知识库工具）。已移出的资料不包含；私密资料跟随「显示私密」开关。
+                        </p>
+                    </div>
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setKbOpen(false)} disabled={kbBusy}>
+                            取消
+                        </Button>
+                        <Button onClick={() => void runKbExport()} disabled={kbBusy}>
+                            {kbBusy && <Loader2 className="size-4 animate-spin" />}
+                            下载压缩包
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* D136/D162 已移出资料恢复弹窗：低频操作收进弹窗（UI 规范 #5），入口见工具栏（仅有条目时） */}
+            <Dialog open={dismissedOpen} onOpenChange={setDismissedOpen}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>已移出的资料</DialogTitle>
+                        <DialogDescription>移出是软删，随时可恢复回资料库。</DialogDescription>
+                    </DialogHeader>
+                    {dismissed === null ? (
+                        <div className="text-muted-foreground flex items-center justify-center gap-2 py-8 text-sm">
+                            <Loader2 className="size-4 animate-spin" />
+                            正在加载…
+                        </div>
+                    ) : dismissed.length === 0 ? (
+                        <p className="text-muted-foreground py-8 text-center text-sm">没有已移出的资料</p>
+                    ) : (
+                        <>
+                            <ul aria-label="已移出资料列表" className="space-y-1">
+                                {dismissed
+                                    .slice(
+                                        (dismissedPage - 1) * DISMISSED_PAGE_SIZE,
+                                        dismissedPage * DISMISSED_PAGE_SIZE,
+                                    )
+                                    .map(d => (
+                                        <li
+                                            key={d.id}
+                                            className="data-row flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs"
+                                        >
+                                            <span className="min-w-0 flex-1 truncate" title={d.url_raw}>
+                                                {d.title}
+                                            </span>
+                                            <span className="text-muted-foreground shrink-0">
+                                                {timeAgo(d.updated_at)}移出
+                                            </span>
+                                            <Button
+                                                size="xs"
+                                                variant="outline"
+                                                disabled={reinstating !== null}
+                                                onClick={() => void reinstate(d.id)}
+                                                aria-label={`恢复资料：${d.title}`}
+                                            >
+                                                {reinstating === d.id ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+                                                恢复
+                                            </Button>
+                                        </li>
+                                    ))}
+                            </ul>
+                            <NumberedPagination
+                                className="mx-1 mt-3"
+                                label="已移出列表分页"
+                                page={dismissedPage}
+                                total={dismissed.length}
+                                pageSize={DISMISSED_PAGE_SIZE}
+                                disabled={reinstating !== null}
+                                onPageChange={setDismissedPage}
+                            />
+                        </>
+                    )}
+                </DialogContent>
+            </Dialog>
         </PageScroll>
+    )
+}
+
+/** D158 导出弹窗选项行：模板选择类选择器（UI 规范允许边框的一类） */
+function KbOption(props: { active: boolean; onClick: () => void; title: string; desc: string }) {
+    return (
+        <button
+            type="button"
+            onClick={props.onClick}
+            aria-pressed={props.active}
+            className={cn(
+                'w-full rounded-lg border px-3 py-2 text-left transition-colors',
+                props.active ? 'border-primary bg-primary/5' : 'hover:bg-accent/50',
+            )}
+        >
+            <p className="text-[13px] font-medium">{props.title}</p>
+            <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">{props.desc}</p>
+        </button>
     )
 }

@@ -5,11 +5,11 @@ export { MOCK_KEY, isMock } from '../mock-mode'
 
 // ---------- 内存数据库 ----------
 export interface MockVersion extends VersionRow {
-    moves?: Array<{ id: string; from: string }>
+    moves?: Array<{ id: string; from: string; to?: string }>
     /** 本批 AI 新建的目录（rollback 时已空则删——与服务端 deleteFolderIfEmpty 同口径） */
     createdFolders?: string[]
-    /** D43：本批标私密的条目（撤销时还原 is_private=0，与服务端 markPrivate 逆放同口径） */
-    unmarkPrivate?: string[]
+    /** D174：本批 moves 同时完成的私密状态变化，记录实际目标值。 */
+    privateTarget?: 0 | 1
     /** D91：本批转资料条目（撤销=恢复书签） */
     convertIds?: string[]
 }
@@ -80,6 +80,18 @@ export interface MockDb {
         count: number
         cohesion: number
         status: string
+        created_at: string
+        updated_at: string
+    }>
+    /** D156 目录合并建议（演示态；真实端由体检涓流产出、合并不自动执行） */
+    folderSynonymSuggestions: Array<{
+        id: string
+        from_folder_id: string
+        to_folder_id: string
+        method: string
+        score: number
+        status: string
+        evidence: string | null
         created_at: string
         updated_at: string
     }>
@@ -278,6 +290,8 @@ export function seed(): MockDb {
         { id: 'f-media', name: '影音娱乐', parent_id: null, is_system_inbox: 0 },
         { id: 'f-learn', name: '学习课程', parent_id: null, is_system_inbox: 0 },
         { id: 'f-life', name: '生活服务', parent_id: null, is_system_inbox: 0 },
+        // D156：一对同义目录（浏览器直建形态——空白差异），配一条已体检的建议，演示真实 patrol 产出后的状态
+        { id: 'f-read2', name: '阅读清单 ', parent_id: null, is_system_inbox: 0 },
     ]
 
     const dead = bookmarks.filter(b => b.status === 'dead')
@@ -509,6 +523,20 @@ export function seed(): MockDb {
                 status: 'pending',
                 created_at: d(1),
                 updated_at: d(1),
+            },
+        ],
+        // D156：预置一组「名称归一相同」的真同义示例（演示真实端体检产出形态；合并仍需用户点击）
+        folderSynonymSuggestions: [
+            {
+                id: 'fs-1',
+                from_folder_id: 'f-read',
+                to_folder_id: 'f-read2',
+                method: 'name',
+                score: 1,
+                status: 'open',
+                evidence: JSON.stringify({ nameEqual: true, nameSimilarity: 1, hostOverlap: null }),
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
             },
         ],
         privacy: ['*.12306.cn', '*.alipay.com', '*.icbc.com.cn', '*.gov.cn', '*.dianping.com', '*.bank-of-china.com'],

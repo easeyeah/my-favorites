@@ -16,7 +16,9 @@
  *  - materials_recent  最近入库 + 类型计数
  */
 import type { Context } from 'hono'
+import { canonicalizeUrl, INBOX_FOLDER_TITLE, matchCategoryFolderGlobally } from '@mf/shared'
 import type { Store } from '../../db/store'
+import type { Pipeline } from '../pipeline'
 import { SERVER_VERSION } from '../../version'
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-03-26', '2025-06-18'])
@@ -79,7 +81,66 @@ const TOOLS: ToolDef[] = [
             additionalProperties: false,
         },
     },
+    {
+        name: 'bookmarks_add',
+        description:
+            '收藏一个网址到书签库（D143）：按规范 URL 查重；不传 folder 时落收纳盒并自动归位（规则/AI 分类）。返回书签 id、标题与落点。私密/敏感是抓取侧的判定，收藏本身只保存 URL。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                url: { type: 'string', description: '要收藏的 http(s) 网址' },
+                title: { type: 'string', description: '标题（可空；留空由服务端抓取页面标题回填）' },
+                folder: { type: 'string', description: '目标目录名（可空；按名称在现有目录中唯一解析，解析不到或歧义时落收纳盒自动归位）' },
+                description: { type: 'string', description: '备注（可空）' },
+            },
+            required: ['url'],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'bookmarks_search',
+        description:
+            '检索书签库（D143）：关键词匹配标题/URL/描述，可按目录名（含子树）与状态过滤。返回摘要级元数据（不含正文；正文请用 bookmarks_get）。私密书签永不返回；已转资料的条目请用 materials_search。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                q: { type: 'string', description: '关键词（标题/URL/描述模糊匹配），可空' },
+                folder: { type: 'string', description: '目录名（唯一解析后含其子树），可空' },
+                status: { type: 'string', enum: ['normal', 'dead', 'suspect'], description: '状态过滤，可空' },
+                limit: { type: 'number', description: '返回条数上限（默认 10，最大 50）' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'bookmarks_get',
+        description:
+            '按 id 取单条书签详情：标题、URL、目录路径、备注、摘要/标签（如有已存内容），以及已存全文（≤2 万字）。私密书签不返回；已转资料的条目会提示改用 materials_get。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '书签 id（bookmarks_search 返回的 id）' },
+            },
+            required: ['id'],
+            additionalProperties: false,
+        },
+    },
 ]
+
+/** 目录完整路径（名称数组）——MCP 展示口径与管理台目录树一致 */
+function folderPathOf(store: Store, folderId: string | null): string[] {
+    if (!folderId) return []
+    const folders = store.listFolders()
+    const byId = new Map(folders.map(f => [f.id, f]))
+    const path: string[] = []
+    let cur = byId.get(folderId)
+    let guard = 0
+    while (cur && guard++ < 32) {
+        path.unshift(cur.name)
+        cur = cur.parent_id ? byId.get(cur.parent_id) : undefined
+    }
+    return path
+}
 
 /** 摘要级行（materials_search/recent 返回）：不含全文——全文走 get，控制 token 体量 */
 function slimRow(r: Record<string, unknown>): Record<string, unknown> {
@@ -99,6 +160,7 @@ function slimRow(r: Record<string, unknown>): Record<string, unknown> {
 
 async function callTool(
     store: Store,
+    pipeline: Pipeline,
     name: string,
     args: Record<string, unknown>,
 ): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; message: string }> {
@@ -137,6 +199,138 @@ async function callTool(
         return { ok: true, payload: { counts: store.countMaterials(), materials: rows.map(slimRow) } }
     }
 
+    // ---------- D143：书签库读写（AI 一等消费者从资料扩展到书签面） ----------
+
+    if (name === 'bookmarks_add') {
+        const url = typeof args.url === 'string' ? args.url.trim() : ''
+        if (!url) return { ok: false, message: 'url is required' }
+        const canon = canonicalizeUrl(url)
+        if (!canon) return { ok: false, message: 'invalid_url: 需要 http(s) 网址' }
+        const existing = store.findByCanonical(canon.canonical)
+        if (existing) {
+            return {
+                ok: true,
+                payload: {
+                    id: existing.id,
+                    title: existing.title,
+                    url: existing.url_canonical,
+                    folder_path: folderPathOf(store, existing.folder_id),
+                    duplicate: true,
+                    ...(existing.materialized_at
+                        ? {
+                              materialized: true,
+                              note: '该网址已在资料库（书签面已隐藏），可用 materials_search 检索',
+                          }
+                        : {}),
+                },
+            }
+        }
+        let folderId: string | undefined
+        let note: string | undefined
+        if (typeof args.folder === 'string' && args.folder.trim()) {
+            const hit = matchCategoryFolderGlobally(store.listFolders(), args.folder.trim())
+            if (hit) folderId = hit.id
+            else note = `目录「${args.folder.trim()}」不存在或无法唯一解析，已收藏到收纳盒，将按内容自动归位`
+        }
+        const inbox = store.inboxFolder() ?? store.createFolder(INBOX_FOLDER_TITLE, null, 'user', true)
+        const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : url
+        const bm = store.createBookmark({
+            folderId: folderId ?? inbox.id,
+            urlRaw: url,
+            urlCanonical: canon.canonical,
+            urlKeyVersion: canon.rulesVersion,
+            title,
+            ...(typeof args.description === 'string' && args.description.trim()
+                ? { description: args.description.trim().slice(0, 500) }
+                : {}),
+        })
+        // D143 A2：与 POST /bookmarks 共用创建后置动作单点（webhook / 媒体物化 / 无扩展捕获触发）
+        await pipeline.onBookmarkCreated(bm)
+        const placed = store.getBookmark(bm.id) ?? bm
+        return {
+            ok: true,
+            payload: {
+                id: placed.id,
+                title: placed.title,
+                url: placed.url_canonical,
+                folder_path: folderPathOf(store, placed.folder_id),
+                // inbox 表达「创建落点」而非当前态（自动归位可能在响应前已完成，读当前目录会竞态）
+                inbox: folderId === undefined,
+                duplicate: false,
+                ...(note ? { note } : {}),
+            },
+        }
+    }
+
+    if (name === 'bookmarks_search') {
+        let folderIds: string[] | undefined
+        if (typeof args.folder === 'string' && args.folder.trim()) {
+            const hit = matchCategoryFolderGlobally(store.listFolders(), args.folder.trim())
+            if (!hit)
+                return {
+                    ok: false,
+                    message: `folder not found or ambiguous: ${args.folder.trim()}（可改用 q 关键词检索）`,
+                }
+            folderIds = store.folderSubtreeIds(hit.id)
+        }
+        const status =
+            typeof args.status === 'string' && ['normal', 'dead', 'suspect'].includes(args.status)
+                ? args.status
+                : undefined
+        const rows = store.listBookmarks({
+            q: typeof args.q === 'string' && args.q.trim() ? args.q.trim() : undefined,
+            folderIds,
+            status,
+            includePrivate: false,
+            limit: num(args.limit, 10, 50),
+        })
+        const bookmarks = rows.map(r => {
+            const cache = store.getCache(r.id)
+            return {
+                id: r.id,
+                title: r.title,
+                url: r.url_canonical,
+                folder_path: folderPathOf(store, r.folder_id),
+                status: r.status,
+                summary: cache?.l1_summary ?? null,
+                tags: cache?.l1_tags ?? [],
+                has_full_text: typeof cache?.l2_text === 'string' && cache.l2_text.length > 0,
+                collected_at: r.added_at,
+            }
+        })
+        return { ok: true, payload: { count: bookmarks.length, bookmarks } }
+    }
+
+    if (name === 'bookmarks_get') {
+        const id = typeof args.id === 'string' ? args.id : ''
+        const bm = store.getBookmark(id)
+        // 私密永不进 MCP（外部 AI 面，无 X-MF-Private 通道）；不存在与私密同口径，不泄漏存在性
+        if (!bm || bm.is_private === 1) return { ok: false, message: `bookmark not found: ${id}` }
+        if (bm.materialized_at) {
+            const m = store.getMaterialByBookmark(id)
+            return {
+                ok: false,
+                message: `该收藏已转入资料库（书签面已隐藏）${m ? `，请用 materials_get（id: ${m.id}）` : '，请用 materials_search 检索'}`,
+            }
+        }
+        const cache = store.getCache(id)
+        return {
+            ok: true,
+            payload: {
+                id: bm.id,
+                title: bm.title,
+                url: bm.url_canonical,
+                folder_path: folderPathOf(store, bm.folder_id),
+                description: bm.description ?? null,
+                status: bm.status,
+                summary: cache?.l1_summary ?? null,
+                tags: cache?.l1_tags ?? [],
+                full_text: typeof cache?.l2_text === 'string' && cache.l2_text.length > 0 ? cache.l2_text : null,
+                collected_at: bm.added_at,
+            },
+        }
+    }
+
     return { ok: false, message: `unknown tool: ${name}` }
 }
 
@@ -149,7 +343,7 @@ function rpcError(id: JsonRpcRequest['id'], code: number, message: string): Reco
 }
 
 /** POST /api/v1/mcp：JSON-RPC 分发（鉴权由 /api/v1 中间件前置） */
-export async function handleMcpRequest(store: Store, c: Context): Promise<Response> {
+export async function handleMcpRequest(store: Store, pipeline: Pipeline, c: Context): Promise<Response> {
     const body = (await c.req.json().catch(() => null)) as JsonRpcRequest | null
     if (!body || typeof body.method !== 'string') {
         return c.json(rpcError(null, -32600, 'invalid request: JSON-RPC 2.0 body required'), 400)
@@ -168,9 +362,9 @@ export async function handleMcpRequest(store: Store, c: Context): Promise<Respon
             rpcResult(id, {
                 protocolVersion,
                 capabilities: { tools: { listChanged: false } },
-                serverInfo: { name: 'my-favorites-materials', version: SERVER_VERSION },
+                serverInfo: { name: 'my-favorites', version: SERVER_VERSION },
                 instructions:
-                    'my-favorites 资料库：用户收藏内容的 AI 自动分类库。先 materials_search/materials_recent 定位，再 materials_get 读取全文。',
+                    'my-favorites 个人书签与资料库：书签面用 bookmarks_search/bookmarks_get（书签库元数据与已存全文），收藏用 bookmarks_add；内容型收藏在资料库，先 materials_search/materials_recent 定位，再 materials_get 读取全文。',
             }),
         )
     }
@@ -182,7 +376,7 @@ export async function handleMcpRequest(store: Store, c: Context): Promise<Respon
     if (method === 'tools/call') {
         const name = typeof params.name === 'string' ? params.name : ''
         const args = (params.arguments ?? {}) as Record<string, unknown>
-        const out = await callTool(store, name, args)
+        const out = await callTool(store, pipeline, name, args)
         if (!out.ok) {
             // 工具级失败按 MCP 惯例回 isError 结果（而非协议错误），AI 可据此调整参数
             return c.json(rpcResult(id, { content: [{ type: 'text', text: out.message }], isError: true }))

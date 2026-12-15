@@ -47,6 +47,28 @@ export const fetchers = {
     healthReport: (cfg: AdminConfig) => api<Types.HealthReport>(cfg, '/health-report'),
     folderTree: (cfg: AdminConfig, signal?: AbortSignal) =>
         api<Types.FolderTreeNode[]>(cfg, '/folders/tree', { headers: privateHeaders(), signal }),
+    // D156：目录同义体检建议（只读；合并/忽略都是用户显式动作）
+    folderSynonymSuggestions: (cfg: AdminConfig, signal?: AbortSignal) =>
+        api<{ suggestions: Types.FolderMergeSuggestion[] }>(cfg, '/folders/synonym-suggestions', {
+            headers: privateHeaders(),
+            signal,
+        }),
+    mergeFolders: (cfg: AdminConfig, fromFolderId: string, toFolderId: string) =>
+        api<{ movedBookmarks: number; removedFolders: number; versionId: string }>(cfg, '/folders/merge', {
+            method: 'POST',
+            headers: privateHeaders(),
+            body: JSON.stringify({ fromFolderId, toFolderId }),
+        }),
+    dismissFolderSynonymSuggestion: (cfg: AdminConfig, id: string) =>
+        api<{ ok: boolean }>(cfg, `/folders/synonym-suggestions/${encodeURIComponent(id)}/dismiss`, {
+            method: 'POST',
+            headers: privateHeaders(),
+        }),
+    scanFolderSynonyms: (cfg: AdminConfig) =>
+        api<{ suggestions: Types.FolderMergeSuggestion[] }>(cfg, '/folders/synonym-suggestions/scan', {
+            method: 'POST',
+            headers: privateHeaders(),
+        }),
     bookmarks: (
         cfg: AdminConfig,
         q: {
@@ -84,12 +106,13 @@ export const fetchers = {
             { headers: privateHeaders() },
         ),
     prefs: (cfg: AdminConfig, signal?: AbortSignal) =>
-        api<{ modules?: { navsite: boolean; ai: boolean }; [key: string]: unknown }>(cfg, '/settings/prefs', {
-            headers: privateHeaders(),
-            signal,
-        }),
+        api<{ modules?: { navsite: boolean; ai: boolean; kbexport?: boolean }; [key: string]: unknown }>(
+            cfg,
+            '/settings/prefs',
+            { headers: privateHeaders(), signal },
+        ),
     savePrefs: (cfg: AdminConfig, patch: Record<string, unknown>) =>
-        api<{ ok: boolean; modules?: { navsite: boolean; ai: boolean } }>(cfg, '/settings/prefs', {
+        api<{ ok: boolean; modules?: { navsite: boolean; ai: boolean; kbexport?: boolean } }>(cfg, '/settings/prefs', {
             method: 'PATCH',
             body: JSON.stringify(patch),
         }),
@@ -135,7 +158,22 @@ export const fetchers = {
             `/search?q=${encodeURIComponent(q)}${semantic ? '&semantic=1' : ''}`,
             { headers: privateHeaders(), signal },
         ),
-    versions: (cfg: AdminConfig) => api<{ versions: Types.VersionRow[] }>(cfg, '/organize/versions'),
+    versions: (cfg: AdminConfig, opts?: { limit?: number; offset?: number; signal?: AbortSignal }) =>
+        api<{ versions: Types.VersionRow[]; total?: number }>(
+            cfg,
+            `/organize/versions?limit=${opts?.limit ?? 50}&offset=${opts?.offset ?? 0}`,
+            { headers: privateHeaders(), signal: opts?.signal },
+        ),
+    versionDetail: (
+        cfg: AdminConfig,
+        id: string,
+        opts?: { limit?: number; offset?: number; signal?: AbortSignal },
+    ) =>
+        api<Types.VersionDetail>(
+            cfg,
+            `/organize/versions/${encodeURIComponent(id)}?limit=${opts?.limit ?? 10}&offset=${opts?.offset ?? 0}`,
+            { headers: privateHeaders(), signal: opts?.signal },
+        ),
     linkReport: (cfg: AdminConfig, signal?: AbortSignal) =>
         api<Types.LinkCheckReport>(cfg, '/maintenance/report/latest?type=link_check', { signal }),
     linkStart: (cfg: AdminConfig, folderId?: string | null) =>
@@ -233,10 +271,29 @@ export const fetchers = {
         api<Types.MaterialDetail>(cfg, `/materials/${id}`, { headers: privateHeaders() }),
     materialCover: (cfg: AdminConfig, id: string) => apiDownload(cfg, `/materials/${id}/cover`),
     materialExport: (cfg: AdminConfig, id: string) => apiDownload(cfg, `/materials/${id}/export`),
+    /** D167 单条查看凭证签发（Set-Cookie mf_view 8h 绑定租户；url 为稳定文档地址，无查询参数） */
+    materialViewLink: (cfg: AdminConfig, id: string) =>
+        api<{ url: string; expiresAt: number }>(cfg, `/materials/${encodeURIComponent(id)}/view-link`, {
+            headers: privateHeaders(),
+        }),
+    /** D158/D160 知识库导出（产品插件 kbexport，唯一形态 = zip）：范围筛选由调用方拼装（空 = 全部资料） */
+    materialKbExport: (cfg: AdminConfig, f: { type?: string; q?: string; category?: string; uncategorized?: boolean }) => {
+        const p = new URLSearchParams()
+        if (f.type) p.set('type', f.type)
+        if (f.q) p.set('q', f.q)
+        if (f.category) p.set('category', f.category)
+        if (f.uncategorized) p.set('uncategorized', '1')
+        return apiDownload(cfg, `/materials/export?${p}`)
+    },
     materialDismiss: (cfg: AdminConfig, id: string) =>
         mutateMaterial(cfg, `/materials/${encodeURIComponent(id)}`, 'DELETE'),
     materialRestore: (cfg: AdminConfig, id: string) =>
         mutateMaterial(cfg, `/materials/${encodeURIComponent(id)}/restore`, 'POST'),
+    /** D168 重新提取正文（服务端重抓 + 旧提纯作废；下一面查看自动重提纯） */
+    materialRecapture: (cfg: AdminConfig, id: string) =>
+        api<{ ok: true; textLength: number }>(cfg, `/materials/${encodeURIComponent(id)}/recapture`, {
+            method: 'POST',
+        }),
     /** D136：已移出清单与恢复（dismissed 可逆） */
     materialsDismissed: (cfg: AdminConfig) =>
         api<{ items: Types.MaterialDismissedItem[] }>(cfg, '/materials/dismissed'),
@@ -304,7 +361,7 @@ export const fetchers = {
         taskRequest<{ task: Types.OrganizeTask; pending: boolean }>(
             cfg,
             `/organize/tasks/${encodeURIComponent(id)}/undo`,
-            { method: 'POST', body: '{}' },
+            { method: 'POST', body: '{}', headers: privateHeaders() },
         ),
     organizePreview: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
         taskRequest<Types.OrganizePreviewTree>(cfg, `/organize/tasks/${encodeURIComponent(id)}/preview`, { signal }),

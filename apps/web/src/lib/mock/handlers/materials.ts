@@ -78,13 +78,17 @@ export function handleMaterials(method: string, path: string, seg: string[], ctx
     }
 
     if (method === 'GET' && path === '/materials/facets') {
-        // 分面统计（演示态）：AI 分类树计数 + AI 标签频次榜，从 mock 材料实时聚合
+        // 分面统计（演示态）：AI 分类树计数 + AI 标签频次榜，从 mock 材料实时聚合。
+        // G parity：与服务端 materialFacets(includePrivate) 同口径——私密隐藏时计数不含私密条目，
+        // 否则「未分类 = 全部 − Σ分类」推导会与列表对不上
+        const hidePrivate = !privateVisibleIn(ctx)
         const catMap = new Map<string, number>()
         const tagMap = new Map<string, number>()
         for (const m of db.materials) {
             if (m.status === 'dismissed') continue
-            if (m.category) catMap.set(m.category, (catMap.get(m.category) ?? 0) + 1)
             const b = db.bookmarks.find(x => x.id === m.bookmark_id)
+            if (!b || (hidePrivate && b.is_private === 1)) continue
+            if (m.category) catMap.set(m.category, (catMap.get(m.category) ?? 0) + 1)
             const tags = (b as Bookmark & { cache?: { l1_tags?: string[] } })?.cache?.l1_tags ?? []
             for (const t of tags) tagMap.set(t, (tagMap.get(t) ?? 0) + 1)
         }
@@ -135,6 +139,16 @@ export function handleMaterials(method: string, path: string, seg: string[], ctx
         return row ?? undefined
     }
 
+    // D167 查看凭证签发（演示态）：稳定文档 URL 无查询参数（8 小时口径与真实 Cookie 凭证一致）
+    if (method === 'GET' && seg[0] === 'materials' && seg.length === 3 && seg[2] === 'view-link') {
+        const m = db.materials.find(x => x.id === seg[1]) ?? db.materials[0]
+        if (!m) return { error: 'not_found' }
+        return {
+            url: `/materials/${m.id}/view`,
+            expiresAt: Date.now() + 8 * 3600_000,
+        }
+    }
+
     if (method === 'DELETE' && seg[0] === 'materials' && seg.length === 2) {
         const m = db.materials.find(x => x.id === seg[1])
         if (!m || m.status === 'dismissed') return { error: 'not_found' }
@@ -160,6 +174,16 @@ export function handleMaterials(method: string, path: string, seg: string[], ctx
         b.materialized = false
         m.materialized = 0
         return { ok: true }
+    }
+
+    // D168 重新提取正文（演示态）：文章条目刷新 textLen（模拟服务端重抓 + 旧提纯作废）
+    if (method === 'POST' && seg[0] === 'materials' && seg.length === 3 && seg[2] === 'recapture') {
+        const m = db.materials.find(x => x.id === seg[1])
+        if (!m) return { error: 'not_found' }
+        if (m.type === 'article') {
+            m.textLen = Math.max(m.textLen, 2400) + 37 // 模拟新提取（演示：篇幅略增）
+        }
+        return { ok: true, textLength: m.type === 'article' ? m.textLen : 0 }
     }
     return undefined
 }

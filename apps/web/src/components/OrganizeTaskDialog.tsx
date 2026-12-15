@@ -117,6 +117,7 @@ const CATEGORY_STATE: Record<string, string> = {
 
 function taskStatusLabel(t: OrganizeTask): string {
     if (t.undo_status === 'pending' || t.undo_status === 'running') return '撤销中'
+    if (t.undo_status === 'failed') return '撤销未完成'
     if (t.undo_status === 'completed') return '已撤销'
     if (t.undo_status === 'partial') return '部分撤销'
     if (t.status === 'review') return '待评估'
@@ -432,7 +433,7 @@ function TaskDetail({
                 toast.ok('已放弃预览：零变更，方案不再保留')
             } else {
                 await fetchers.organizeTaskUndo(cfg, taskId)
-                toast.info(active ? '已请求撤销：先停止并排空在途提交，再按批次逆序恢复' : '正在撤销这次整理…')
+                toast.info(active ? '已请求撤销：整理会先停止，已提交的改动随后恢复到原位' : '正在撤销这次整理…')
             }
             await refresh()
         } catch (e) {
@@ -796,11 +797,11 @@ function TaskDetail({
                             title={
                                 undoStatus === 'none'
                                     ? '恢复这次整理的书签归位与转换；资料与正文保留'
-                                    : '继续未完成的撤销'
+                                    : '撤销本次任务剩余的全部批次，单批请到版本历史操作'
                             }
                         >
                             {busy === 'undo' ? <Loader2 className="animate-spin" /> : <RotateCcw />}
-                            {undoStatus === 'none' ? '撤销本次整理' : '继续撤销'}
+                            {undoStatus === 'none' ? '撤销本次整理' : '撤销所有剩余批次'}
                         </Btn>
                     )}
                     {canRestart && (
@@ -1218,7 +1219,7 @@ function TaskList({
                 <div className="py-6 text-center">
                     <p className="text-muted-foreground text-[13px]">还没有整理记录</p>
                     <p className="text-muted-foreground/70 mt-1 text-xs">
-                        在目录上点「整理此目录」，或用目录树底部的「整理全部书签」，就会开始第一次整理。
+                        在目录上点「整理此目录」，或用目录树底部的「直接整理全部书签」，就会开始第一次整理。
                     </p>
                 </div>
             ) : (

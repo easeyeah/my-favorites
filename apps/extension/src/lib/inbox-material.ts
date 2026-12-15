@@ -5,6 +5,7 @@ import { browser } from 'wxt/browser'
 import { api, getConfig } from './api'
 import { getDeviceId } from './device'
 import { withBrowserExecutor } from './executor'
+import { isBrowserWritePausedError, withBrowserWriteActivity } from './browser-write-pause'
 
 interface MaterialIdentity {
     browser_bookmark_id: string
@@ -17,8 +18,9 @@ let running: Promise<number> | null = null
 
 export function reconcileInboxMaterials(): Promise<number> {
     if (running) return running
-    running = reconcile()
+    running = withBrowserWriteActivity(reconcile)
         .catch(async (err: unknown) => {
+            if (isBrowserWritePausedError(err)) return 0 // 临时停写，不把未执行的删除记成完成或故障
             const reason = String(err).slice(0, 200)
             console.warn('[inbox-material] cleanup failed:', reason)
             await browser.storage.local.set({ mfInboxMaterialError: { at: Date.now(), reason } })

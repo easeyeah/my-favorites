@@ -3,9 +3,9 @@
  * - CheckupSection：失效检测（书签页「失效」标签页）——进度流 + 失效/疑似明细
  * - DupSection：重复书签（书签页「重复」标签页）——实时组明细 + 合并全部（D28：直接生效，7 天内版本可恢复；
  *   D109：清单每次现算，与合并同源）
- * - HistoryTrigger / HistorySection：版本历史——入口挂目录树底部「整理全部书签」下方（链接态开关，移动端在目录 chips 行），
- *   点击后右栏切换为历史时间线面板（整理的唯一安全面）
- * - OrganizeAllButton：整理全部书签（D110）——入口挂目录树底部（移动端在目录 chips 行），
+ * - HistoryTrigger / HistorySection：版本历史——入口挂目录树底部「直接整理全部书签」下方（链接态开关，移动端在目录 chips 行），
+ *   点击后右栏切换为历史时间线面板（整理的唯一安全面；版本历史撤销单个批次，整次撤销在整理记录）
+ * - OrganizeAllButton：直接整理全部书签（D110）——入口挂目录树底部（移动端在目录 chips 行），
  *   点击即创建整库整理任务并打开任务弹窗（OrganizeTaskDialog），与目录整理同一流程；
  *   取代旧的同步全库重分类面板（ReorgSection 已下线）。归档/删除建议永不自动执行（红线③）。
  * - SensitiveButton / SensitiveSection：敏感内容旁路（D43）——入口挂目录树底部版本历史下方，
@@ -40,11 +40,14 @@ import {
     toast,
 } from '@/components/shared'
 import { useShell } from '@/components/layout'
+import { OrganizeVersionDetailDialog } from '@/components/organize-version-detail'
 import { useServerChanges } from '@/lib/events'
+import { VERSION_UNDO_HINT, versionHeadline } from '@/lib/organize-version-copy'
 import {
     ApiError,
     apiCall,
     fetchers,
+    privateHeaders,
     type DupView,
     type LinkCheckStatus,
     type LinkCheckTaskView,
@@ -557,7 +560,8 @@ export function HistoryTrigger({
     const load = useCallback(() => {
         fetchers
             .versions(cfg)
-            .then(r => setCount(r.versions.length))
+            // G：角标用 total（全量计数）——此前取 versions.length（首窗口条数），版本超过一页就少报
+            .then(r => setCount(r.total ?? r.versions.length))
             .catch(() => setCount(0))
     }, [cfg])
 
@@ -568,7 +572,7 @@ export function HistoryTrigger({
         return () => window.removeEventListener('mf:versions-changed', h)
     }, [load])
 
-    const title = '每次整理都记为版本，逐条撤销——整理的唯一安全面'
+    const title = '整理的每一批都记为版本，可撤销单个批次——整理的唯一安全面；整次任务的撤销在「整理记录」里'
     return mobile ? (
         <button
             onClick={onClick}
@@ -598,8 +602,10 @@ export function HistoryTrigger({
     )
 }
 
-/** 整理全部书签入口（D110，目录树底部 / 移动端目录 chips）：点击即创建整库整理任务并打开任务弹窗，
+/** 直接整理全部书签入口（D110，目录树底部 / 移动端目录 chips）：点击即创建整库整理任务并打开任务弹窗，
  *  与目录整理同一流程（进度、可停止、可撤销）；取代旧的同步全库重分类面板。
+ *  撤销口径与实现一致：整次撤销（按批次逆序恢复整个任务）在「整理记录」的任务详情里；
+ *  版本历史撤销的是单个批次版本。
  *  confirmLabel：同范围已有待评估预览时的误触确认——第一次点击先要求确认（§3.2），由页面传入 */
 export function OrganizeAllButton({
     mobile = false,
@@ -611,11 +617,11 @@ export function OrganizeAllButton({
     confirmLabel?: string
 }) {
     const title =
-        '整理整个书签库：按内容重新规划目录并归位书签，内容页转入资料——只移动不删除，有进度、可停止、可整次撤销'
+        '直接整理全部书签：按内容重新规划目录并归位书签，内容页转入资料——立即生效、先整理先变动；只移动不删除，有进度、可停止；整理记录里可整次撤销，版本历史可撤销单个批次'
     return mobile ? (
         <TidyChip
             icon={Sparkles}
-            label={confirmLabel ?? '整理全部书签'}
+            label={confirmLabel ?? '直接整理全部书签'}
             title={confirmLabel ? '再点一次确认：这份方案尚未评估，直接整理会按方案改动书签（仍可撤销）' : title}
             onClick={onClick}
         />
@@ -627,7 +633,7 @@ export function OrganizeAllButton({
             className="text-muted-foreground hover:bg-accent/50 hover:text-foreground mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors"
         >
             <Sparkles className={confirmLabel ? 'text-amber-500 size-3.5' : 'size-3.5'} />{' '}
-            {confirmLabel ?? '整理全部书签'}
+            {confirmLabel ?? '直接整理全部书签'}
         </button>
     )
 }
@@ -715,6 +721,7 @@ export function SensitiveSection({
         try {
             const r = await apiCall<{ reversed: number }>(cfg, `/organize/rollback/${result.versionId}`, {
                 method: 'POST',
+                headers: privateHeaders(),
             })
             tidyNotify.ok(`已还原 ${r.reversed} 项——私密标记与目录都回到原样`)
             setResult(null)
@@ -792,8 +799,17 @@ export function SensitiveSection({
     )
 }
 
-/** 版本历史面板（右栏内容区）：整理的唯一安全面；撤销 = 逆放 diff 生成新版本，历史永不删除（红线③） */
-export function HistorySection({ onClose, onApplied }: { onClose: () => void; onApplied: () => void }) {
+/** 版本历史面板（右栏内容区）：整理的唯一安全面；撤销单个批次恢复该批改动前的位置并记为新版本，历史永不删除（红线③） */
+export function HistorySection({
+    onClose,
+    onApplied,
+    onShowTaskRecords,
+}: {
+    onClose: () => void
+    onApplied: () => void
+    /** 指向「整理记录」的入口（整次任务撤销的唯一位置）；缺省时说明句不含跳转 */
+    onShowTaskRecords?: () => void
+}) {
     const { cfg, refreshBadges } = useShell()
     const [versions, setVersions] = useState<VersionRow[]>([])
     const [busy, setBusy] = useState(false)
@@ -801,6 +817,7 @@ export function HistorySection({ onClose, onApplied }: { onClose: () => void; on
     const [page, setPage] = useState(1)
     const [total, setTotal] = useState(0)
     const [error, setError] = useState('')
+    const [detailVersion, setDetailVersion] = useState<VersionRow | null>(null)
     const request = useRef<AbortController | null>(null)
     const rollingBack = useRef(false)
     const pageSize = 10
@@ -810,15 +827,12 @@ export function HistorySection({ onClose, onApplied }: { onClose: () => void; on
         const controller = new AbortController()
         request.current = controller
         setLoading(true)
-        void apiCall<{ versions: VersionRow[]; total: number }>(
-            cfg,
-            `/organize/versions?limit=${pageSize}&offset=${(page - 1) * pageSize}`,
-            { signal: controller.signal },
-        )
+        void fetchers
+            .versions(cfg, { limit: pageSize, offset: (page - 1) * pageSize, signal: controller.signal })
             .then(r => {
                 if (controller.signal.aborted) return
-                setTotal(r.total)
-                const last = Math.max(1, Math.ceil(r.total / pageSize))
+                setTotal(r.total ?? r.versions.length)
+                const last = Math.max(1, Math.ceil((r.total ?? r.versions.length) / pageSize))
                 if (page > last) setPage(last)
                 else setVersions(r.versions)
                 setError('')
@@ -844,12 +858,13 @@ export function HistorySection({ onClose, onApplied }: { onClose: () => void; on
     useServerChanges(load)
 
     async function rollback(v: VersionRow) {
-        if (rollingBack.current) return
+        if (rollingBack.current || v.canRevert === false) return
         rollingBack.current = true
         setBusy(true)
         try {
             const r = await apiCall<{ reversed: number; pending?: boolean }>(cfg, `/organize/rollback/${v.id}`, {
                 method: 'POST',
+                headers: privateHeaders(),
             })
             if (r.pending) {
                 // D92：任务仍在进行——已请求停止，撤销会在在途提交排空后执行（可在整理记录里查看）
@@ -874,7 +889,16 @@ export function HistorySection({ onClose, onApplied }: { onClose: () => void; on
                 <div>
                     <h3 className="text-base font-semibold tracking-tight">版本历史</h3>
                     <p className="text-muted-foreground mt-1 max-w-xl text-sm">
-                        每次整理都记为一个版本；撤销 = 逆放 diff 生成新版本，历史永不删除，浏览器书签树同步回移。
+                        {VERSION_UNDO_HINT}——撤销本身也记为新版本，历史永不删除。点「查看详情」可核对每条书签的去向与依据。
+                        {onShowTaskRecords && (
+                            <>
+                                要撤销整次整理，去「
+                                <button className="text-foreground hover:underline" onClick={onShowTaskRecords}>
+                                    整理记录
+                                </button>
+                                」的任务详情里操作。
+                            </>
+                        )}
                     </p>
                 </div>
                 <button
@@ -923,41 +947,44 @@ export function HistorySection({ onClose, onApplied }: { onClose: () => void; on
                                     )}
                                 >
                                     <p className="flex items-center gap-1.5 text-[13px] font-semibold">
-                                        <span className="min-w-0 flex-1 truncate">
-                                            {v.label === 'material_convert'
-                                                ? v.kind === 'undo'
-                                                    ? '重新收入资料库'
-                                                    : '自动收入资料库'
-                                                : v.label === 'organize_task'
-                                                  ? // D92：目录整理任务的批次（整次撤销在「整理记录」里，这里也可单批撤销）
-                                                    v.kind === 'undo'
-                                                      ? '撤销目录整理'
-                                                      : '目录整理' + (v.task_batch ? ` · 第 ${v.task_batch} 批` : '')
-                                                  : v.kind === 'undo'
-                                                    ? '撤销操作'
-                                                    : v.kind === 'apply'
-                                                      ? '自动整理'
-                                                      : v.kind || '整理'}
-                                        </span>
+                                        <span className="min-w-0 flex-1 truncate">{versionHeadline(v)}</span>
                                         {i === 0 && page === 1 && v.reverted === 0 && (
                                             <Badge className="px-1.5 py-0">最新</Badge>
                                         )}
                                     </p>
                                     <p className="text-muted-foreground mt-0.5 text-xs">
-                                        {v.actionCount} 项 · {timeAgo(v.created_at)}
+                                        {(v.visibleActionCount ?? v.actionCount)} 项可见 · {timeAgo(v.created_at)}
                                         {v.reverted > 0 && ' · 已撤销'}
                                     </p>
-                                    {v.reverted === 0 && (
-                                        <Btn
-                                            size="xs"
-                                            className="mt-1.5"
-                                            disabled={busy || loading}
-                                            onClick={() => void rollback(v)}
-                                            title="逆放这次变更（生成新版本，保留后续手动改动）"
-                                        >
-                                            {busy ? <Loader2 className="animate-spin" /> : <RotateCcw />} 撤销这次处理
-                                        </Btn>
+                                    {v.sample?.title && (
+                                        <p className="text-muted-foreground mt-1 truncate text-xs">
+                                            {v.sample.title}
+                                            {v.sample.fromLabel && v.sample.toLabel
+                                                ? ` · ${v.sample.fromLabel} → ${v.sample.toLabel}`
+                                                : ''}
+                                        </p>
                                     )}
+                                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                        <Btn size="xs" disabled={loading} onClick={() => setDetailVersion(v)}>
+                                            查看详情
+                                        </Btn>
+                                        {v.reverted === 0 && v.canRevert !== false && (
+                                            <Btn
+                                                size="xs"
+                                                disabled={busy || loading}
+                                                onClick={() => void rollback(v)}
+                                                title={`${VERSION_UNDO_HINT}；整次任务的撤销在「整理记录」里`}
+                                            >
+                                                {busy ? <Loader2 className="animate-spin" /> : <RotateCcw />}{' '}
+                                                撤销这次处理
+                                            </Btn>
+                                        )}
+                                        {v.reverted === 0 && v.canRevert === false && (
+                                            <span className="text-muted-foreground text-[11px]">
+                                                需开启显示私密后撤销
+                                            </span>
+                                        )}
+                                    </div>
                                 </div>
                             </li>
                         ))}
@@ -971,6 +998,14 @@ export function HistorySection({ onClose, onApplied }: { onClose: () => void; on
                 onPageChange={setPage}
                 disabled={loading || busy}
                 label="版本历史分页"
+            />
+            <OrganizeVersionDetailDialog
+                version={detailVersion}
+                open={detailVersion !== null}
+                onOpenChange={open => {
+                    if (!open) setDetailVersion(null)
+                }}
+                onUndone={load}
             />
         </div>
     )

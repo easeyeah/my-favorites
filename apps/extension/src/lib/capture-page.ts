@@ -9,6 +9,7 @@
  * MV3 隔离世界禁 eval，@mozilla/readability 不能经 executeScript func 序列化。
  */
 import { Readability } from '@mozilla/readability'
+import { decodeHtmlEntities, isNoiseImage, mdImageMarker, MAX_PAGE_IMAGES } from '@mf/shared'
 
 export interface PageCaptureResult {
     title: string
@@ -42,7 +43,41 @@ export function extractCapture(doc: Document): PageCaptureResult {
     try {
         const clone = doc.cloneNode(true) as Document
         const article = new Readability(clone).parse()
-        const text = (article?.textContent ?? '').replace(/\s+/g, ' ').trim()
+        // D166：链接保留——textContent 会丢掉全部 <a href>（资源类页面的下载地址/网盘链接
+        // 是核心内容），锚点转 Markdown 链接后再取文本；实体解码（源站常输出 &#NNNN; 字面量）。
+        const content = (article?.content ?? null) as Element | null
+        if (content) {
+            // D166 插图保留：<img> → `![alt](src)`（logo/图标/小尺寸装饰过滤；相对地址解析；单页封顶）
+            const base = doc.location?.href ?? undefined
+            const seenImages = new Set<string>()
+            let imageCount = 0
+            const num = (v: string | null): number | undefined => {
+                const n = Number.parseInt(v ?? '', 10)
+                return Number.isFinite(n) ? n : undefined
+            }
+            for (const img of Array.from(content.querySelectorAll('img'))) {
+                const marker = mdImageMarker(
+                    img.getAttribute('src') ?? img.getAttribute('data-src') ?? '',
+                    img.getAttribute('alt') ?? '',
+                    base,
+                )
+                const drop = !marker || seenImages.has(marker) || imageCount >= MAX_PAGE_IMAGES || isNoiseImage(img.getAttribute('src') ?? '', img.getAttribute('alt') ?? '', num(img.getAttribute('width')), num(img.getAttribute('height')))
+                img.replaceWith((img.ownerDocument ?? doc).createTextNode(drop ? ' ' : marker))
+                if (marker && !drop) {
+                    seenImages.add(marker)
+                    imageCount += 1
+                }
+            }
+            for (const a of Array.from(content.querySelectorAll('a[href]'))) {
+                const href = a.getAttribute('href')
+                const text = (a.textContent ?? '').replace(/\s+/g, ' ').trim()
+                if (!href) continue
+                const md = text ? `[${text}](${href})` : href
+                a.replaceWith((a.ownerDocument ?? doc).createTextNode(md))
+            }
+        }
+        const text = decodeHtmlEntities((content?.textContent ?? article?.textContent ?? '').replace(/\s+/g, ' ').trim())
+        console.log('[capture-debug] 锚点替换后含 md 链接:', text.includes('[夸克网盘]'), '| content 类型:', (content as unknown)?.constructor?.name ?? 'null')
         if (text.length >= MIN_ARTICLE_CHARS) {
             return {
                 title: article?.title || doc.title,

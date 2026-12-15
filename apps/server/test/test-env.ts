@@ -44,6 +44,8 @@ export function makeEnv(
         coverFetcher?: CoverFetcher
         /** D70：补抓替身（article 资料扫描测试用；隐私判定前置不放宽） */
         crawlFetcher?: import('../src/services/pipeline').CrawlFetcher
+        /** D143：创建触发（收纳盒自动归位/元数据补抓）——存量用例显式驱动 /inbox/process，缺省关 */
+        autoCaptureTriggers?: boolean
     } = {},
 ): TestEnv {
     const dataDir = mkdtempSync(path.join(os.tmpdir(), 'mf-test-'))
@@ -61,6 +63,8 @@ export function makeEnv(
         crawlFetcher:
             opts.crawlFetcher ??
             (async () => ({ ok: false, status: 503, readBody: async () => Buffer.from(''), dispose: () => undefined })),
+        // D143：创建触发默认关（存量用例手工调 /inbox/process）；D143 用例显式开启
+        autoCaptureTriggers: opts.autoCaptureTriggers ?? false,
     })
     const organize = new OrganizeService(store, llmFor)
     const organizeTasks = new OrganizeTaskService(store, llmFor, pipeline, organize)

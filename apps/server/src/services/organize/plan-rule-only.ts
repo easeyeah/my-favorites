@@ -1,4 +1,4 @@
-import { PRIVATE_FOLDER_NAME, canonicalizeUrl, classifyByRules, matchFolderByCodePrefix } from '@mf/shared'
+import { PRIVATE_FOLDER_NAME, canonicalizeUrl, classifyByRules, matchCategoryFolderGlobally, matchFolderByCodePrefix, rulePathOf } from '@mf/shared'
 import { type OrganizeTaskItemRow, type OrganizeTaskRow } from '../../db/store'
 import { type FolderNode, type ItemPlan, type PlanOutcome, type PlanHost } from './plan-contract'
 import { fail, keep } from './plan-helpers'
@@ -60,24 +60,35 @@ export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: Organ
         }
         // D99：统一复用梯子——精确名（子树内优先于全库，多命中=歧义保留不猜）→
         // 编号前缀归一化唯一匹配（子树内任意深度优先，其次全库顶级，与 pipeline 全库口径一致）。
+        // D155：规则带「站点类型」时按层级路径解析（「开发/技术社区」→ 有则落子目录，无则退领域「开发」），
+        // 只复用现有目录，绝不新建（无模型降级模式语义不变）。
         let targetId: string | null = null
         let ambiguous = false
-        const inExact = insideRows.filter(f => f.name === rule.category)
-        const allExact = everywhereRows.filter(f => f.name === rule.category)
-        if (inExact.length > 1 || (inExact.length === 0 && allExact.length > 1)) {
-            ambiguous = true
-        } else if (inExact.length === 1) {
-            targetId = inExact[0]!.id
-        } else if (allExact.length === 1) {
-            targetId = allExact[0]!.id
+        const ruleSegments = rulePathOf(rule)
+        if (ruleSegments.length > 1) {
+            const inHit = matchCategoryFolderGlobally(insideRows, ruleSegments.join('/'))
+            const allHit = inHit ? undefined : matchCategoryFolderGlobally(everywhereRows, ruleSegments.join('/'))
+            const inDomain = inHit ? undefined : matchCategoryFolderGlobally(insideRows, ruleSegments[0]!)
+            const allDomain = inHit || allHit || inDomain ? undefined : matchCategoryFolderGlobally(everywhereRows, ruleSegments[0]!)
+            targetId = (inHit ?? allHit ?? inDomain ?? allDomain)?.id ?? null
         } else {
-            targetId =
-                matchFolderByCodePrefix(insideRows, rule.category)?.id ??
-                matchFolderByCodePrefix(
-                    everywhereRows.filter(f => f.parent_id === null),
-                    rule.category,
-                )?.id ??
-                null
+            const inExact = insideRows.filter(f => f.name === rule.category)
+            const allExact = everywhereRows.filter(f => f.name === rule.category)
+            if (inExact.length > 1 || (inExact.length === 0 && allExact.length > 1)) {
+                ambiguous = true
+            } else if (inExact.length === 1) {
+                targetId = inExact[0]!.id
+            } else if (allExact.length === 1) {
+                targetId = allExact[0]!.id
+            } else {
+                targetId =
+                    matchFolderByCodePrefix(insideRows, rule.category)?.id ??
+                    matchFolderByCodePrefix(
+                        everywhereRows.filter(f => f.parent_id === null),
+                        rule.category,
+                    )?.id ??
+                    null
+            }
         }
         if (ambiguous) {
             out.push(keep(it, 'ambiguous_target'))
@@ -93,7 +104,14 @@ export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: Organ
         }
         const key = `e:${targetId}`
         if (!nodes.has(key)) {
-            nodes.set(key, { key, name: rule.category, parentKey: null, reuseId: targetId, id: targetId })
+            // 展示名取真实落点目录名（层级时 leaf 名，如「技术社区」）
+            nodes.set(key, {
+                key,
+                name: store.getFolder(targetId)?.name ?? rule.category,
+                parentKey: null,
+                reuseId: targetId,
+                id: targetId,
+            })
         }
         out.push({
             itemId: it.id,

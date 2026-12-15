@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { VIRTUAL_BOOKMARK_ROOT_TITLES, isVirtualBookmarkRootTitle, normalizeFolderPath } from '../index'
+import { VIRTUAL_BOOKMARK_ROOT_TITLES, classifyBookmarkRoot, filterItemsByRootScope, isVirtualBookmarkRootTitle, normalizeFolderPath } from '../index'
 
 describe('D55 书签树虚拟顶层（浏览器平台差异回归锁）', () => {
     it('Chrome/Edge 中英文第一层虚拟名全部识别', () => {
@@ -52,5 +52,27 @@ describe('normalizeFolderPath（D116：Netscape 文件通道剥虚拟根，与�
         const deep = Array.from({ length: 20 }, (_, i) => `L${i}`)
         expect(normalizeFolderPath(deep)).toHaveLength(16)
         expect(normalizeFolderPath(['x'.repeat(300)])[0]).toHaveLength(256)
+    })
+})
+
+describe('classifyBookmarkRoot / filterItemsByRootScope（D145 导入范围）', () => {
+    it('标准根 id 优先归类；未知 id 落标题本地化变体', () => {
+        expect(classifyBookmarkRoot({ id: '1' })).toBe('bar')
+        expect(classifyBookmarkRoot({ id: '2' })).toBe('other')
+        expect(classifyBookmarkRoot({ id: '3' })).toBe('other')
+        expect(classifyBookmarkRoot({ title: '收藏夹栏' })).toBe('bar')
+        expect(classifyBookmarkRoot({ title: 'Other bookmarks' })).toBe('other')
+        expect(classifyBookmarkRoot({ title: '我的项目' })).toBeNull() // 真实用户目录不归任何标准根
+    })
+
+    it('filterItemsByRootScope：all 全保；收窄只留对应段；无容器裸链接只在 all 保留', () => {
+        const items = [
+            { folderPath: ['收藏夹栏', '开发'], url: 'a' },
+            { folderPath: ['其他收藏夹', '囤积'], url: 'b' },
+            { folderPath: [], url: 'c' },
+        ]
+        expect(filterItemsByRootScope(items, 'all')).toHaveLength(3)
+        expect(filterItemsByRootScope(items, 'bar').map(i => i.url)).toEqual(['a'])
+        expect(filterItemsByRootScope(items, 'other').map(i => i.url)).toEqual(['b'])
     })
 })

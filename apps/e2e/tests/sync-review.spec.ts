@@ -12,7 +12,6 @@
  *  SYNC-R01 过期恢复不绕过目录删除保险丝；挂起重启 SW 仍待确认；确认后按范围删除，失败子操作保留
  */
 import { test, expect, chromium } from '@playwright/test'
-import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -21,7 +20,7 @@ import {
     EXTENSION_PATH,
     FIXTURE_ADMIN,
     PROXY_BASE,
-    authServerDataDir,
+    openAuthServerDb,
     fault,
     pointExtensionTo,
     startAuthServer,
@@ -71,7 +70,7 @@ const libBookmarks = async () => (await api('/bookmarks?limit=2000')).body as un
 const folderByName = async (name: string) => (await libFolders()).find(f => f.name === name)
 const bmByUrl = async (url: string) => (await libBookmarks()).find(b => b.url_raw === url)
 const wipeChanges = (): void => {
-    const db = new DatabaseSync(path.join(authServerDataDir(), 'my-favorites.db'))
+    const db = openAuthServerDb()
     db.exec('DELETE FROM changes')
     db.close()
 }

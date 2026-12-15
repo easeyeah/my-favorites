@@ -89,4 +89,8 @@ export function savePrivateVisible(v: boolean): void {
     } catch {
         // Visibility remains session-local if storage is unavailable.
     }
+    // D173：版本详情等跨面消费方立即丢弃过时敏感内容（同页 storage 事件不触发）
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mf:private-visible-changed', { detail: { visible: v } }))
+    }
 }

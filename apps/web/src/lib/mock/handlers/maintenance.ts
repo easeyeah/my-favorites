@@ -1,5 +1,5 @@
 import { type DemoBookmark, cacheFail, db, now, type MockCtx } from '../db'
-import { dupSuggestions, subtreeIds } from '../helpers'
+import { dupSuggestions } from '../helpers'
 
 export function handleMaintenance(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
     if (method === 'GET' && seg[0] === 'maintenance' && seg[1] === 'report' && seg[2] === 'latest') {
@@ -13,11 +13,12 @@ export function handleMaintenance(method: string, path: string, seg: string[], c
         return { groups: suggestions.length, suggestions }
     }
 
-    // D108：失效页实时摘要（演示态由内存库实时派生——与真实服务端「数字取实时、报告只说明上次检了多少」同口径）
+    // D108：失效页实时摘要（演示态由内存库实时派生——与真实服务端「数字取实时、报告只说明上次检了多少」同口径）。
+    // G：folderId = 直属书签（真实端 countInvalid `folder_id = ?` 同口径），子树聚合计数只存在于树的 totalCount
     if (method === 'GET' && path === '/maintenance/links/summary') {
         const fid = ctx.query.get('folderId')
         const scope = db.bookmarks.filter(
-            b => !(b as DemoBookmark).materialized && (!fid || subtreeIds(fid).has(b.folder_id)),
+            b => !(b as DemoBookmark).materialized && (!fid || b.folder_id === fid),
         )
         return {
             dead: scope.filter(b => b.status === 'dead').length,

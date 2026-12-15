@@ -59,7 +59,7 @@ return (
         {i === firstDead && (
             <li
                 aria-hidden
-                className="mb-1 mt-3 flex items-baseline gap-2 px-3 first:mt-0"
+                className="mb-1 mt-3 flex items-baseline gap-2 px-4 first:mt-0"
             >
                 <span className="flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400">
                     <span className="size-1.5 rounded-full bg-red-500" />{' '}
@@ -73,7 +73,7 @@ return (
         {i === firstSuspect && (
             <li
                 aria-hidden
-                className="mb-1 mt-5 flex items-baseline gap-2 px-3 first:mt-0"
+                className="mb-1 mt-5 flex items-baseline gap-2 px-4 first:mt-0"
             >
                 <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
                     <span className="size-1.5 rounded-full bg-amber-500" />{' '}
@@ -244,7 +244,7 @@ return (
         {i < itemsLength - 1 && (
             <li
                 aria-hidden
-                className="border-border/40 mx-4 border-t"
+                className="border-border/40 mx-1 border-t"
             />
         )}
     </Fragment>

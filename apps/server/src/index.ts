@@ -11,11 +11,13 @@ import { Registry } from './db/registry'
 import { UserDbManager, currentUserId, runAsUser } from './db/tenancy'
 import { Pipeline } from './services/pipeline'
 import { OrganizeService } from './services/organize/organize'
+import { recoverBrowserReimportsAtStartup } from './services/browser-reimport'
 import { OrganizeTaskService } from './services/organize/organize-task'
 import { SemanticService } from './services/embedding/semantic'
 import { MaintenanceService } from './services/maintenance/maintenance'
 import {
     startScheduler,
+    startInboxSweep,
     startRetentionPrune,
     startSummaryBackfill,
     startCategoryBackfill,
@@ -24,6 +26,7 @@ import {
     startEmbeddingProtoSweep,
     startBackupJob,
     startLearningJob,
+    startFolderSynonymPatrol,
 } from './jobs/scheduler'
 import { LinkCheckTaskService } from './services/maintenance/links-task'
 import { backfillMaterials, sweepOrphanCovers, makeCoverExistsAnywhere } from './services/materials/materials'
@@ -36,10 +39,12 @@ const dataDir = process.env.DATA_DIR ?? path.join(process.cwd(), 'data')
 // 其余用户各自 SQLite 文件）；DEPLOY_MODE 分叉退役（env 仍被接受但不再改变行为）。
 const mainDb = openDb(dataDir)
 const userDbs = new UserDbManager(dataDir, mainDb)
-userDbs.startReaper() // D67：闲置用户库连接回收（打开句柄数 ≈ 活跃用户数，非注册用户数）
 const store = new Store(() => userDbs.dbFor(currentUserId()))
 const registry = new Registry(mainDb)
 registry.ensureOwnerAccount(process.env.ADMIN_PASSWORD)
+// D151：不能等首次 HTTP 才释放遗留 committing；必须早于任何服务恢复、后台写者和一次性资料回灌。
+recoverBrowserReimportsAtStartup(store, registry, dataDir)
+userDbs.startReaper() // D67：闲置用户库连接回收（打开句柄数 ≈ 活跃用户数，非注册用户数）
 
 // LLM 解析顺序（技术方案 §6.1）：供应商配置（BYOK）→ 环境变量 → null。
 // enabledProviderConfigs 经请求上下文解析——云端取当前用户的 BYOK，自建主库不变。
@@ -105,11 +110,11 @@ linkTasks.startResumer()
 startScheduler(
     store,
     new MaintenanceService(store),
-    // 每小时收纳盒清扫兜底（原型 06）：离线堆积批量处理 + 全设备镜像入队
-    pipeline,
     registry,
     uid => linkTasks.isBusy(uid), // D105：后台检测任务在途时，每周涓流避让不并行
 )
+// D143 A3：收纳盒清扫常驻（不依赖 MF_MAINTENANCE_INTERVAL_HOURS）——无扩展捕获路径的兜底归位
+startInboxSweep(store, pipeline, registry)
 
 // D58：增长表保留裁剪（常驻，不依赖调度器开关）；D67 云端逐用户库执行
 startRetentionPrune(store, registry)
@@ -121,6 +126,7 @@ startClassificationReview(pipeline, registry) // D77：分类自检 patrol（自
 startMaterialConversionSweep(pipeline, registry) // D91：新收纳盒入口持久候选，启动恢复+每分钟补扫
 startEmbeddingProtoSweep(embedProto, registry) // D97：嵌入补扫+原型重算（涓流常驻）
 startLearningJob(store, registry) // D129：逐用户夜间私有分类训练与候选发现
+startFolderSynonymPatrol(store, registry) // D156：目录同义体检涓流（零出站，建议由用户拍板合并）
 // D127：每日全实例备份（VACUUM INTO + gzip + integrity_check + 7 天轮转），启动补跑
 startBackupJob({ dataDir, userIds: () => registry.listUserIds(), dbFor: uid => userDbs.dbFor(uid) })
 

@@ -1,7 +1,78 @@
-import { PRIVATE_FOLDER_NAME, sortFoldersByName } from '@mf/shared'
+import { INBOX_FOLDER_TITLE, PRIVATE_FOLDER_NAME, sortFoldersByName, type BookmarkRootScope } from '@mf/shared'
 import { newId, now } from '../connection'
+import { BrowserReimportError } from '../reimport-guard'
 import { type FolderRow, folderChangePayload } from './rows'
 import type { Store } from '../store'
+
+export interface ImportedFolderPathInput {
+    folderPath: string[]
+    root?: BookmarkRootScope
+    browserFolderIds?: string[]
+}
+
+/**
+ * D152：同一次导入的来源图必须自洽（重导跨所有暂存批次）；只比较来源元数据，不拿应用目录
+ * 当前名称/位置反推身份。追加导入时应用目录可能已手动改名/搬家，既有绑定仍是唯一真相。
+ * 复用写入闸的结构化错误契约，让普通 ingest 和重导都返回明确 error/hint。
+ */
+export function createImportedFolderSourceValidator(deviceId?: string): (input: ImportedFolderPathInput) => void {
+    const sources = new Map<string, string>()
+    return input => {
+        const { folderPath, root, browserFolderIds: ids } = input
+        if (root !== undefined && root !== 'bar' && root !== 'other') {
+            throw new BrowserReimportError('invalid_folder_source', '来源目录 root 无效，请重新读取浏览器书签。', 400)
+        }
+        if (ids === undefined) return
+        if (!deviceId) {
+            throw new BrowserReimportError('folder_source_device_required', '来源目录 ID 需要本机 deviceId，请重新连接扩展并读取书签。', 400)
+        }
+        if (
+            root === undefined || !Array.isArray(ids) || ids.length !== folderPath.length || ids.length > 16 ||
+            ids.some(id => typeof id !== 'string' || id.length < 1 || id.length > 64 || ['1', '2', '3'].includes(id)) ||
+            folderPath.some(name => typeof name !== 'string' || name.length === 0 || name.length > 256)
+        ) {
+            throw new BrowserReimportError('invalid_folder_source', '来源目录 ID 链必须与目录路径逐级对齐并带 root，且不能包含浏览器平台根，请重新读取。', 400)
+        }
+        for (let i = 0; i < ids.length; i++) {
+            const source = JSON.stringify([root, i === 0 ? null : ids[i - 1], folderPath[i]])
+            const previous = sources.get(ids[i]!)
+            if (previous !== undefined && previous !== source) {
+                throw new BrowserReimportError('folder_source_conflict', '同一来源目录的父目录、root 或名称不一致，原书签库未改变，请重新读取完整浏览器树。')
+            }
+            sources.set(ids[i]!, source)
+        }
+    }
+}
+
+/** 同父/root/name 的精确候选；不剥编号、不按内容或相似名称猜身份。 */
+function importedCandidates(store: Store, name: string, parentId: string | null, root: string): FolderRow[] {
+    return store.db.prepare(`SELECT f.* FROM folders f WHERE f.name = ? AND IFNULL(f.root,'bar') = ?
+        AND (f.parent_id = ? OR (? IS NULL AND (f.parent_id IS NULL OR f.parent_id NOT IN (SELECT id FROM folders))))
+        ORDER BY (f.parent_id IS NULL) DESC, f.sort, f.rowid`).all(name, root, parentId, parentId) as unknown as FolderRow[]
+}
+
+function isSystemBranch(store: Store, folder: FolderRow): boolean {
+    const seen = new Set<string>()
+    let current: FolderRow | undefined = folder
+    while (current) {
+        if (current.is_system_inbox === 1 || seen.has(current.id)) return true
+        seen.add(current.id)
+        current = current.parent_id ? store.getFolder(current.parent_id) : undefined
+    }
+    return false
+}
+
+/** 系统盒冲突不认领来源 ID；普通安全落点仍按显式 root 隔离。 */
+function importedFallback(store: Store, root: string): FolderRow {
+    for (let suffix = 0; ; suffix++) {
+        const name = suffix === 0 ? '未整理' : suffix === 1 ? '未整理（导入）' : `未整理（导入 ${suffix}）`
+        const candidates = importedCandidates(store, name, null, root)
+        if (candidates.some(folder => isSystemBranch(store, folder))) continue
+        return candidates[0] ?? store.createFolder(name, null, 'imported', false, root)
+    }
+}
+
+const SYSTEM_IMPORT_PATH = Symbol('system_import_path')
 
 export const foldersMethods = {
     // ---------- 变更日志（多端同步） ----------
@@ -165,8 +236,61 @@ export const foldersMethods = {
             current = found ?? this.createFolder(name, parentId, 'imported', false, root)
             parentId = current.id
         }
-        // path 为空时落到根下的"未整理"（ loose 书签不分根，统一落 bar 的未整理）
-        return current ?? this.ensurePath(['未整理'])
+        // 空路径同样保留来源根；不能在递归 fallback 中把 other 丢成 bar。
+        return current ?? this.ensurePath(['未整理'], root)
+    },
+
+    /**
+     * D152 导入共同落点：可靠 source 链按设备 + 浏览器目录 ID 优先复用，不改名/搬家；
+     * 初次绑定只认领本设备未占用的同父/root/name 普通目录。同名兄弟是不同实体。
+     * 目录创建与身份写入共用 SAVEPOINT，可嵌入 D151 的整库提交事务。
+     */
+    ensureImportedPath(this: Store, input: ImportedFolderPathInput, deviceId?: string): FolderRow {
+        createImportedFolderSourceValidator(deviceId)(input)
+        const root = input.root ?? 'bar'
+        try {
+            return this.inSavepoint('mf_imported_path', () => {
+                // 浏览器原生投递口即使位于另一根/服务端尚未 setup，也不能绑定为普通目录。
+                if (input.folderPath.includes(INBOX_FOLDER_TITLE)) throw SYSTEM_IMPORT_PATH
+                const ids = input.browserFolderIds
+                const bound = ids?.map(id => this.resolveBoundFolderId(deviceId!, id))
+                if (bound?.some(id => id && isSystemBranch(this, this.getFolder(id)!))) throw SYSTEM_IMPORT_PATH
+                let current: FolderRow | undefined
+                for (let i = 0; i < input.folderPath.length; i++) {
+                    const appId = bound?.[i]
+                    if (appId) {
+                        current = this.getFolder(appId)!
+                        const occupied = this.db.prepare(`SELECT 1 FROM folder_identity
+                            WHERE device_id = ? AND app_folder_id = ? AND browser_folder_id != ? LIMIT 1`)
+                            .get(deviceId!, appId, ids![i]!)
+                        if (occupied) {
+                            throw new BrowserReimportError('folder_source_conflict', '现有目录被本机多个来源 ID 占用，不能按名称合并；请重新读取并确认来源。')
+                        }
+                    } else {
+                        // 已绑定父目录可能被用户跨根搬家：新子目录继承其应用 root，绝不搬回旧来源位置。
+                        const targetRoot = current?.root === 'other' ? 'other' : current ? 'bar' : root
+                        const parentId = current?.id ?? null
+                        const name = input.folderPath[i]!
+                        const candidates = importedCandidates(this, name, parentId, targetRoot)
+                        if (candidates.some(folder => isSystemBranch(this, folder))) throw SYSTEM_IMPORT_PATH
+                        current = (ids
+                            ? this.findUnclaimedFolderUnder(name, parentId, targetRoot, deviceId!)
+                            : candidates[0]) ?? this.createFolder(name, parentId, 'imported', false, targetRoot)
+                    }
+                    if (ids) this.upsertFolderIdentity({ deviceId: deviceId!, browserFolderId: ids[i]!, appFolderId: current.id })
+                }
+                return current ?? importedFallback(this, root)
+            })
+        } catch (error) {
+            // 回滚可能已创建的祖先/绑定后再落安全目录，不把系统盒/子树的来源 ID 绑给未整理。
+            if (error === SYSTEM_IMPORT_PATH) {
+                return this.inSavepoint('mf_imported_fallback', () => importedFallback(this, root))
+            }
+            if (error instanceof Error && error.message.startsWith('folder_identity_')) {
+                throw new BrowserReimportError('folder_source_conflict', '来源目录身份发生冲突，原目录绑定未改变，请重新读取浏览器书签。')
+            }
+            throw error
+        }
     },
 
     /**
@@ -248,6 +372,46 @@ export const foldersMethods = {
             if (f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME) ids.push(...this.folderSubtreeIds(f.id))
         }
         return ids
+    },
+
+    /**
+     * D147：按原 id 复活目录行（realign 撤销专用）——撤销 move 需要原目录已存在才能落回。
+     * 与 createFolder 不同：保留原 id/parent/root/sort，使引用该 id 的 move 逆放回原位。
+     */
+    recreateFolder(
+        this: Store,
+        row: { id: string; name: string; parent_id: string | null; root?: string; sort?: number; source?: string },
+    ): void {
+        if (this.getFolder(row.id)) return // 已存在（用户手动重建过）则不覆盖
+        this.db
+            .prepare(
+                'INSERT INTO folders (id, parent_id, name, sort, source, is_system_inbox, created_at, root, rev) VALUES (?,?,?,?,?,0,?,?,0)',
+            )
+            .run(
+                row.id,
+                row.parent_id,
+                row.name,
+                row.sort ?? Date.now() % 1e9,
+                row.source ?? 'user',
+                now(),
+                row.root ?? 'bar',
+            )
+        this.recordChange(
+            'folder',
+            row.id,
+            'upsert',
+            folderChangePayload({
+                id: row.id,
+                parent_id: row.parent_id,
+                name: row.name,
+                sort: row.sort ?? 0,
+                source: row.source ?? 'user',
+                is_system_inbox: 0,
+                created_at: now(),
+                root: row.root ?? 'bar',
+                rev: 0,
+            } as FolderRow),
+        )
     },
 
     deleteFolderIfEmpty(this: Store, id: string): boolean {

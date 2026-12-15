@@ -381,12 +381,15 @@ export function AddBookmarkDialog({
     onOpenChange,
     tree,
     defaultFolder,
+    initial,
     onDone,
 }: {
     open: boolean
     onOpenChange: (v: boolean) => void
     tree: FolderTreeNode[]
     defaultFolder?: string
+    /** D143：?add 落地预填（bookmarklet / 系统分享共用）——URL 与标题 */
+    initial?: { url?: string; title?: string }
     onDone: (text: string) => void
 }) {
     const { cfg } = useShell()
@@ -398,12 +401,12 @@ export function AddBookmarkDialog({
 
     useEffect(() => {
         if (open) {
-            setUrl('')
-            setTitle('')
+            setUrl(initial?.url ?? '')
+            setTitle(initial?.title ?? '')
             setFolderId(defaultFolder ?? 'auto')
             setErr('')
         }
-    }, [open, defaultFolder])
+    }, [open, defaultFolder, initial])
 
     const submit = async () => {
         if (!url.trim() || busy) return
@@ -440,7 +443,7 @@ export function AddBookmarkDialog({
             <DialogContent className="sm:max-w-md">
                 <DialogHeader>
                     <DialogTitle>添加书签</DialogTitle>
-                    <DialogDescription>按规范 URL 自动查重；不选目录时走规则引擎自动归位。</DialogDescription>
+                    <DialogDescription>按规范 URL 自动查重；不选目录时先落收纳盒，后台自动整理归位。</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
                     <div>

@@ -119,6 +119,8 @@ export function makeCoverExistsAnywhere(store: Store, userIds: string[]): (mater
 export function backfillMaterials(store: Store): { scanned: number; created: number } {
     const flag = 'materials_backfilled_v10'
     if (store.getPref(flag)) return { scanned: 0, created: 0 }
+    // D151：回灌是共享写入入口；上传/提交期间留待以后重试，不能撞写锁让实例启动失败，也不能误置完成位。
+    if (store.activeBrowserReimport()) return { scanned: 0, created: 0 }
     const patterns = store.privacyPatterns()
     const bookmarks = store.listBookmarks({ limit: 100_000 })
     let created = 0
@@ -159,7 +161,8 @@ export function buildMaterialMarkdown(m: Record<string, unknown>): string {
         lines.push(`> ${summary}`)
         lines.push('')
     }
-    const l2 = typeof m.l2_text === 'string' ? m.l2_text : ''
+    // D162 渲染优先级：AI 提纯版正文优先（查看/导出三面共用同一偏好），未提纯回退原文
+    const l2 = typeof m.l2_clean_text === 'string' && m.l2_clean_text.trim() ? m.l2_clean_text : typeof m.l2_text === 'string' ? m.l2_text : ''
     const type = String(m.type ?? 'article')
     if (type === 'video') {
         lines.push('**视频收藏**：仅存元数据，不下载视频本体。')

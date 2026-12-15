@@ -14,6 +14,7 @@
 import { checkPrivacy, type PrivacyRules } from '@mf/shared'
 import { sha256Text } from '../../security/hash'
 import { currentUserId, runAsUser } from '../../db/tenancy'
+import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
 import { classifyByPrototypes, cosine, isExcludedPrototype, type ProtoVerdict } from './proto-classify'
 import type { Store } from '../../db/store'
 
@@ -123,6 +124,7 @@ export class EmbedProtoService implements ProtoHooks {
     /** 嵌入一批（幂等：指纹一致跳过）。返回实际写入数。 */
     async embedPending(ids: string[]): Promise<number> {
         if (!this.embedFn || ids.length === 0) return 0
+        assertLibraryWriteAllowed(this.store.db)
         const todo: Array<{ id: string; input: string; fingerprint: string; folderId: string | null }> = []
         for (const id of ids) {
             const bm = this.store.getBookmark(id)
@@ -153,7 +155,15 @@ export class EmbedProtoService implements ProtoHooks {
                     written += 1
                 }
             } catch (err) {
-                for (const item of batch) this.store.setBookmarkEmbeddingFail(item.id, String(err))
+                try {
+                    if (isLibraryWriteBlocked(err)) throw err
+                    assertLibraryWriteAllowed(this.store.db)
+                    for (const item of batch) this.store.setBookmarkEmbeddingFail(item.id, String(err))
+                } catch (writeError) {
+                    if (!isLibraryWriteBlocked(writeError)) throw writeError
+                    console.info('[embed-proto] deferred: library reimported or busy')
+                    return written
+                }
                 console.warn('[embed-proto] batch failed:', String(err).slice(0, 160))
             }
         }

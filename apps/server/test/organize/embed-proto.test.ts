@@ -280,7 +280,7 @@ describe('D97 embedding and folder prototypes', () => {
         expect(fb).toBeDefined()
     })
 
-    it('processInbox: hierarchical AI category reuses numbered existing parent', async () => {
+    it('processInbox: hierarchical AI category — D144 起在复用的编号父下续建子目录', async () => {
         const llm = {
             chatJson: async () => ({
                 results: [{ index: 0, category: 'AI/大模型API', confidence: 0.92 }],
@@ -300,9 +300,15 @@ describe('D97 embedding and folder prototypes', () => {
         const pipeline = new Pipeline(env.store, () => llm as never)
         const result = await pipeline.processInbox([bookmark.id], inbox.id, {})
 
-        expect(result.moved).toContainEqual(expect.objectContaining({ id: bookmark.id, to: existing.name }))
-        expect(env.store.getBookmark(bookmark.id)?.folder_id).toBe(existing.id)
+        // D131 旧行为 = 路径停在最深已有祖先（A AI）；D144 用户拍板按分隔符建子目录：
+        // 祖先照常复用，模型声明的子级在其下补建，书签落子级
+        expect(result.moved).toContainEqual(expect.objectContaining({ id: bookmark.id, to: '大模型API' }))
+        const leaf = env.store.getBookmark(bookmark.id)?.folder_id
+        expect(env.store.getFolder(leaf!)?.name).toBe('大模型API')
+        expect(env.store.getFolder(leaf!)?.parent_id).toBe(existing.id)
+        // 绝不落「AI/大模型API」带分隔符的单体目录名，也不重复建顶级「AI」
         expect(env.store.listFolders().some(folder => folder.name === 'AI/大模型API')).toBe(false)
+        expect(env.store.listFolders().filter(f => f.name === 'AI' && !f.parent_id)).toHaveLength(0)
     })
 
     it('embedConfigFromEnv: unset returns null; configured normalizes trailing slash', () => {

@@ -11,6 +11,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { openDb, type Db } from './connection'
+import { withLibraryWriteScope } from './reimport-guard'
 
 /** 自建形态唯一 owner（主库即数据文件；users 表中无对应行，令牌 user_id 回填此值） */
 export const SELF_USER_ID = 'self'
@@ -30,7 +31,7 @@ export function currentSyncDevice(): string | null {
 
 /** 以指定用户身份执行 fn（期间 Store.db / currentUserId 均解析到该用户） */
 export function runAsUser<T>(userId: string, fn: () => T): T {
-    return als.run({ userId }, fn)
+    return als.run({ userId }, () => withLibraryWriteScope(fn))
 }
 
 /** 当前请求上下文的用户；无上下文（公开路由/后台/构建期）= self = 主库 */

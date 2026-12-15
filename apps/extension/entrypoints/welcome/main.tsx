@@ -19,11 +19,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browser } from 'wxt/browser'
-import { parseNetscapeBookmarks } from '@mf/shared'
+import { filterItemsByRootScope, parseNetscapeBookmarks } from '@mf/shared'
 import { api, getConfig, sendEvent, type FolderDto } from '../../src/lib/api'
-import { getDeviceId } from '../../src/lib/device'
+import { importItems, newImportKey, type ImportStat } from '../../src/lib/ingest'
 import {
     flattenBookmarkTree,
+    type ImportScope,
     normalizeFolderPath,
     normalizeIngestItem,
     type BookmarkImportItem,
@@ -33,17 +34,6 @@ import { BrandHeader } from '../../src/components/skeleton'
 import './panel.css'
 
 type ImportSource = 'tree' | 'file'
-
-interface ImportStat {
-    total: number
-    imported: number
-    /** 服务端 URL 查重跳过 */
-    skipped: number
-    /** 服务端无法规范化（畸形 URL）跳过 */
-    invalid: number
-    batch: number
-    batches: number
-}
 
 interface OrganizeResult {
     status: string
@@ -59,55 +49,11 @@ interface ImportAttempt {
 
 type Phase = 'reading' | 'uploading' | 'organizing' | 'done'
 
-const BATCH = 100
 const SOURCE_LABEL: Record<ImportSource, string> = { tree: '浏览器书签树', file: 'Netscape 文件' }
 const processedOf = (stat: ImportStat | null): number => (stat ? stat.imported + stat.skipped + stat.invalid : 0)
 /** 合并组数（organize 未执行时显示 — 而不是假的 0） */
 const mergeGroupsOf = (organize: OrganizeResult | null): number =>
     organize?.actions?.filter(a => a.type === 'merge').length ?? 0
-
-async function importItems(
-    items: BookmarkImportItem[],
-    key: string,
-    onProgress: (stat: ImportStat) => void,
-    resumeFrom?: ImportStat | null,
-): Promise<ImportStat> {
-    // 断点续传：重试时保留已确认批次的计数与位次（服务端也按幂等键回放，双保险）
-    const stat: ImportStat = resumeFrom
-        ? { ...resumeFrom, total: items.length, batches: Math.ceil(items.length / BATCH) }
-        : {
-              total: items.length,
-              imported: 0,
-              skipped: 0,
-              invalid: 0,
-              batch: 0,
-              batches: Math.ceil(items.length / BATCH),
-          }
-    const startIndex = Math.min(stat.batch, stat.batches) * BATCH
-    // D44：带设备 ID，服务端为 browserId 建立身份映射（管理台删除才能镜像回浏览器）
-    const deviceId = await getDeviceId().catch(() => undefined)
-    for (let i = startIndex; i < items.length; i += BATCH) {
-        const batchKey = `${key}-${i / BATCH}`
-        const r = await api<{ imported: number; skipped_duplicate: number; skipped_invalid?: number }>(
-            '/bookmarks/ingest',
-            {
-                method: 'POST',
-                idempotencyKey: batchKey,
-                body: JSON.stringify({
-                    idempotencyKey: batchKey,
-                    ...(deviceId ? { deviceId } : {}),
-                    items: items.slice(i, i + BATCH),
-                }),
-            },
-        )
-        stat.imported += r.imported
-        stat.skipped += r.skipped_duplicate
-        stat.invalid += r.skipped_invalid ?? 0
-        stat.batch = Math.floor(i / BATCH) + 1
-        onProgress({ ...stat })
-    }
-    return stat
-}
 
 function Welcome() {
     const [step, setStep] = useState<1 | 2 | 3 | 4>(1)
@@ -126,6 +72,8 @@ function Welcome() {
     const [busy, setBusy] = useState(false)
     /** 当前导入通道（state 而非从 attemptRef 派生：渲染期读 ref 不纯，且成功后 ref 会被清空） */
     const [source, setSource] = useState<ImportSource>('tree')
+    /** D145 导入范围：完整树（默认）/ 仅收藏夹栏 / 仅其他书签——两条通道同一口径过滤 */
+    const [scope, setScope] = useState<ImportScope>('all')
     /** 当前导入尝试（ref 而非 state：重试要复用同一份条目与幂等键，不该因它触发额外渲染） */
     const attemptRef = useRef<ImportAttempt | null>(null)
     /** D136：连接前置检查——未连接时导入必 401，先给可行动入口而不是裸错误 */
@@ -169,9 +117,9 @@ function Welcome() {
     useEffect(() => {
         void browser.bookmarks
             .getTree()
-            .then(tree => setTreeCount(flattenBookmarkTree(tree as unknown as TreeNode[]).length))
+            .then(tree => setTreeCount(flattenBookmarkTree(tree as unknown as TreeNode[], scope).length))
             .catch(() => setTreeCount(null))
-    }, [])
+    }, [scope])
 
     const loadFolders = useCallback(async (): Promise<void> => {
         setFoldersLoading(true)
@@ -266,7 +214,7 @@ function Welcome() {
             }
             setSource(src)
             attemptRef.current = {
-                key: `welcome-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                key: newImportKey('welcome'),
                 items,
             }
             setStep(2)
@@ -282,15 +230,17 @@ function Welcome() {
 
     const startTreeImport = (): void => {
         void startImport('tree', async () =>
-            flattenBookmarkTree((await browser.bookmarks.getTree()) as unknown as TreeNode[]),
+            flattenBookmarkTree((await browser.bookmarks.getTree()) as unknown as TreeNode[], scope),
         )
     }
 
     const startFileImport = (file: File): void => {
         void startImport('file', async () => {
             const parsed = parseNetscapeBookmarks(await file.text())
+            // D145：先按第一层容器名过滤范围（必须在剥虚拟根之前——剥掉就分不清来源树了）
+            const scoped = filterItemsByRootScope(parsed, scope)
             // 文件通道的 folderPath 自带「书签栏」等虚拟根：剥掉后与树通道结果一致
-            return parsed
+            return scoped
                 .filter(p => /^https?:/i.test(p.url))
                 .map(p => normalizeIngestItem({ ...p, folderPath: normalizeFolderPath(p.folderPath) }))
         })
@@ -380,6 +330,32 @@ function Welcome() {
                                 </button>
                             </div>
                         )}
+                        {/* D145 导入范围：收窄时树通道按第一层容器过滤、文件通道按顶层 H3 段过滤 */}
+                        <div className="mb-4 flex flex-wrap items-center gap-2">
+                            <span className="text-xs text-neutral-500">导入范围</span>
+                            <div className="flex gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+                                {(
+                                    [
+                                        ['all', '完整书签树'],
+                                        ['bar', '仅收藏夹栏'],
+                                        ['other', '仅其他书签'],
+                                    ] as const
+                                ).map(([value, label]) => (
+                                    <button
+                                        key={value}
+                                        type="button"
+                                        className={`rounded-lg px-2.5 py-1 text-xs transition ${
+                                            scope === value
+                                                ? 'bg-white font-medium text-indigo-600 shadow-sm dark:bg-neutral-900 dark:text-indigo-300'
+                                                : 'text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'
+                                        }`}
+                                        onClick={() => setScope(value)}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
                         <div className="flex items-stretch gap-4">
                             <button
                                 onClick={startTreeImport}

@@ -23,6 +23,8 @@ import { createRouteContext } from './routes/context'
 import type { MiddlewareHandler } from 'hono'
 import { mountAdmin } from './routes/admin'
 import { mountImportExport } from './routes/import-export'
+import { mountBrowserReimport } from './routes/browser-reimport'
+import { libraryWriteError, libraryWriteGuard } from './security/library-write-guard'
 import { mountBookmarks } from './routes/bookmarks'
 import { mountInbox } from './routes/inbox'
 import { mountBrowser } from './routes/browser'
@@ -41,6 +43,7 @@ import { mountAudit } from './routes/audit'
 import { mountAuth } from './routes/auth'
 import { mountStatic } from './routes/static'
 import { mountNavSite } from './routes/nav-site'
+import { mountMaterialView } from './routes/materials'
 import { mountLearning } from './routes/learning'
 
 export type LlmFor = (purpose: 'organize' | 'summarize' | 'embedding') => LlmClient | null
@@ -90,6 +93,7 @@ export function buildApp(deps: AppDeps): Hono {
     const { registry, adminPassword } = ctx
 
     const api = new Hono().basePath('/api/v1')
+    api.onError(libraryWriteError)
     // A1-3 日志脱敏：hono 默认 logger 会输出完整 path+query（含 /by-url?url= 的完整隐私 URL）。
     // 自定义 logger：只输出方法、路径模板（去 query）、状态、耗时。
     api.use(async (c, next) => {
@@ -150,9 +154,11 @@ export function buildApp(deps: AppDeps): Hono {
     // 注册/用户名登录对一切部署形态开放（root 级公开路由）；令牌即请求上下文。
     // setup 门槛仅在「生产语义 + 无管理员 + 无任何注册用户」时拦截（首部署可 setup 或 register 二选一）。
     mountSecurity(api, registry, adminPassword)
+    api.use('*', libraryWriteGuard(ctx.store, () => ctx.browserReimport.recover()))
     // D127：服务端感知能力模块开关（随账号 prefs 落库）。关闭只拒绝该能力入口，数据与公开页保留。
+    // D158：kbexport（知识库导出）接入同一汇聚点——新模块门控进这里，不另起灶台。
     api.use('*', async (c, next) => {
-        const mods = (ctx.store.getPref('modules') as { navsite?: boolean; ai?: boolean } | null) ?? null
+        const mods = (ctx.store.getPref('modules') as { navsite?: boolean; ai?: boolean; kbexport?: boolean } | null) ?? null
         const path = c.req.path
         if (mods?.navsite === false && path.startsWith('/api/v1/nav/')) {
             return c.json({ error: 'module_disabled', module: 'navsite' }, 404)
@@ -160,12 +166,16 @@ export function buildApp(deps: AppDeps): Hono {
         if (mods?.ai === false && (path.startsWith('/api/v1/organize/') || path === '/api/v1/bookmarks/suggest')) {
             return c.json({ error: 'module_disabled', module: 'ai' }, 404)
         }
+        if (mods?.kbexport === false && path === '/api/v1/materials/export') {
+            return c.json({ error: 'module_disabled', module: 'kbexport' }, 404)
+        }
         return next()
     })
 
     // ---------- 业务路由（实现见 ./routes/；挂载顺序不影响匹配——各资源前缀互不遮蔽，
     // 同前缀内静态段先于 :id 段由各模块内部保证） ----------
     mountAdmin(api, ctx)
+    mountBrowserReimport(api, ctx)
     mountImportExport(api, ctx)
     mountBookmarks(api, ctx)
     mountInbox(api, ctx)
@@ -186,6 +196,7 @@ export function buildApp(deps: AppDeps): Hono {
 
     // ---------- 根级路由：健康检查 / 登录注册 / 管理台静态托管 / 公开导航站 ----------
     const root = new Hono()
+    root.onError(libraryWriteError)
     root.use('*', baselineHeaders)
     root.use('*', sharedCors)
     root.use(
@@ -210,6 +221,9 @@ export function buildApp(deps: AppDeps): Hono {
     mountAuth(root, api, ctx)
     mountStatic(root)
     mountNavSite(root, ctx)
+    // D161 单条资料查看/下载的根级签名路由——必须先于 api 挂载（/materials/:id/view 不带
+    // Bearer，靠短期签名放行；api 的鉴权中间件不能先截）。
+    mountMaterialView(root, ctx)
 
     root.route('/', api)
     return root

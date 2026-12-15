@@ -143,6 +143,36 @@ describe('Netscape HTML 导入与导出（F1.1 通道2 / F1.6）', () => {
         expect(links?.parent_id).toBe(tech!.id) // 第 2 层同名「链接」是用户目录，保留（D55 语义一致）
     })
 
+    it('D145 导入范围：?scope=bar 只收收藏夹栏段，其他收藏夹整段不进库', async () => {
+        env = makeEnv()
+        const html = [
+            '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+            '<DL><p>',
+            '<DT><H3>收藏夹栏</H3>',
+            '<DL><p>',
+            '<DT><H3>开发</H3>',
+            '<DL><p>',
+            '<DT><A HREF="https://bar.example/1" ADD_DATE="1690000021">栏内书签</A>',
+            '</DL><p>',
+            '</DL><p>',
+            '<DT><H3>其他收藏夹</H3>',
+            '<DL><p>',
+            '<DT><A HREF="https://other.example/1" ADD_DATE="1690000022">栏外书签</A>',
+            '</DL><p>',
+            '</DL><p>',
+        ].join('\n')
+        const res = await env.app.request('/api/v1/bookmarks/ingest/html?scope=bar', {
+            method: 'POST',
+            headers: { 'content-type': 'text/html' },
+            body: html,
+        })
+        const body = (await res.json()) as { imported: number; total: number }
+        expect(body).toMatchObject({ imported: 1, total: 1 })
+        expect(env.store.findByCanonical('https://other.example/1')).toBeUndefined() // 其他收藏夹段不进库
+        const rows = (await (await env.app.request('/api/v1/folders')).json()) as Array<{ name: string }>
+        expect(rows.some(f => f.name === '其他收藏夹')).toBe(false)
+    })
+
     it('HTML 导入保留目录与时间', async () => {
         env = makeEnv()
         const html = [

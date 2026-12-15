@@ -100,7 +100,7 @@ export function handleSensitive(method: string, path: string, seg: string[], ctx
             const from = b.folder_id
             b.is_private = 1
             b.folder_id = pfId
-            return { id: b.id, from }
+            return { id: b.id, from, to: pfId }
         })
         const v: MockVersion = {
             id: nid('ver'),
@@ -111,7 +111,7 @@ export function handleSensitive(method: string, path: string, seg: string[], ctx
             actionCount: moves.length + createdFolders.length,
             moves,
             createdFolders,
-            unmarkPrivate: hits.map(b => b.id),
+            privateTarget: 1,
         }
         db.versions.unshift(v)
         return { marked: hits.length, versionId: v.id, folderName: PRIVATE_FOLDER_NAME }

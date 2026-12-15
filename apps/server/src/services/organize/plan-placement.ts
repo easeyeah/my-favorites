@@ -1,4 +1,5 @@
 import { MIN_NEW_FOLDER_ITEMS_FRESH, MOVE_CONFIDENCE, MOVE_CONFIDENCE_FRESH, MAX_NEW_FOLDERS, MAX_NEW_FOLDERS_LIBRARY, MAX_NEW_TOP_FOLDERS, MAX_NEW_TOP_FOLDERS_FRESH, MIN_NEW_FOLDER_ITEMS, PlanError, type FolderNode, type RawVerdict, type PlanContext } from './plan-contract'
+import { normalizeFolderName } from '@mf/shared'
 import { fail, keep, folderNameOf } from './plan-helpers'
 import { judgeGrouping } from './plan-grouping'
 
@@ -47,6 +48,37 @@ export function placeBookmarks(ctx: PlanContext): void {
         nodeByKey.clear()
         for (const n of folderNodes) nodeByKey.set(n.key, n)
     }
+    // ---------- D156 同义闸：AI 拟新建 → 命中既有同名目录则改复用（只拦 AI，不拦用户；fresh 模式不装，§1） ----------
+    // D119 的同义归并只在**单次规划内**生效（同 reuseId / 同父同名），跨次生成之间没有记忆：
+    // LLM 每轮都可能把「开发」写成「B 开发」「AI开发工具」这类同义新名字，池子因此单调膨胀。
+    // 这里在归并之后、成组门槛之前，把「名称归一相等」的拟新建节点转为复用节点——
+    // 命中依据是确定性判据（编号前缀/空白/大小写），语义相似不在此列（真实库回测证伪，D156 §2.0）。
+    if (preferExistingDirs) {
+        const existing = store.listFolders().filter(f => f.is_system_inbox !== 1)
+        for (const node of folderNodes) {
+            if (node.reuseId || node.key === 't:未归类') continue
+            // 目标父：top → 根级；under → 指定 parentId；inside → 来源目录（无法校验则不动）
+            const targetParentId =
+                node.placement === 'top' ? null : node.placement === 'under' ? (node.parentId ?? null) : undefined
+            if (targetParentId === undefined) continue
+            const want = normalizeFolderName(node.name)
+            if (!want) continue
+            const hits = existing.filter(
+                f =>
+                    (f.parent_id ?? null) === targetParentId &&
+                    normalizeFolderName(f.name) === want,
+            )
+            // 歧义（两个同名候选）不猜——宁可不复用也不误落
+            if (hits.length !== 1) continue
+            node.reuseId = hits[0]!.id
+            node.id = hits[0]!.id
+            node.name = hits[0]!.name
+            delete node.placement
+            delete node.parentId
+            node.fallback = true
+        }
+    }
+    // ---------- D156 同义闸结束 ----------
     if (!preferExistingDirs) {
         // D120 全新分类：完全拿不准（unsure / 无主题）的条目归入唯一的「未归类」目录——
         // 不再散落旧目录（那会让新旧两套并存、顶级永远清不空）。应用后旧目录自然清空，壳目录一眼可见。

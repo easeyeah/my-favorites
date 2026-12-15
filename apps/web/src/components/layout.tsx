@@ -9,7 +9,7 @@ import { BookMarked, Globe, House, LibraryBig, Search, Settings } from 'lucide-r
 import { cn } from '@/lib/utils'
 import { syncNotifyStyle, Toaster } from '@/components/shared'
 import { CommandPalette } from '@/components/command-palette'
-import { isMock } from '@/lib/mock'
+import { isMock, MOCK_KEY } from '@/lib/mock'
 import { startEventStream, stopEventStream, useServerChanges } from '@/lib/events'
 import { loadModules, saveModules, type ModuleId, type ModuleState } from '@/lib/modules'
 import {
@@ -126,8 +126,10 @@ export function Shell({
             .prefs(cfg)
             .then(p => {
                 if (!active || !p.modules) return
-                saveModules(p.modules)
-                setModulesState(p.modules)
+                // D158：账号级模块与本地默认合并——响应缺键（旧服务端/旧账号数据）不把新模块当关闭
+                const merged = { ...loadModules(), ...p.modules }
+                saveModules(merged)
+                setModulesState(merged)
             })
             .catch(() => {})
         return () => {
@@ -269,13 +271,16 @@ export function Shell({
                                     {connected ? '已连接' : '未连接'}
                                 </span>
                             </div>
-                            <nav className="mt-3 flex items-center gap-0.5 overflow-x-auto pb-4">
-                                {visibleNav.map(({ key, label, icon: Icon }) => navBtn(key, label, Icon))}
-                                <span className="flex-1" />
+                            {/* V2 复审：页签独立横向滚动，「设置」常驻不被挤出——窄屏不再需要横滚整条导航找设置；
+                                「搜索 ⌘K」是桌面快捷键入口，窄屏隐藏（页面内已有搜索框） */}
+                            <nav className="mt-3 flex items-center gap-1 pb-4">
+                                <div className="scroll-slim -mx-1 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1">
+                                    {visibleNav.map(({ key, label, icon: Icon }) => navBtn(key, label, Icon))}
+                                </div>
                                 <button
                                     onClick={() => setPaletteOpen(true)}
                                     title="全局搜索（Ctrl/⌘+K）"
-                                    className="text-muted-foreground hover:bg-accent/60 hover:text-foreground mr-1 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors"
+                                    className="text-muted-foreground hover:bg-accent/60 hover:text-foreground mr-1 hidden items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors sm:flex"
                                 >
                                     <Search className="size-3.5" /> 搜索
                                     <kbd className="text-muted-foreground/60 rounded border px-1 text-[10px]">⌘K</kbd>
@@ -284,6 +289,30 @@ export function Shell({
                             </nav>
                         </div>
                     </header>
+
+                    {/* D149：演示模式显性横幅 + 一键退出——?mock 一次进入永久粘住的坑的反制：
+                        数据是假的一句话说清，退出不用记 ?nomock 咒语 */}
+                    {mock && (
+                        <div className="bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                            <div className="mx-auto flex w-full max-w-[920px] items-center gap-3 px-5 py-1.5 text-xs">
+                                <span className="min-w-0 flex-1">
+                                    🎬 演示模式：页面数据为浏览器内存中的虚构样例，与服务端真实库无关。
+                                </span>
+                                <button
+                                    onClick={() => {
+                                        localStorage.removeItem(MOCK_KEY)
+                                        const u = new URL(location.href)
+                                        u.searchParams.delete('mock')
+                                        u.searchParams.set('nomock', '1')
+                                        location.replace(u.toString())
+                                    }}
+                                    className="hover:bg-amber-100 dark:hover:bg-amber-900 shrink-0 rounded-md px-2 py-0.5 font-medium transition-colors"
+                                >
+                                    退出演示
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                     {/* 居中窄栏，自然滚动 */}
                     <main className="pb-4">{children}</main>

@@ -4,7 +4,7 @@ import { toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
 import { SectionTitle } from '@/components/settings/section-title'
 
-/** D64 MCP 接入介绍：资料库对 AI 工具开放（端点 + 三工具 + 鉴权说明 + 连接器配置步骤） */
+/** D64/D143 MCP 接入介绍：书签库与资料库对 AI 工具开放（端点 + 六工具 + 鉴权 + 连接器配置） */
 export function McpCard() {
     const { cfg } = useShell()
     const endpoint = `${cfg.serverUrl.replace(/\/$/, '')}/api/v1/mcp`
@@ -22,15 +22,18 @@ export function McpCard() {
             .catch(() => toast.err('复制失败'))
     }
     const tools: Array<{ name: string; desc: string }> = [
-        { name: 'materials_search', desc: '关键词 / AI 分类 / 类型 / 标签检索（返回摘要级元数据）' },
-        { name: 'materials_get', desc: '按 id 读取详情，含已存全文——AI 可直接阅读原文' },
+        { name: 'bookmarks_search', desc: '书签检索：关键词 / 目录（含子树）/ 状态，返回摘要级元数据' },
+        { name: 'bookmarks_get', desc: '按 id 读书签详情与已存全文' },
+        { name: 'bookmarks_add', desc: 'AI 替你收藏：URL 必填，目录可空（落收纳盒自动归位）' },
+        { name: 'materials_search', desc: '资料检索：关键词 / AI 分类 / 类型 / 标签（摘要级）' },
+        { name: 'materials_get', desc: '按 id 读资料详情，含已存全文——AI 可直接阅读原文' },
         { name: 'materials_recent', desc: '最近入库 + 类型计数（「最近收藏了什么」类询问）' },
     ]
     return (
         <div className="space-y-5">
             <p className="text-muted-foreground text-[13px] leading-relaxed">
-                资料库对 AI 工具开放：Claude、Cursor 等通过 MCP（Model Context Protocol）直接检索收藏、阅读已存全文。AI
-                是资料库的一等消费者。
+                书签库与资料库对 AI 工具开放：Claude、Cursor 等通过 MCP（Model Context Protocol）检索、收藏并阅读已存全文。AI
+                是收藏库的一等消费者。
             </p>
 
             <div>

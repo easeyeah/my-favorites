@@ -9,10 +9,12 @@
 import type { Store } from '../db/store'
 import type { Registry } from '../db/registry'
 import { runAsUser } from '../db/tenancy'
+import { assertLibraryWriteAllowed } from '../db/reimport-guard'
 import type { MaintenanceService } from '../services/maintenance/maintenance'
 import { latestBackupDay, runBackup, type BackupDeps } from './backup'
 import { trainUserModel } from '../services/learning/trainer'
 import { discoverCandidates } from '../services/learning/candidates'
+import { runSynonymPatrol } from '../services/folders/synonym-patrol'
 
 /**
  * D58：增长表保留裁剪（常驻，不依赖 MF_MAINTENANCE_INTERVAL_HOURS——
@@ -35,6 +37,7 @@ export function startRetentionPrune(store: Store, registry?: Registry): void {
         for (const uid of users) {
             runAsUser(uid, () => {
                 try {
+                    assertLibraryWriteAllowed(store.db)
                     const r = store.pruneRetention()
                     const receipts = store.pruneOpReceipts() // D81：opId 回执 7 天裁剪
                     const tasks = store.pruneOrganizeTasks() // D92：整理任务明细 30 天 / 最近 20 次（版本事实不裁剪）
@@ -133,6 +136,28 @@ export function startClassificationReview(
     setInterval(kick, 1800_000)
 }
 
+/**
+ * D156：目录同义体检涓流（启动 + 30min，每轮 ≤10 目录；零出站、零模型调用）。
+ * 非核心任务：失败只记日志，下轮重进候选（synonym_checked_at 未写 = 自动重试）。
+ */
+export function startFolderSynonymPatrol(store: Store, registry?: Registry): void {
+    const kick = (): void => {
+        for (const uid of registry ? registry.listUserIds() : ['self']) {
+            runAsUser(uid, () => {
+                try {
+                    const r = runSynonymPatrol(store)
+                    if (r.suggestions > 0)
+                        console.log(`[folder-synonym] checked ${r.checkedFolders} folders, ${r.suggestions} suggestions`)
+                } catch (err) {
+                    console.error('[folder-synonym] patrol failed:', String(err).slice(0, 160))
+                }
+            })
+        }
+    }
+    kick()
+    setInterval(kick, 1800_000)
+}
+
 /** D91：持久新入口候选补扫（启动+每分钟，不回溯历史；单个任务失败不阻塞其他用户）。 */
 export function startMaterialConversionSweep(
     pipeline: { resumeMaterialCandidates(limit?: number): number },
@@ -187,6 +212,7 @@ export function startLearningJob(store: Store, registry?: Registry): void {
             runAsUser(uid, () => {
                 if (store.getPref('learning_enabled') === false) return
                 try {
+                    assertLibraryWriteAllowed(store.db)
                     const r = trainUserModel(store)
                     store.setPref('learning_last_trained_at', new Date().toISOString())
                     if (!r.trained) store.setPref('learning_last_error', r.reason ?? '训练未晋级')
@@ -213,9 +239,6 @@ export function startLearningJob(store: Store, registry?: Registry): void {
 export function startScheduler(
     store: Store,
     maintenance: MaintenanceService,
-    pipeline?: {
-        processInbox(bookmarkIds: string[], inboxFolderId: string, opts?: { deviceId?: string }): Promise<unknown>
-    },
     registry?: Registry,
     /** D105：失效检测后台任务进行中时避让——同一库不并行两路探测 */
     linkTasksBusy?: (uid: string) => boolean,
@@ -229,6 +252,7 @@ export function startScheduler(
             runAsUser(uid, () => {
                 void (async () => {
                     try {
+                        assertLibraryWriteAllowed(store.db)
                         // 查重不在此列：重复判定每次请求现算，没有可提前跑的扫描（D109）
                         await maintenance.runLinkCheck(30)
                     } catch (err) {
@@ -240,35 +264,48 @@ export function startScheduler(
     }
     setInterval(() => void run(), hours * 3600_000)
     console.log(`[maintenance] scheduler on, every ${hours}h`)
+}
 
-    // 每小时定时清扫兜底（原型 06）：离线期间堆积的收纳盒书签批量处理
-    // （浏览器事件 + 定时兜底双保险；无 deviceId = 为全部已注册设备入队镜像）
-    if (pipeline) {
-        const sweep = async (): Promise<void> => {
-            for (const uid of users()) {
-                runAsUser(uid, () => {
-                    void (async () => {
-                        try {
-                            const inbox = store.inboxFolder()
-                            if (!inbox) return
-                            const ids = store
-                                .listInboxWithState()
-                                .filter(i => i.state === 'pending' || i.state === 'retry')
-                                .map(i => i.id)
-                            if (ids.length > 0) {
-                                await pipeline.processInbox(ids, inbox.id, {})
-                                console.log(`[inbox] sweep processed ${ids.length}`)
-                            }
-                        } catch (err) {
-                            console.error('[inbox] sweep failed:', String(err))
+/** D143 A3：收纳盒清扫常驻（启动补扫 + 每小时）——不挂 MF_MAINTENANCE_INTERVAL_HOURS（D58/D63 先例：
+ *  自动承诺必须有兜底定时器，不依赖可选调度开关）。web 粘贴/bookmarklet/分享/MCP 收藏落盒后由创建触发
+ *  即时归位；本清扫兜底进程重启、触发失败与积压条目（pending/retry，逐用户库）。 */
+export const INBOX_SWEEP_INTERVAL_MS = 3600_000
+
+export function startInboxSweep(
+    store: Store,
+    pipeline: {
+        processInbox(bookmarkIds: string[], inboxFolderId: string, opts?: { deviceId?: string }): Promise<unknown>
+    },
+    registry?: Registry,
+): void {
+    const sweep = async (): Promise<void> => {
+        const users = registry ? registry.listUserIds() : ['self']
+        for (const uid of users) {
+            runAsUser(uid, () => {
+                void (async () => {
+                    try {
+                        assertLibraryWriteAllowed(store.db)
+                        const inbox = store.inboxFolder()
+                        if (!inbox) return
+                        const ids = store
+                            .listInboxWithState()
+                            .filter(i => i.state === 'pending' || i.state === 'retry')
+                            .map(i => i.id)
+                        if (ids.length > 0) {
+                            await pipeline.processInbox(ids, inbox.id, {})
+                            console.log(`[inbox] sweep processed ${ids.length}`)
                         }
-                    })()
-                })
-            }
+                    } catch (err) {
+                        console.error('[inbox] sweep failed:', String(err))
+                    }
+                })()
+            })
         }
-        setInterval(() => void sweep(), 3600_000)
-        console.log('[inbox] hourly sweep on')
     }
+    // 启动补扫延后一拍，避开启动期迁移/连接初始化与外发探活
+    setTimeout(() => void sweep(), 5_000)
+    setInterval(() => void sweep(), INBOX_SWEEP_INTERVAL_MS)
+    console.log('[inbox] resident sweep on')
 }
 
 /**

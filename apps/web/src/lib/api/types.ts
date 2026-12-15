@@ -181,6 +181,15 @@ export interface DupView {
     suggestions: DupSuggestion[]
 }
 
+export interface VersionSample {
+    title: string | null
+    fromLabel: string | null
+    toLabel: string | null
+    reason: string | null
+    reasonMissing: boolean
+    op: string
+}
+
 export interface VersionRow {
     id: string
     session_id: string | null
@@ -191,6 +200,47 @@ export interface VersionRow {
     label?: string | null
     task_id?: string | null
     task_batch?: number | null
+    /** D173：私密过滤后的可见动作数（与 actionCount 同口径，不暴露原始总数） */
+    visibleActionCount?: number
+    headline?: string
+    sample?: VersionSample | null
+    canRevert?: boolean
+    revertBlockedReason?: string | null
+}
+
+export interface VersionActionView {
+    index: number
+    type: string
+    op: string
+    title: string | null
+    fromLabel: string | null
+    toLabel: string | null
+    reason: string | null
+    reasonMissing: boolean
+    pathSource: 'recorded' | 'current' | 'unavailable'
+    hidden: boolean
+    unavailable: boolean
+    bookmarkId: string | null
+}
+
+export interface VersionDetail {
+    id: string
+    kind: string
+    label: string | null
+    task_id: string | null
+    task_batch: number | null
+    reverted: number
+    created_at: string
+    canRevert: boolean
+    revertBlockedReason?: string | null
+    /** 与 visibleTotal 同口径 */
+    actionCount?: number
+    visibleTotal: number
+    headline: string
+    undoHint: string
+    actions: VersionActionView[]
+    limit: number
+    offset: number
 }
 
 /** D156 目录合并建议（同义体检产出；合并永不自动执行，逐条由用户确认） */

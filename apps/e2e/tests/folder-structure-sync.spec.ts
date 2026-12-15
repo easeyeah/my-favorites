@@ -11,13 +11,11 @@
  * 全部跑在鉴权 fixture（3008），不污染真实 dev 库。
  */
 import { test, expect, chromium } from '@playwright/test'
-import { DatabaseSync } from 'node:sqlite'
-import path from 'node:path'
 import {
     AUTH_BASE,
     EXTENSION_PATH,
     FIXTURE_ADMIN,
-    authServerDataDir,
+    openAuthServerDb,
     pointExtensionTo,
     startAuthServer,
     stopServer,
@@ -327,7 +325,7 @@ test('D81 过期游标恢复：changes 清空 → reset_required → 快照重�
     expect(browserBefore).toBe(3)
 
     // 故障注入：外部清空 changes（模拟 >14d 裁剪后日志为空 / 库恢复）——设备游标 >0 → reset_required
-    const db = new DatabaseSync(path.join(authServerDataDir(), 'my-favorites.db'))
+    const db = openAuthServerDb()
     db.exec('DELETE FROM changes')
     db.close()
 

@@ -3,33 +3,93 @@
  * 哲学：产品了解用户、自动处理（D27 收纳盒默认全自动 + 直接生效可撤销）；
  * 首页只汇报自动处理的动态（可撤销）与内容（最近添加），绝不给用户派任务。
  */
+import { usePrivateVisible } from '@/lib/use-private-visible'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { RotateCcw } from 'lucide-react'
+import { RotateCcw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton, greeting, PageScroll, SiteIcon, tidyNotify, timeAgo, todayLabel, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
+import { OrganizeVersionDetailDialog, VersionFeedPreview } from '@/components/organize-version-detail'
 import { useServerChanges } from '@/lib/events'
 import {
     ApiError,
     apiCall,
     fetchers,
+    privateHeaders,
     type Bookmark,
     type HealthReport,
     type LinkCheckReport,
     type Stats,
     type VersionRow,
 } from '@/lib/api'
+import { VERSION_UNDO_HINT, versionHeadline } from '@/lib/organize-version-copy'
 import { cn } from '@/lib/utils'
 
 interface FeedItem {
     key: string
     time: string
     text: string
+    version?: VersionRow
     undo?: VersionRow
     tag?: string
 }
 
+/** D143：空库首启引导（完成态从既有事实派生；可关闭） */
+const GUIDE_DISMISS_KEY = 'mf-guide-dismissed-v1'
+
+function GuideStep({
+    n,
+    title,
+    desc,
+    done,
+    onClick,
+}: {
+    n: number
+    title: string
+    desc: string
+    done: boolean
+    onClick?: () => void
+}) {
+    const inner = (
+        <>
+            <span
+                className={cn(
+                    'flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
+                    done ? 'bg-emerald-500/15 text-emerald-600' : 'bg-primary/10 text-primary',
+                )}
+            >
+                {done ? '✓' : n}
+            </span>
+            <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-medium">{title}</span>
+                <span className="text-muted-foreground block text-xs">{desc}</span>
+            </span>
+            {onClick && <span className="text-muted-foreground text-xs">去 →</span>}
+        </>
+    )
+    return (
+        <li>
+            {onClick ? (
+                <button
+                    className="hover:bg-background/80 flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors"
+                    onClick={onClick}
+                >
+                    {inner}
+                </button>
+            ) : (
+                <div className="flex items-center gap-2.5 px-2 py-1.5">{inner}</div>
+            )}
+        </li>
+    )
+}
+
 export function Overview() {
+    const visible = usePrivateVisible()
+    // 私密范围变化时同步丢弃整份首页快照（含最近添加、统计、详情及在途请求）。
+    return <OverviewContent key={String(visible)} />
+}
+
+function OverviewContent() {
     const { cfg, refreshBadges } = useShell()
     const { go } = useRoute()
     const [stats, setStats] = useState<Stats | null>(null)
@@ -38,45 +98,61 @@ export function Overview() {
     const [versions, setVersions] = useState<VersionRow[] | null>(null)
     const [recent, setRecent] = useState<Bookmark[]>([])
     const [undoing, setUndoing] = useState<string | null>(null)
+    const [detailVersion, setDetailVersion] = useState<VersionRow | null>(null)
     const undoingRef = useRef(false)
+    // D143：空库首启引导——导航站完成态由既有事实派生（不在引导条里另存状态）
+    const [navPublished, setNavPublished] = useState(false)
+    const [guideDismissed, setGuideDismissed] = useState(
+        () => typeof localStorage !== 'undefined' && localStorage.getItem(GUIDE_DISMISS_KEY) === '1',
+    )
 
+    const request = useRef<AbortController | null>(null)
     const load = useCallback(() => {
-        fetchers
-            .stats(cfg)
-            .then(setStats)
-            .catch(() => setStats(null))
-        fetchers
-            .healthReport(cfg)
-            .then(setHealth)
-            .catch(() => setHealth(null))
-        fetchers
-            .linkReport(cfg)
-            .then(setReport)
-            .catch(() => setReport(null))
-        fetchers
-            .versions(cfg)
-            .then(r => setVersions(r.versions))
-            .catch(() => setVersions([]))
-        fetchers
-            .bookmarks(cfg, { limit: 50 })
-            .then(list => setRecent([...list].sort((a, b) => b.added_at.localeCompare(a.added_at)).slice(0, 6)))
-            .catch(() => setRecent([]))
+        request.current?.abort()
+        const controller = new AbortController()
+        request.current = controller
+        const { signal } = controller
+        function apply<T>(receive: (value: T) => void) {
+            return (value: T) => {
+                if (!signal.aborted) receive(value)
+            }
+        }
+        void fetchers.stats(cfg).then(apply(setStats)).catch(apply(() => setStats(null)))
+        void fetchers.healthReport(cfg).then(apply(setHealth)).catch(apply(() => setHealth(null)))
+        void fetchers.linkReport(cfg).then(apply(setReport)).catch(apply(() => setReport(null)))
+        void fetchers.versions(cfg, { limit: 20, signal })
+            .then(apply(({ versions }: { versions: VersionRow[] }) => setVersions(versions)))
+            .catch(apply(() => setVersions([])))
+        void fetchers.bookmarks(cfg, { limit: 50 })
+            .then(apply((list: Bookmark[]) =>
+                setRecent([...list].sort((a, b) => b.added_at.localeCompare(a.added_at)).slice(0, 6))))
+            .catch(apply(() => setRecent([])))
+        void fetchers.navSites(cfg)
+            .then(list => { if (!signal.aborted) setNavPublished(list.some(s => s.published === 1)) })
+            .catch(apply(() => setNavPublished(false)))
     }, [cfg])
-    useEffect(load, [load])
-    // D81：服务端变更门铃 → 首页统计/动态实时刷新（自动化承诺条随动作更新）
+    useEffect(() => {
+        load()
+        return () => request.current?.abort()
+    }, [load])
     useServerChanges(load)
 
-    /** 撤销某次自动整理（回滚 = 逆放 diff 生成新版本） */
+    /** 撤销某次自动整理（生成新版本；已经改动的条目会恢复到整理前的位置） */
     const rollback = async (v: VersionRow) => {
-        if (undoingRef.current) return
+        if (undoingRef.current || v.canRevert === false) return
         undoingRef.current = true
         setUndoing(v.id)
         try {
-            const r = await apiCall<{ reversed: number }>(cfg, `/organize/rollback/${v.id}`, { method: 'POST' })
-            if (r.reversed > 0) tidyNotify.ok(`已撤销 ${r.reversed} 项（生成新版本，历史未删除）`)
+            const r = await apiCall<{ reversed: number; pending?: boolean }>(cfg, `/organize/rollback/${v.id}`, {
+                method: 'POST',
+                headers: privateHeaders(),
+            })
+            if (r.pending) toast.info('已请求停止这次整理并撤销，稍后会在这里更新')
+            else if (r.reversed > 0) tidyNotify.ok(`已撤销 ${r.reversed} 项（生成新版本，历史未删除）`)
             else toast.info('条目已有其他改动，本次没有覆盖')
             load()
             refreshBadges()
+            window.dispatchEvent(new Event('mf:versions-changed'))
         } catch (e) {
             toast.err(`撤销失败：${e instanceof ApiError ? e.message : String(e)}`)
         } finally {
@@ -95,12 +171,9 @@ export function Overview() {
         feed.push({
             key: v.id,
             time: timeAgo(v.created_at),
-            // D91：收纳盒自动转资料批次单独出文案，其余沿用「整理/撤销，N 项变更」
-            text:
-                v.label === 'material_convert'
-                    ? `${v.kind === 'undo' ? '重新收入资料库' : '自动收入资料库'}，${v.actionCount} 项`
-                    : `${v.kind === 'undo' ? '撤销操作' : v.kind === 'apply' ? '自动整理' : v.kind || '整理'}，${v.actionCount} 项变更`,
-            undo: v.reverted === 0 ? v : undefined,
+            text: versionHeadline(v),
+            version: v,
+            undo: v.reverted === 0 && v.canRevert !== false ? v : undefined,
         })
     }
     if (feed.length < 4 && dead > 0 && report) {
@@ -132,12 +205,66 @@ export function Overview() {
                     {todayLabel()}
                     {stats && (
                         <>
-                            {' · '}库里 {stats.total.toLocaleString()} 条书签
+                            {/* G：stats.total 是全库口径（含私密与已归档），比书签库默认视图大——用「共」明示范围 */}
+                            {' · '}共 {stats.total.toLocaleString()} 条书签
                         </>
                     )}
                     {calm && stats ? '，一切正常 ✨' : ''}
                 </p>
             </header>
+
+            {/* D143：空库首启引导（四步，全部复用既有入口；完成态从事实派生，可关闭） */}
+            {stats && stats.total === 0 && !guideDismissed && (
+                <section className="bg-muted/40 mb-8 rounded-xl px-4 py-3.5">
+                    <div className="mb-2 flex items-start justify-between gap-3">
+                        <div>
+                            <p className="text-sm font-semibold">把书签收进来，剩下的交给自动整理</p>
+                            <p className="text-muted-foreground mt-0.5 text-xs">四步走完就能每天用——不需要浏览器扩展。</p>
+                        </div>
+                        <Button
+                            variant="ghost"
+                            size="xs"
+                            className="size-7 shrink-0 p-0"
+                            aria-label="收起引导"
+                            onClick={() => {
+                                localStorage.setItem(GUIDE_DISMISS_KEY, '1')
+                                setGuideDismissed(true)
+                            }}
+                        >
+                            <X className="size-3.5" />
+                        </Button>
+                    </div>
+                    <ol className="space-y-0.5">
+                        <GuideStep
+                            n={1}
+                            done={false}
+                            title="导入现有书签（HTML 文件）"
+                            desc="浏览器导出 HTML 后，在「设置 → 数据」导入"
+                            onClick={() => go('settings', {}, 'data')}
+                        />
+                        <GuideStep
+                            n={2}
+                            done={(versions?.length ?? 0) > 0}
+                            title="跑一次 AI 整理"
+                            desc="按主题建立目录；结果直接生效、随时可撤销"
+                            onClick={() => go('bookmarks')}
+                        />
+                        <GuideStep
+                            n={3}
+                            done={navPublished}
+                            title="发布导航站"
+                            desc="挑一批目录生成公开主页（默认私有，可设密码）"
+                            onClick={() => go('nav')}
+                        />
+                        <GuideStep
+                            n={4}
+                            done={false}
+                            title="设为浏览器主页"
+                            desc="浏览器设置 → 启动时打开 → 填导航站地址（导航站页可复制）"
+                        />
+                    </ol>
+                </section>
+            )}
 
             {/* 自动化承诺：产品在替你盯着，不是你在盯产品 */}
             <div className="text-muted-foreground mb-8 flex flex-wrap gap-x-6 gap-y-1.5 text-xs">
@@ -188,9 +315,18 @@ export function Overview() {
                     <ul>
                         {feedSlice.map((item, index) => (
                             <Fragment key={item.key}>
-                                <li className="data-row flex items-center gap-3 rounded-lg px-1 py-2.5 text-sm">
-                                    <span className="text-muted-foreground/60 w-16 shrink-0 text-xs">{item.time}</span>
-                                    <span className="min-w-0 flex-1">{item.text}</span>
+                                <li className="data-row flex items-start gap-3 rounded-lg px-1 py-2.5 text-sm">
+                                    <span className="text-muted-foreground/60 w-16 shrink-0 pt-0.5 text-xs">
+                                        {item.time}
+                                    </span>
+                                    {item.version ? (
+                                        <VersionFeedPreview
+                                            version={item.version}
+                                            onOpen={() => setDetailVersion(item.version!)}
+                                        />
+                                    ) : (
+                                        <span className="min-w-0 flex-1">{item.text}</span>
+                                    )}
                                     {item.tag && (
                                         <span className="border-border/60 text-muted-foreground shrink-0 rounded-full border px-2 py-0.5 text-[10.5px]">
                                             {item.tag}
@@ -204,7 +340,7 @@ export function Overview() {
                                             disabled={undoing !== null}
                                             onClick={() => void rollback(item.undo!)}
                                             aria-label={`撤销：${item.text}`}
-                                            title="撤销这次自动处理（逆放 diff 生成新版本）"
+                                            title={VERSION_UNDO_HINT}
                                         >
                                             <RotateCcw
                                                 className={cn(undoing === item.undo.id && 'animate-spin')}
@@ -222,6 +358,15 @@ export function Overview() {
                 )}
             </section>
 
+            <OrganizeVersionDetailDialog
+                version={detailVersion}
+                open={detailVersion !== null}
+                onOpenChange={open => {
+                    if (!open) setDetailVersion(null)
+                }}
+                onUndone={load}
+            />
+
             {/* 最近添加：内容浏览，不是任务 */}
             {recent.length > 0 && (
                 <section className="mb-9">
@@ -234,7 +379,7 @@ export function Overview() {
                             全部书签 →
                         </button>
                     </div>
-                    <div className="grid gap-x-10 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-x-10 sm:grid-cols-2">
                         {recent.map(b => (
                             <button
                                 key={b.id}
@@ -261,7 +406,7 @@ export function Overview() {
 
             {/* 安静的事实行 */}
             <p className="text-muted-foreground/60 text-xs">
-                {stats && `${stats.total.toLocaleString()} 条书签 · ${stats.folders} 个目录`}
+                {stats && `共 ${stats.total.toLocaleString()} 条书签 · ${stats.folders} 个目录`}
                 {health && ` · 快照 ${health.snapshotUsageMb} MB`}
                 {report && ` · 上次体检 ${report.created_at.slice(0, 10)}`}
             </p>

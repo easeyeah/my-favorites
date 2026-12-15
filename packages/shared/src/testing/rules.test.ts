@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AUTO_MOVE_CONFIDENCE, classifyByRules, stripFolderCodePrefix } from '../domains/organize/classify-rules'
+import { AUTO_MOVE_CONFIDENCE, classifyByRules, rulePathOf, stripFolderCodePrefix } from '../domains/organize/classify-rules'
 import { exportNetscapeHtml, parseNetscapeBookmarks } from '../domains/content/netscape'
 
 describe('classifyByRules（F1.4/F1.5 零成本初判）', () => {
@@ -12,6 +12,20 @@ describe('classifyByRules（F1.4/F1.5 零成本初判）', () => {
     it('标题关键词次级命中', () => {
         const r = classifyByRules('unknown-site.com', 'Rust 入门教程')
         expect(r).toMatchObject({ category: '学习', source: 'keyword' })
+    })
+
+    it('D153/D155：开发者社区——领域「开发」+ 站点类型「技术社区」（两级语义）', () => {
+        for (const domain of ['juejin.cn', 'v2ex.com', 'segmentfault.com', 'csdn.net', 'cnblogs.com', 'infoq.cn']) {
+            const r = classifyByRules(domain, '首页')
+            expect(r, domain).toMatchObject({ category: '开发', siteType: '技术社区', source: 'domain_map' })
+            expect(r.confidence).toBeGreaterThanOrEqual(AUTO_MOVE_CONFIDENCE)
+            expect(rulePathOf(r)).toEqual(['开发', '技术社区'])
+        }
+        // 单层站点不产生 siteType（不借题发挥改行为）
+        const gh = classifyByRules('github.com', 'repo')
+        expect(gh).toMatchObject({ category: '开发', source: 'domain_map' })
+        expect(gh.siteType).toBeUndefined()
+        expect(rulePathOf(gh)).toEqual(['开发'])
     })
 
     it('未命中返回未分类低置信度（留在收件箱）', () => {

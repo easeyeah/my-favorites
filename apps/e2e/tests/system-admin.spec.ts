@@ -87,7 +87,7 @@ test('系统管理：注册开关 / 添加用户 / 停用恢复 / 导出 / 普�
         await memberPage.evaluate(() => {
             location.hash = '#settings/system'
         })
-        await expect(memberPage.getByRole('button', { name: '功能模块', exact: true })).toBeVisible()
+        await expect(memberPage.getByRole('button', { name: '账号与安全', exact: true })).toBeVisible()
         await expect(memberPage.getByRole('button', { name: '系统管理', exact: true })).toHaveCount(0)
     } finally {
         await fetch(`${SERVER}/api/v1/admin/system`, {

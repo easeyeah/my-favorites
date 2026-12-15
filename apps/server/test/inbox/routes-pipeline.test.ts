@@ -34,6 +34,12 @@ describe('POST /bookmarks/suggest（F1.4 即时归位）', () => {
 
     it('domain_cache 二次命中（<50ms 路径）', async () => {
         env = makeEnv()
+        // D153：缓存只在规则落到现有目录时才写入（不再缓存未解析的系统词汇）
+        await env.app.request('/api/v1/folders', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: '设计' }),
+        })
         await env.app.request('/api/v1/bookmarks/suggest', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -44,8 +50,9 @@ describe('POST /bookmarks/suggest（F1.4 即时归位）', () => {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ url: 'https://figma.com/another', title: 'y' }),
         })
-        const body = (await res.json()) as { source: string }
+        const body = (await res.json()) as { source: string; folderId: string | null }
         expect(body.source).toBe('domain_cache')
+        expect(body.folderId).toBeTruthy()
     })
 
     it('D99：规则建议与域名偏好都落到用户目录词汇（编号前缀目录）', async () => {

@@ -102,9 +102,12 @@ describe('D123 隐私体检分档', () => {
             expect(bm.folder_id).toBe(privateFolder.id)
         }
 
-        // 撤销：私密位与目录逐项还原
+        // 撤销：私密位与目录逐项还原（D173：markPrivate 版本须开私密显示）
         const rb = await json<{ reversed: number; skipped: unknown[] }>(
-            await env.app.request(`/api/v1/organize/rollback/${marked.versionId}`, { method: 'POST' }),
+            await env.app.request(`/api/v1/organize/rollback/${marked.versionId}`, {
+                method: 'POST',
+                headers: { 'x-mf-private': '1' },
+            }),
         )
         expect(rb.skipped).toEqual([])
         expect(env.store.getBookmark(a)!.is_private).toBe(0)

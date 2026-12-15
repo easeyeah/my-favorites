@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { migrateWithBackup, BASELINE_MIGRATION, MIGRATIONS } from './migrate'
+import { registerReimportGuard, runAsReimportCommit } from './reimport-guard'
 
 export type Db = DatabaseSync
 
@@ -15,7 +16,9 @@ export function openDb(dataDir: string): Db {
     const db = new DatabaseSync(path.join(dataDir, 'my-favorites.db'))
     db.exec('PRAGMA journal_mode = WAL;')
     db.exec('PRAGMA foreign_keys = ON;')
-    const result = migrateWithBackup(db, dataDir)
+    registerReimportGuard(db, path.resolve(dataDir))
+    // 迁移是启动期受控同步写入，不能被上次失联任务的租约拦住。
+    const result = runAsReimportCommit(db, '__schema__', () => migrateWithBackup(db, dataDir))
     if (result.applied.length > 0) {
         console.log(
             `[db] migrated ${result.fromVersion}→${result.toVersion}: ${result.applied.map(m => `v${m.version}(${m.name})`).join(', ')}${result.backupPath ? `; backup: ${result.backupPath}` : ''}`,

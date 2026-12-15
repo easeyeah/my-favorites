@@ -144,9 +144,12 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
                 Number.isFinite(storedCount) && storedCount > 0 ? storedCount : ORGANIZE_CATEGORY_COUNT_DEFAULT,
             organizeTaxonomy: store.getPref('organize_library_taxonomy') ?? null,
             // D127：能力模块开关随账号落库（此前只有 localStorage，服务端路由完全不感知）
-            modules: (store.getPref('modules') as { navsite?: boolean; ai?: boolean } | null) ?? {
+            // D158：kbexport 入列；存量 pref 缺键时用默认值补齐（旧账号不因缺键被当「已关闭」）
+            modules: {
                 navsite: true,
                 ai: true,
+                kbexport: true,
+                ...((store.getPref('modules') as Record<string, boolean> | null) ?? {}),
             },
             // 原型 12：整理偏好记忆（用户可查看/删除的规则，如「同一文档多版本共存时不合并」）
             organizeRules: store.getOrganizeRules(),
@@ -203,11 +206,17 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
             store.setPref('organize_library_taxonomy', null)
         }
         if (body.modules !== undefined) {
-            const raw = body.modules as { navsite?: unknown; ai?: unknown } | null
+            const raw = body.modules as { navsite?: unknown; ai?: unknown; kbexport?: unknown } | null
             if (!raw || typeof raw !== 'object' || typeof raw.navsite !== 'boolean' || typeof raw.ai !== 'boolean') {
                 return c.json({ error: 'invalid_modules' }, 400)
             }
-            store.setPref('modules', { navsite: raw.navsite, ai: raw.ai })
+            // D158：kbexport（知识库导出）随账号落库；缺键视为未上报（GET 侧默认值补齐），
+            // 兼容只带旧两键的客户端，不把新模块误存成关闭。
+            store.setPref('modules', {
+                navsite: raw.navsite,
+                ai: raw.ai,
+                ...(typeof raw.kbexport === 'boolean' ? { kbexport: raw.kbexport } : {}),
+            })
         }
         if (body.learningEnabled !== undefined) {
             if (typeof body.learningEnabled !== 'boolean') {

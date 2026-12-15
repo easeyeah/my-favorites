@@ -10,6 +10,14 @@
  */
 export const SUGGEST_DEFAULT_CONFIDENCE = 0.6
 
+/**
+ * D157：新建分类建议默认选中的置信门槛（与 D71 新建目录门槛 0.8 同口径）。
+ * 服务端只在新目录是明确推荐（领域+站点类型综合 / LLM 语义锚定本地层级）且置信达标时给出，
+ * 达到门槛才默认选中——主按钮变为「确定并新建「X」」，一键建出准确目录；
+ * 低置信仍不替用户做主（新建目录是写操作，比选已有目录更需确认）。
+ */
+export const SUGGEST_NEW_CATEGORY_CONFIDENCE = 0.8
+
 export function isConfidentCandidate(c: { confidence?: number } | null | undefined): boolean {
     return !!c && (c.confidence ?? 0) >= SUGGEST_DEFAULT_CONFIDENCE
 }

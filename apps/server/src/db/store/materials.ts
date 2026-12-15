@@ -420,13 +420,47 @@ export const materialsMethods = {
         return rows
     },
 
+    /**
+     * 知识库导出批量取数（D158）：筛选与列表共用 materialWhere 单点；排序按分类分组
+     * （zip 目录与 index 清单一致）。调用方分批拉取流式消费，本方法不做窗口上限
+     * （D104：说不出的窗口就是 UX 缺陷）。
+     */
+    listMaterialsForExport(this: Store, filter: MaterialFilter, limit: number, offset: number): Array<Record<string, unknown>> {
+        const { conds, args } = this.materialWhere(filter)
+        const rows = this.db
+            .prepare(
+                [
+                    'SELECT m.id, m.bookmark_id, m.type, m.category, m.created_at,',
+                    'b.title, b.url_canonical, b.url_raw,',
+                    'cc.l1_summary, cc.l1_tags, cc.l2_text, cc.l2_clean_text,',
+                    '(SELECT COUNT(*) FROM snapshot s WHERE s.bookmark_id = b.id) AS snapshot_count',
+                    'FROM material m',
+                    'JOIN bookmarks b ON b.id = m.bookmark_id',
+                    'LEFT JOIN content_cache cc ON cc.bookmark_id = b.id',
+                    `WHERE ${conds.join(' AND ')}`,
+                    'ORDER BY (m.category IS NULL), m.category, b.title, m.id',
+                    `LIMIT ${limit} OFFSET ${offset}`,
+                ].join(' '),
+            )
+            .all(...args) as Array<Record<string, unknown>>
+        for (const r of rows) r.l1_tags = JSON.parse((r.l1_tags as string) ?? '[]')
+        return rows
+    },
+
+    /** D162 正文提纯落库：写 content_cache.l2_clean_text（查看/导出渲染优先取提纯版） */
+    setContentCleanText(this: Store, bookmarkId: string, text: string): void {
+        this.db
+            .prepare('UPDATE content_cache SET l2_clean_text = ? WHERE bookmark_id = ?')
+            .run(text, bookmarkId)
+    },
+
     /** 资料条目详情（含 l2 全文引用——阅读视图用）；不存在或已 dismiss 返回 undefined */
     getMaterial(this: Store, id: string): Record<string, unknown> | undefined {
         const row = this.db
             .prepare(
                 [
                     "SELECT m.*, b.title, b.url_canonical, b.url_raw, b.favicon_url, b.folder_id, b.is_private, IFNULL(b.materialized_at,'') <> '' AS materialized,",
-                    "  cc.l1_summary, cc.l1_tags, cc.l2_text, LENGTH(IFNULL(cc.l2_text,'')) AS l2_len,",
+                    "  cc.l1_summary, cc.l1_tags, cc.l2_text, cc.l2_clean_text, LENGTH(IFNULL(cc.l2_text,'')) AS l2_len,",
                     '  (SELECT COUNT(*) FROM snapshot s WHERE s.bookmark_id = b.id) AS snapshot_count,',
                     '  (SELECT name FROM folders f WHERE f.id = b.folder_id) AS folder_name',
                     'FROM material m',
@@ -568,8 +602,13 @@ export const materialsMethods = {
             .get(bookmarkId) as { id: string } | undefined
     },
 
-    /** 资料库计数（按类型；口径与列表一致：active + 非软归档 + 非私密） */
-    countMaterials(this: Store): { total: number; article: number; video: number; image: number } {
+    /**
+     * 资料库计数（按类型）。G（信息一致性）：口径与列表/分面一致——active + 非软归档，
+     * 私密随 includePrivate（此前恒排私密，开「显示私密」时 chips 计数与列表行数对不上）；
+     * MCP 等无请求头概念的调用方走缺省 false，边界不扩大。
+     */
+    countMaterials(this: Store, includePrivate = false): { total: number; article: number; video: number; image: number } {
+        const privacyCond = includePrivate ? '' : ' AND b.is_private = 0'
         const row = this.db
             .prepare(
                 [
@@ -578,7 +617,7 @@ export const materialsMethods = {
                     "  SUM(m.type = 'video') AS video,",
                     "  SUM(m.type = 'image') AS image",
                     'FROM material m JOIN bookmarks b ON b.id = m.bookmark_id',
-                    "WHERE m.status = 'active' AND b.archived_into IS NULL AND b.is_private = 0",
+                    `WHERE m.status = 'active' AND b.archived_into IS NULL${privacyCond}`,
                 ].join(' '),
             )
             .get() as { total: number; article: number | null; video: number | null; image: number | null }

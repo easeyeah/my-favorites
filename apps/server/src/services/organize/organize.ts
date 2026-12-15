@@ -31,10 +31,12 @@ import {
     matchCategoryFolderGlobally,
     matchFolderByCodePrefix,
     PRIVATE_FOLDER_NAME,
+    rulePathOf,
 } from '@mf/shared'
 import type { LlmClient } from '@mf/ai/llm-client'
 import type { Store, BookmarkRow } from '../../db/store'
 import { now, newId } from '../../db/connection'
+import { assertLibraryWriteAllowed } from '../../db/reimport-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
 import { SensitiveSemanticIndex } from '../sensitive/sensitive-semantic'
 import { rejectFingerprintOf, runWithIsolation } from './llm-isolation'
@@ -209,6 +211,7 @@ export class OrganizeService {
      * 返回 applied 结果与只读明细。无动作 → answered（仅指引/说明）。
      */
     async handleMessage(message: string): Promise<OrganizeRunResult> {
+        assertLibraryWriteAllowed(this.store.db)
         let answer = ''
         let proposal: OrganizeActionView[] | null = null
 
@@ -236,6 +239,7 @@ export class OrganizeService {
      * 与全库重整理共用计划/提交内核，版本可整批撤销（D27）。
      */
     async reclassifyFolder(folderId: string, opts: { includeSubfolders?: boolean } = {}): Promise<OrganizeRunResult> {
+        assertLibraryWriteAllowed(this.store.db)
         const folder = this.store.getFolder(folderId)
         if (!folder || folder.is_system_inbox === 1) throw new Error('folder_not_found')
         const includeSubfolders = opts.includeSubfolders !== false
@@ -403,15 +407,21 @@ export class OrganizeService {
             const parsed = canonicalizeUrl(bm.url_canonical)
             const rule = parsed ? classifyByRules(parsed.registrableDomain, bm.title) : null
             if (rule && rule.source === 'domain_map') {
+                // D155：规则带站点类型时按层级路径解析（仅复用现有目录：有「开发/技术社区」落子目录，
+                // 无则退回领域「开发」，绝不新建命名带分隔符的目录——新建语义归 ensureFolder 的领域级分支）。
+                const ruleSegments = rulePathOf(rule)
+                // 只有真正落到「站点类型」子目录（leaf 名匹配）才算层级命中；否则退回领域级旧语义
+                const resolved = ruleSegments.length > 1
+                    ? matchCategoryFolderGlobally(this.store.listFolders(), ruleSegments.join('/'))
+                    : undefined
+                const hierarchical = resolved && resolved.name === ruleSegments.at(-1) ? resolved : undefined
+                const categoryName = hierarchical ? hierarchical.name : rule.category
                 // 目录级整理只接受子树内已有目录；规则指向外部目录时保持原位（不跨出子树）
-                if (allowedNames && !allowedNames.has(rule.category)) continue
-                const target = this.ensureFolder(
-                    rule.category,
-                    proposal,
-                    opts.createParentId ?? null,
-                    opts.allowedFolderIds,
-                )
-                const targetName = this.store.getFolder(target)?.name ?? rule.category
+                if (allowedNames && !allowedNames.has(categoryName)) continue
+                const target = hierarchical
+                    ? hierarchical.id
+                    : this.ensureFolder(rule.category, proposal, opts.createParentId ?? null, opts.allowedFolderIds)
+                const targetName = this.store.getFolder(target)?.name ?? categoryName
                 const from = this.store.getFolder(bm.folder_id)
                 // D99：按目录 id 判 no-op（复用「B 开发」承接「开发」时，同名比较会把已在目标的条目误报成待挪）
                 if (from && from.id !== target) {
@@ -1011,6 +1021,24 @@ export class OrganizeService {
                     } else {
                         skipped.push({ bookmarkId: '', reason: 'folder_in_use' })
                     }
+                } else if (a.type === 'pruneFolder') {
+                    // D147：撤销 realign 清理的旧目录 → 按原 id 复活。逆序下它在 move 之前处理，
+                    // 使随后「移回」能把书签放回原本存在的目录；已复活（或用户已重建）则跳过。
+                    const f = a.folder as {
+                        id: string
+                        name: string
+                        parent_id: string | null
+                        root?: string
+                        sort?: number
+                        source?: string
+                    }
+                    if (!f?.id || this.store.getFolder(f.id)) {
+                        skipped.push({ bookmarkId: '', reason: 'folder_exists' })
+                        continue
+                    }
+                    this.store.recreateFolder(f)
+                    undoActions.push({ type: 'deleteFolderIfEmpty', folderId: f.id })
+                    reversed++
                 } else if (a.type === 'markPrivate') {
                     // D43 撤销：还原私密位 + 移回原目录 + 反向镜像入队（同事务）
                     const bmId = String(a.bookmarkId)
@@ -1062,6 +1090,7 @@ export class OrganizeService {
                             type: 'markPrivate',
                             bookmarkId: bmId,
                             fromPrivate: current.is_private,
+                            toPrivate: fromPrivate,
                             fromFolderId: current.folder_id,
                             toFolderId: movedBack ? fromFolderId : null,
                             revisionAfter: this.store.getBookmark(bmId)?.content_revision ?? 1,

@@ -83,7 +83,7 @@ export function LibraryHeader({
                         onClick={onStartPreview}
                         disabled={organizableCount === 0 || processing}
                         data-preview-start={organizableId ?? undefined}
-                        title="预览整理（只出方案）：先看整理后的目录树，再决定应用或放弃"
+                        title="预览整理（只出方案）：先看整理后的目录树，再决定应用或放弃——这期间不移动任何书签；应用后在整理记录里可整次撤销，版本历史可撤销单个批次"
                     >
                         <Eye className="size-3.5" /> 预览整理
                     </Button>
@@ -94,7 +94,7 @@ export function LibraryHeader({
                         size="sm"
                         onClick={activeTaskId ? onOpenTask : onStartOrganize}
                         disabled={!activeTaskId && (organizableCount === 0 || processing)}
-                        title={confirmDirect ? '再点一次确认直接整理' : '整理此目录'}
+                        title={confirmDirect ? '再点一次确认：已有预览尚未评估，直接整理会按方案改动书签（仍可撤销）' : '直接整理此目录：立即生效，可停止；整理记录里可整次撤销，版本历史可撤销单个批次'}
                         data-organize-start={activeTaskId ? 'active' : 'idle'}
                     >
                         {activeTaskId ? (
@@ -161,10 +161,11 @@ export function LibrarySearchToolbar({
 }) {
     return (
         <div className="mb-4 flex flex-wrap items-center justify-end gap-2.5">
-            <div className="relative mr-auto">
+            {/* V2 复审：全断点唯一搜索框——移动端全宽（此前的移动端专用搜索框已删，双框绑定同一状态） */}
+            <div className="relative w-full md:mr-auto md:w-56">
                 <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" />
                 <Input
-                    className="w-56 rounded-full pl-8"
+                    className="w-full rounded-full pl-8"
                     placeholder="搜索书签…"
                     value={q}
                     onChange={event => onQueryChange(event.target.value)}

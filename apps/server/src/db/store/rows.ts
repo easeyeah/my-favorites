@@ -194,6 +194,7 @@ export interface OrganizeTaskRow {
     continue_expires_at: string | null
     /** none | pending | running | completed | partial | failed */
     undo_status: string
+    undo_scope: string | null
     undo_cursor: number
     undo_restored: number
     undo_kept: number
@@ -283,4 +284,18 @@ export interface DuplicateSuggestion {
     title: string
     dupes: string[]
     items: Array<{ id: string; title: string; url: string; added_at: string; isKeep: boolean }>
+}
+
+/** D156 合并建议行（v31）：method = name（确定性判据）；语义证据在 evidence JSON（只供展示） */
+export interface FolderMergeSuggestionRow {
+    id: string
+    from_folder_id: string
+    to_folder_id: string
+    method: string
+    score: number
+    status: string
+    evidence: string | null
+    fail_reason: string | null
+    created_at: string
+    updated_at: string
 }

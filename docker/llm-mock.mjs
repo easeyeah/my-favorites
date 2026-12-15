@@ -55,8 +55,36 @@ const server = http.createServer((req, res) => {
         if (url.pathname.endsWith('/chat/completions')) {
             const payload = body ? JSON.parse(body) : {}
             const messages = payload.messages ?? []
+            console.log(`[llm-mock] chat req: sys=${String(messages.find(m => m.role === 'system')?.content ?? '').slice(0, 16)} msgs=${messages.length}`)
             // suggest 回退的 system prompt 含「书签分类助手」标记，按形态分流
             const isSuggest = messages.some(m => String(m.content).includes('书签分类助手'))
+            // D162 正文提纯（纯文本输出，非 JSON）：确定性伪提纯——剔除常见噪音行 + 自标注演示字样
+            const isClean = messages.some(m => String(m.content).includes('正文提纯助手'))
+            if (isClean) {
+                const raw = messages.find(m => m.role === 'user')?.content ?? ''
+                console.log(`[llm-mock] clean request: system=${messages.find(m => m.role === 'system')?.content.slice(0, 20)} userLen=${raw.length}`)
+                const noise = /(首页|登录|注册|版权|©|copyright|导航|菜单|页脚|搜索|关注|扫码|订阅|广告|跳转|返回顶部|分享到|复制给 LLM|问 AI|安装 Skill|文档是否有帮助|Powered By)/i
+                // 句级过滤（真实提取常是单行巨段）：按句读切分，丢噪音句与超短句，其余按段重组
+                const segments = raw
+                    .split(/(?<=[。！？；])\s*/)
+                    .map(x => x.trim())
+                    .filter(Boolean)
+                const kept = segments.filter(x => !noise.test(x) && x.length > 3)
+                const deduped = kept.filter((x, i) => i === 0 || x !== kept[i - 1])
+                const content = `【llm-mock 提纯演示】以下为确定性伪提纯结果（接入真实模型后以模型输出为准）：\n\n${deduped.join('\n')}`
+                console.log(`[llm-mock] clean response: len=${content.length} prefix=${content.startsWith('【llm-mock 提纯演示】')} deduped=${deduped.length}`)
+                const id = `mock-clean-${Date.now()}`
+                res.writeHead(200, { 'content-type': 'application/json' })
+                return res.end(
+                    JSON.stringify({
+                        id,
+                        object: 'chat.completion',
+                        model: 'mock-chat',
+                        choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
+                        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+                    }),
+                )
+            }
             const result = isSuggest ? mockSuggest(messages) : mockClassify(messages)
             // 纯 JSON（chatJson 只认 JSON/代码块；旧 MOCK:: 前缀真实客户端解析不了，D133 撤掉）
             const content = JSON.stringify(result)

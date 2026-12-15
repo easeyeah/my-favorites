@@ -166,7 +166,7 @@ test('零变更：规则未命中时先解释原因并给出模型配置入口�
     await browser.close()
 })
 
-test('整理全部书签（D110）：目录树底部入口走整理任务，归到全库唯一的同名目录并可整次撤销；目录整理仍只管所选目录', async () => {
+test('直接整理全部书签（D110）：目录树底部入口走整理任务，归到全库唯一的同名目录并可整次撤销；目录整理仍只管所选目录', async () => {
     // 「视频」目录只在「整库验收」之下存在（全库唯一）；别处还有一条命中视频规则的书签
     await ingest([
         { url: 'https://youtube.com/watch?v=d110-seed', title: '视频种子', folderPath: ['整库验收', '视频'] },
@@ -196,7 +196,7 @@ test('整理全部书签（D110）：目录树底部入口走整理任务，归�
     await dialog.locator('[data-slot="dialog-footer"]').getByRole('button', { name: '关闭', exact: true }).click()
     await expect(dialog).toBeHidden()
 
-    // ② 整理全部书签：目录树底部入口 → 同一任务弹窗，范围是全库（旧的同步全库重分类面板已下线）
+    // ② 直接整理全部书签：目录树底部入口 → 同一任务弹窗，范围是全库（旧的同步全库重分类面板已下线）
     await expect(page.getByText('开始重分类')).toHaveCount(0)
     const before = (await tasks()).total
     await page.locator('[data-organize-all]:visible').click()

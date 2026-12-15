@@ -4,9 +4,13 @@ import { type MockVersion, type DemoBookmark, cacheFail, db, nid, now, type Mock
 
 // ---------- 派生数据 ----------
 // D111：与服务端 listFolders 同序（目录名本地化自然序）——演示态的目录树就是真实实例会呈现的顺序
-export function folderTree(): FolderTreeNode[] {
+// G（信息一致性）：计数口径与服务端 folderTree 同一契约——非私密可见时排除私密书签
+// （真实端 GET /folders/tree 按 X-MF-Private 决定计数是否含私密；演示态此前恒含，
+//  树「全部书签 41」与列表「共 38 条」口径分裂正是 41/38 复现线索的根源）
+export function folderTree(hidePrivate: boolean): FolderTreeNode[] {
+    const visible = (b: DemoBookmark): boolean => !b.materialized && (!hidePrivate || b.is_private !== 1)
     return sortFoldersByName(db.folders).map(f => {
-        const own = db.bookmarks.filter(b => b.folder_id === f.id && !(b as DemoBookmark).materialized).length
+        const own = db.bookmarks.filter(b => visible(b as DemoBookmark) && b.folder_id === f.id).length
         // 子树 totalCount：父目录聚拢全部后代
         const ids = new Set<string>([f.id])
         let grew = true
@@ -22,7 +26,7 @@ export function folderTree(): FolderTreeNode[] {
         return {
             ...f,
             directCount: own,
-            totalCount: db.bookmarks.filter(b => ids.has(b.folder_id) && !(b as DemoBookmark).materialized).length,
+            totalCount: db.bookmarks.filter(b => ids.has(b.folder_id) && visible(b as DemoBookmark)).length,
         }
     })
 }

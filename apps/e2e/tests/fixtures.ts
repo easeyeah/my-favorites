@@ -12,6 +12,8 @@ import net from 'node:net'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { registerReimportGuard } from '../../server/src/db/reimport-guard'
 export const PORT = 3007 // 3000 被 VSCode 扩展宿主占用（ZCode Helper）
 export const BASE = `http://127.0.0.1:${PORT}`
 /** D81：鉴权 fixture（ADMIN_PASSWORD 与旧真实实例同口径，spec 登录路径零改动） */
@@ -233,6 +235,15 @@ export function authServerDataDir(): string {
     const s = servers.get(AUTH_PORT)
     if (!s) throw new Error('auth fixture not started')
     return s.dataDir
+}
+
+/** 故障注入副连接也注册正式写入闸，不能因换连接漏掉 v30 的 UDF。 */
+export function openAuthServerDb(): DatabaseSync {
+    const dataDir = authServerDataDir()
+    const db = new DatabaseSync(path.join(dataDir, 'my-favorites.db'))
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
+    registerReimportGuard(db, path.resolve(dataDir))
+    return db
 }
 
 // ---------- D81 复核：故障注入代理（测试基建，不进生产代码） ----------

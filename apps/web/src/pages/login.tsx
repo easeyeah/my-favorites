@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { ApiError, auth, probeHealth, storeToken, type AdminConfig } from '@/lib/api'
-import { isMock } from '@/lib/mock'
+import { isMock, MOCK_KEY } from '@/lib/mock'
 
 export function LoginPage({
     cfg,
@@ -253,6 +253,31 @@ export function LoginPage({
                                 />
                             </>
                         )}
+
+                        {/* D149：演示模式显式开关——开关即切换并重新加载页面，
+                            不再依赖 ?mock/?nomock 地址栏暗号（曾有用户被粘住的演示态困了一天） */}
+                        <label
+                            htmlFor="login-demo"
+                            className="mt-3 flex cursor-pointer items-center gap-2 rounded-lg bg-muted px-3 py-2 text-xs"
+                        >
+                            <input
+                                id="login-demo"
+                                type="checkbox"
+                                checked={mock}
+                                onChange={event => {
+                                    if (event.target.checked) localStorage.setItem(MOCK_KEY, '1')
+                                    else localStorage.removeItem(MOCK_KEY)
+                                    const u = new URL(location.href)
+                                    u.searchParams.delete('mock')
+                                    u.searchParams.delete('nomock')
+                                    location.replace(u.toString())
+                                }}
+                                className="accent-[var(--primary)]"
+                            />
+                            <span className="text-muted-foreground">
+                                🎬 演示模式：浏览虚构样例数据，不连服务端、不动真实库
+                            </span>
+                        </label>
 
                         <label
                             htmlFor="login-remember"

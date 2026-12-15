@@ -48,13 +48,27 @@ export function InlineInput({
     )
 }
 
-/** 移动端目录 chip（桌面端用左侧树） */
-export function MobileChip({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
+/** 移动端目录 chip（桌面端用左侧树）；disabled/title 供整理入口类 chip 使用（与桌面入口同语义） */
+export function MobileChip({
+    active,
+    label,
+    onClick,
+    disabled,
+    title,
+}: {
+    active: boolean
+    label: string
+    onClick: () => void
+    disabled?: boolean
+    title?: string
+}) {
     return (
         <button
             onClick={onClick}
+            disabled={disabled}
+            title={title}
             className={cn(
-                'rounded-full px-2.5 py-1 text-xs transition-colors',
+                'rounded-full px-2.5 py-1 text-xs transition-colors disabled:opacity-55',
                 active
                     ? 'bg-primary font-medium text-primary-foreground'
                     : 'bg-muted/70 text-muted-foreground hover:text-foreground',

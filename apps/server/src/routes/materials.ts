@@ -7,31 +7,68 @@ import type { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { readFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { currentUserId, runAsUser } from '../db/tenancy'
+import type { MaterialFilter } from '../db/store/rows'
 import { buildMaterialMarkdown, removeCoverFile } from '../services/materials/materials'
+import { buildMaterialCleaningPage, buildMaterialViewHtml, kbZipChunks } from '../services/materials/kb-export'
+import { MATERIAL_VIEW_COOKIE, materialViewErrorHtml, readViewCookie, signMaterialView, verifyMaterialView } from '../security/material-view'
 import { handleMcpRequest } from '../services/materials/mcp'
 import { privateVisible, type RouteContext } from './context'
+
+/** 列表与知识库导出共用的筛选解析（D158；单一来源——两个消费面不允许各写一遍，D103） */
+function materialFilterFromQuery(c: {
+    req: { query: (n: string) => string | undefined; header: (n: string) => string | undefined }
+}): MaterialFilter {
+    return {
+        type: c.req.query('type') || undefined,
+        q: c.req.query('q') || undefined,
+        tag: c.req.query('tag') || undefined,
+        category: c.req.query('category') || undefined,
+        uncategorized: c.req.query('uncategorized') === '1',
+        folderId: c.req.query('folderId') || undefined,
+        includePrivate: privateVisible(c),
+    }
+}
 
 export function mountMaterials(api: Hono, ctx: RouteContext): void {
     const { store, pipeline, dataDir } = ctx
 
     // ---------- D61 资料库（收藏内容三级识别的实体面：文章已存全文显性化/视频元数据/图片主图） ----------
     api.get('/materials', c => {
-        const filter = {
-            type: c.req.query('type') || undefined,
-            q: c.req.query('q') || undefined,
-            tag: c.req.query('tag') || undefined,
-            category: c.req.query('category') || undefined,
-            uncategorized: c.req.query('uncategorized') === '1',
-            folderId: c.req.query('folderId') || undefined,
+        const filter: MaterialFilter = {
+            ...materialFilterFromQuery(c),
             limit: Math.min(200, Math.max(1, Math.trunc(Number(c.req.query('limit')) || 10))),
             offset: Math.min(1_000_000_000, Math.max(0, Math.trunc(Number(c.req.query('offset')) || 0))),
-            includePrivate: privateVisible(c),
         }
         return c.json({
             items: store.listMaterials(filter),
-            counts: store.countMaterials(),
+            // G：chips 计数与列表/分面同一私密口径（此前恒排私密，开「显示私密」时对不上行数）
+            counts: store.countMaterials(privateVisible(c)),
             total: store.countFilteredMaterials(filter),
+        })
+    })
+
+    // D158 知识库导出（产品插件 kbexport 的服务端实现；D127 中间件按开关拒入口）：
+    // 唯一形态 = Markdown 压缩包（每条一个 .md 按 AI 分类分目录 + index 索引；D160 起批量
+    // 预览/合并文档撤净，在线查看收口到单条 /materials/:id/export?format=html）。
+    // 必须先于 /materials/:id 注册（静态段规则）；流式响应，断开即停。
+    api.get('/materials/export', c => {
+        const filter = materialFilterFromQuery(c)
+        if (store.countFilteredMaterials(filter) === 0) {
+            return c.json(
+                { error: 'nothing_to_export', hint: '没有符合条件的数据资料可导出（已移出与私密资料不包含）' },
+                400,
+            )
+        }
+        const ymd = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+        const nodeStream = Readable.from(kbZipChunks(store, filter))
+        return new Response(Readable.toWeb(nodeStream) as unknown as ReadableStream, {
+            headers: {
+                'content-type': 'application/zip',
+                'content-disposition': `attachment; filename="materials-kb-${ymd}.zip"`,
+                'x-content-type-options': 'nosniff',
+            },
         })
     })
 
@@ -120,23 +157,65 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
         })
     })
 
-    // Markdown 导出（D61 首发：零 API 依赖的通用笔记应用出口）
+    // Markdown 导出（D61 首发：零 API 依赖的通用笔记应用出口）。在线查看不在 /api/v1——
+    // 在线查看文档走根级签名 Cookie 路由（mountMaterialView，D167）；本端点保持 .md 附件下载。
     api.get('/materials/:id/export', c => {
         const m = store.getMaterial(c.req.param('id'))
         if (!m) return c.json({ error: 'not_found' }, 404)
         if (m.is_private === 1 && !privateVisible(c)) return c.json({ error: 'not_found' }, 404)
-        const md = buildMaterialMarkdown(m)
         const rawTitle =
             String(m.title ?? 'material')
                 .replace(/[\\/:*?"<>|\s]+/g, '-')
                 .slice(0, 60) || 'material'
-        return new Response(md, {
+        return new Response(buildMaterialMarkdown(m), {
             headers: {
                 'content-type': 'text/markdown; charset=utf-8',
                 'content-disposition': `attachment; filename="material-${m.id}.md"; filename*=UTF-8''${encodeURIComponent(`${rawTitle}.md`)}`,
                 'x-content-type-options': 'nosniff',
             },
         })
+    })
+
+    // D167 查看凭证签发（已鉴权）：Set-Cookie 签发 8 小时访问凭证（HttpOnly，绑定租户）+
+    // 返回稳定文档 URL（无查询参数，可收藏可粘贴——同浏览器凭证有效期内长期有效；
+    // 过期后回资料库重新打开自动续期）。新页签导航带不上 Bearer，凭证走 Cookie。
+    api.get('/materials/:id/view-link', c => {
+        const m = store.getMaterial(c.req.param('id'))
+        if (!m) return c.json({ error: 'not_found' }, 404)
+        if (m.is_private === 1 && !privateVisible(c)) return c.json({ error: 'not_found' }, 404)
+        const token = signMaterialView(store, ctx.registry, currentUserId())
+        c.header(
+            'Set-Cookie',
+            `${MATERIAL_VIEW_COOKIE}=${token.value}; Path=/materials; Max-Age=${token.maxAge}; HttpOnly; SameSite=Lax`,
+        )
+        return c.json({ url: `/materials/${encodeURIComponent(String(m.id))}/view`, expiresAt: token.expiresAt })
+    })
+
+    // D168 重新提取正文（用户显式单条动作）：已转资料的书签走 crawlOne 重抓通道
+    // （allowMaterialized），新正文落库时旧 AI 提纯版同语句作废（store.upsertCache）——
+    // 下一面查看自动触发重提纯（等待页）。存量旧提取（pre-D166 无链接）靠此补齐。
+    api.post('/materials/:id/recapture', async c => {
+        const m = store.getMaterial(c.req.param('id'))
+        if (!m) return c.json({ error: 'not_found' }, 404)
+        if (m.is_private === 1 && !privateVisible(c)) return c.json({ error: 'not_found' }, 404)
+        const result = await pipeline.crawlOne(String(m.bookmark_id), {
+            allowMaterialized: true,
+            skipMaterialize: true, // 资料已存在——只刷新正文，不走物化/判定
+            skipMeta: true, // 隐藏态书签不补写元数据（描述回填对已转资料条目无意义）
+            budget: 'explicit', // 用户显式动作放宽抓取预算（D101 分级）
+            fetchedVia: 'server_recapture',
+        })
+        if (!result.ok) {
+            const hints: Record<string, string> = {
+                not_found: '书签已不存在，无法重新提取',
+                privacy: '该资料来自隐私域名或私密书签——永不服务端抓取',
+                sensitive_content: '该资料命中敏感词表——已停止抓取以保护隐私边界',
+                stale_candidate: '提取期间资料发生了变化，请稍后重试',
+            }
+            const hint = hints[result.reason ?? ''] ?? `提取失败：${result.detail ?? result.reason ?? '未知原因'}`
+            return c.json({ error: result.reason ?? 'recapture_failed', hint }, 400)
+        }
+        return c.json({ ok: true, textLength: result.text?.length ?? 0 })
     })
 
     // 移出资料库：软删（防 capture/crawl 复活），封面文件即时清理。
@@ -167,6 +246,106 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
         return c.json({ ok: true })
     })
 
-    // ---------- D64 MCP 端点：资料库的 AI 一等消费面（鉴权随 /api/v1 中间件） ----------
-    api.post('/mcp', c => handleMcpRequest(store, c))
+    // ---------- D64 MCP 端点：书签库与资料库的 AI 一等消费面（D143 扩展为书签读写；鉴权随 /api/v1 中间件） ----------
+    api.post('/mcp', c => handleMcpRequest(store, pipeline, c))
+}
+
+/**
+ * D161→D167 单条资料查看/下载的根级路由（挂在 /api/v1 之外——新页签直接打开真实 URL，
+ * 浏览器导航带不上 Bearer，凭证 = view-link 端点签发的 HttpOnly Cookie mf_view）。
+ * 凭证粒度 = 租户级（8 小时绑定 uid，不绑定单条资料/私密位）：私密资料的签发受
+ * 「显示私密」闸（签发 404 即无凭证），有效期内属主查看自己的资料不再逐请求验位。
+ */
+export function mountMaterialView(root: Hono, ctx: RouteContext): void {
+    const { store, registry, pipeline } = ctx
+
+    // D167：访问凭证 = HttpOnly Cookie mf_view（view-link 签发，8 小时绑定租户）。
+    // 校验通过 → 按属主上下文取资料；无效/过期 → 人话提示页（含回资料库入口）。
+    const resolveUid = (c: { req: { header: (n: string) => string | undefined } }): string | Response => {
+        const uid = verifyMaterialView(store, registry, readViewCookie(c.req.header('cookie')))
+        if (!uid) {
+            return new Response(materialViewErrorHtml('expired'), {
+                status: 403,
+                headers: { 'content-type': 'text/html; charset=utf-8' },
+            })
+        }
+        return uid
+    }
+
+    // D162 提纯状态机（D167 重构时曾误删——查看即触发 AI 提纯的入口必须在此）：
+    // 无提纯版且有全文 → 触发后台清洗 + 等待页（meta refresh 自动重开，完成后即干净版）；
+    // 清洗失败 → 渲染原文 + 人话提示；成功/无需清洗 → 干净文档（含「已 AI 提纯」标识）。
+    root.get('/materials/:id/view', c => {
+        const uidOr = resolveUid(c)
+        if (uidOr instanceof Response) return uidOr
+        const m = runAsUser(uidOr, () => store.getMaterial(c.req.param('id')))
+        if (!m) {
+            return new Response(materialViewErrorHtml('expired').replace('重新打开即可续期。', '资料不存在或已移出，请回资料库确认。'), {
+                status: 404,
+                headers: { 'content-type': 'text/html; charset=utf-8' },
+            })
+        }
+        const mdHref = `/materials/${encodeURIComponent(c.req.param('id'))}/file`
+
+        const hasClean = typeof m.l2_clean_text === 'string' && m.l2_clean_text.trim() !== ''
+        const hasRaw = typeof m.l2_text === 'string' && m.l2_text.trim() !== ''
+        if (!hasClean && hasRaw) {
+            const state = pipeline.contentCleanState(String(m.bookmark_id))
+            if (state.state === 'raw') pipeline.startContentClean(String(m.bookmark_id))
+            // 启动后重读：同步失败（无模型/隐私拒绝）首轮即给原文+人话提示，不进无意义的等待页
+            const after = pipeline.contentCleanState(String(m.bookmark_id))
+            if (after.state === 'failed') {
+                const reason = after.reason.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                const html = buildMaterialViewHtml(m, mdHref).replace(
+                    '<div class="kb-body">',
+                    `<p class="kb-note">AI 提纯不可用：${reason}——以下为原始提取内容。</p>\n<div class="kb-body">`,
+                )
+                return new Response(html, {
+                    headers: {
+                        'content-type': 'text/html; charset=utf-8',
+                        'cache-control': 'private, no-store',
+                        'x-content-type-options': 'nosniff',
+                    },
+                })
+            }
+            // 提纯进行中（或刚启动）→ 等待页：meta refresh 自动重开同一链接，提纯完成后即干净版
+            return new Response(buildMaterialCleaningPage(String(m.title ?? '')), {
+                headers: {
+                    'content-type': 'text/html; charset=utf-8',
+                    'cache-control': 'private, no-store',
+                    'x-content-type-options': 'nosniff',
+                },
+            })
+        }
+        return new Response(buildMaterialViewHtml(m, mdHref), {
+            headers: {
+                'content-type': 'text/html; charset=utf-8',
+                'cache-control': 'private, no-store',
+                'x-content-type-options': 'nosniff',
+            },
+        })
+    })
+
+    root.get('/materials/:id/file', c => {
+        const uidOr = resolveUid(c)
+        if (uidOr instanceof Response) return uidOr
+        const m = runAsUser(uidOr, () => store.getMaterial(c.req.param('id')))
+        if (!m) {
+            return new Response(materialViewErrorHtml('expired').replace('重新打开即可续期。', '资料不存在或已移出，请回资料库确认。'), {
+                status: 404,
+                headers: { 'content-type': 'text/html; charset=utf-8' },
+            })
+        }
+        const rawTitle =
+            String(m.title ?? 'material')
+                .replace(/[\/:*?"<>|\s]+/g, '-')
+                .slice(0, 60) || 'material'
+        return new Response(buildMaterialMarkdown(m), {
+            headers: {
+                'content-type': 'text/markdown; charset=utf-8',
+                'content-disposition': `attachment; filename="material-${c.req.param('id')}.md"; filename*=UTF-8''${encodeURIComponent(`${rawTitle}.md`)}`,
+                'x-content-type-options': 'nosniff',
+            },
+        })
+    })
 }

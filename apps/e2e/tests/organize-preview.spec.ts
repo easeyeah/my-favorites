@@ -128,7 +128,7 @@ test('目录范围：预览 → 零变更 → 树上数字 → 👎 一条 → �
     await browser.close()
 })
 
-test('整库范围：树底「预览整理全部书签」→ 零变更 → 👎 一条 → 应用 → 撤销回位；收纳盒与私人收藏不参与', async () => {
+test('整库范围：树底「预览整理方案」→ 零变更 → 👎 一条 → 应用 → 撤销回位；收纳盒与私人收藏不参与', async () => {
     await ingest([
         { url: 'https://figma.com/acme/pv-1', title: '整库预览甲', folderPath: ['全库预览'] },
         { url: 'https://figma.com/acme/pv-2', title: '整库预览乙', folderPath: ['全库预览'] },

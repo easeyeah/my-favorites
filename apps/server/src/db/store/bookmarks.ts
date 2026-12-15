@@ -7,6 +7,8 @@ export interface BookmarkListFilter {
     folderId?: string
     /** D89：子树范围（IN 查询，目录级整理/资料扫描用；与 folderId 互斥选择） */
     folderIds?: string[]
+    /** D143：元数据关键词（标题/URL/描述模糊匹配——MCP bookmarks_search 与列表筛选共用；正文检索仍走 search()） */
+    q?: string
     status?: string
     siteType?: string
     hasSnapshot?: boolean
@@ -64,6 +66,12 @@ function buildBookmarkFilter(filter?: BookmarkListFilter): {
     if (filter?.includePrivate === false) {
         conds.push('is_private = 0')
     }
+    // D143：元数据关键词（标题/URL/描述）——与 store.search 的正文维度区分：列表/MCP 检索不扫 l2_text
+    if (filter?.q && filter.q.trim()) {
+        const like = `%${filter.q.trim().replace(/[%_]/g, '')}%`
+        conds.push(`(title LIKE ? OR url_canonical LIKE ? OR IFNULL(description,'') LIKE ?)`)
+        args.push(like, like, like)
+    }
     return { where: conds.length ? `WHERE ${conds.join(' AND ')}` : '', args, joined, wantInvalid }
 }
 
@@ -71,6 +79,22 @@ export const bookmarksMethods = {
     // ---------- bookmarks ----------
     getBookmark(this: Store, id: string): BookmarkRow | undefined {
         return this.db.prepare('SELECT * FROM bookmarks WHERE id = ?').get(id) as BookmarkRow | undefined
+    },
+
+    /** D173：分块 IN 查询；缺失 id 不进 Map（调用方按「未知权限」保守隐藏） */
+    getBookmarksByIds(this: Store, ids: string[]): Map<string, BookmarkRow> {
+        const out = new Map<string, BookmarkRow>()
+        const unique = [...new Set(ids.filter(id => typeof id === 'string' && id.length > 0))]
+        const CHUNK = 400
+        for (let i = 0; i < unique.length; i += CHUNK) {
+            const chunk = unique.slice(i, i + CHUNK)
+            const placeholders = chunk.map(() => '?').join(',')
+            const rows = this.db
+                .prepare(`SELECT * FROM bookmarks WHERE id IN (${placeholders})`)
+                .all(...chunk) as unknown as BookmarkRow[]
+            for (const row of rows) out.set(row.id, row)
+        }
+        return out
     },
 
     findByCanonical(this: Store, urlCanonical: string): BookmarkRow | undefined {
@@ -86,6 +110,8 @@ export const bookmarksMethods = {
         description?: string | null
         faviconUrl?: string | null
         addedAt?: string
+        /** D151：继承的私密标记必须与首次 INSERT/变更日志原子写入，不能先公开再补改。 */
+        isPrivate?: boolean | 0 | 1
         /** 查重键规则版本（DEV-13；与 @mf/shared URL_KEY_RULES_VERSION 一致） */
         urlKeyVersion?: number
     }): BookmarkRow {
@@ -102,7 +128,7 @@ export const bookmarksMethods = {
             added_at: input.addedAt ?? now(),
             last_checked_at: null,
             pinned: 0,
-            is_private: 0,
+            is_private: input.isPrivate ? 1 : 0,
             created_at: now(),
         }
         // 收藏落库、变更日志、新入口持久候选同事务，崩溃不能留下「已收藏但永远未登记」的空窗。
@@ -110,7 +136,7 @@ export const bookmarksMethods = {
         try {
             this.db
                 .prepare(
-                    'INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, description, status, favicon_url, cover_url, added_at, last_checked_at, pinned, created_at, url_key_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    'INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, description, status, favicon_url, cover_url, added_at, last_checked_at, pinned, is_private, created_at, url_key_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 )
                 .run(
                     row.id,
@@ -125,6 +151,7 @@ export const bookmarksMethods = {
                     row.added_at,
                     row.last_checked_at,
                     row.pinned,
+                    row.is_private,
                     row.created_at,
                     input.urlKeyVersion ?? 2,
                 )
@@ -336,6 +363,69 @@ export const bookmarksMethods = {
 
     storeMoveWithinBatch(this: Store, id: string, toFolderId: string): void {
         this.moveBookmark(id, toFolderId)
+    },
+
+    /**
+     * D148：全量重导前的库清空——删除类操作，只能由 /bookmarks/reset-library 在
+     * runAsSyncDevice(发起设备) 包裹下调用：变更日志天然带发起设备标记、被其 pull 排除，
+     * **删除永不镜像回发起用户的浏览器收藏夹**。
+     * 清空范围：全部书签（含私密/已转资料/软归档，连带正文缓存与身份映射）、非系统目录、
+     * 资料行、转换候选、收纳盒状态；发起设备残留待执行镜像操作置 cancelled（目标 id 已失效）。
+     * 保留：收纳盒/锚点系统目录、设置、版本历史、操作日志、学习信号（按书签 JOIN，孤儿行无害）。
+     */
+    resetLibraryForReimport(this: Store, deviceId?: string): {
+        bookmarks: number
+        folders: number
+        materials: number
+        identities: number
+    } {
+        const report = { bookmarks: 0, folders: 0, materials: 0, identities: 0 }
+        this.db.exec('SAVEPOINT mf_reset')
+        try {
+            if (deviceId) {
+                this.db
+                    .prepare(
+                        "UPDATE pending_browser_ops SET status = 'cancelled', last_error = 'superseded_by_reset', updated_at = ? WHERE device_id = ? AND status = 'pending'",
+                    )
+                    .run(now(), deviceId)
+            }
+            report.materials = (this.db.prepare('SELECT COUNT(*) n FROM material').get() as { n: number }).n
+            this.db.exec('DELETE FROM material')
+            this.db.exec('DELETE FROM material_conversion_candidate')
+            this.db.exec('DELETE FROM inbox_state')
+            report.identities = (this.db.prepare('SELECT COUNT(*) n FROM bookmark_identity').get() as { n: number }).n
+            // 批量清空：绝不逐条走 deleteBookmark——它对每条书签的每个设备身份都现 prepare
+            // deviceSyncEnabled / enqueueBrowserOp（本库历史 244 设备 × 2078 书签 ≈ 数十万次同步
+            // SQL 预编译，会占死事件循环、healthz 超时）。整库重建场景无需逐条镜像：发起设备已由
+            // runAsSyncDevice 排除，其余设备靠每条一次 delete 变更 + 重导重建。
+            // D148 事故补注：重导入的 ingest 写路径与双向同步 sync-apply 写路径会并发建同名目录，
+            // 各自 ensurePath 看不见对方 → 顶级目录成对重复（本库曾现 A AI×2…）。故端点层强制
+            // 调用设备先关同步（sync_gate），此处不再兜底。
+            const bms = this.db
+                .prepare('SELECT id, url_canonical, title, folder_id FROM bookmarks')
+                .all() as Array<{ id: string; url_canonical: string; title: string; folder_id: string }>
+            for (const b of bms) {
+                this.recordChange('bookmark', b.id, 'delete', { url: b.url_canonical, title: b.title, folder_id: b.folder_id })
+            }
+            report.bookmarks = bms.length
+            this.db.exec('DELETE FROM bookmarks')
+            this.db.exec('DELETE FROM content_cache')
+            this.db.exec('DELETE FROM bookmark_identity')
+            this.db.exec('DELETE FROM folder_identity')
+            const doomedFolders = this.listFolders().filter(f => f.is_system_inbox !== 1)
+            for (const f of doomedFolders) this.recordChange('folder', f.id, 'delete', { id: f.id, name: f.name })
+            report.folders = doomedFolders.length
+            if (doomedFolders.length) {
+                const marks = doomedFolders.map(() => '?').join(',')
+                this.db.prepare(`DELETE FROM folders WHERE id IN (${marks})`).run(...doomedFolders.map(f => f.id))
+            }
+            this.db.exec('RELEASE mf_reset')
+            return report
+        } catch (err) {
+            this.db.exec('ROLLBACK TO mf_reset')
+            this.db.exec('RELEASE mf_reset')
+            throw err
+        }
     },
 
     /**
@@ -608,11 +698,18 @@ export const bookmarksMethods = {
     },
 
     bumpDomain(this: Store, domain: string, category: string): void {
+        // D153：冲突时必须覆盖 category——旧实现只累加 hits，规则修订后缓存永远纠正不过来
         this.db
             .prepare(
-                'INSERT INTO domain_cache (domain, category, hits, updated_at) VALUES (?,?,1,?) ON CONFLICT(domain) DO UPDATE SET hits = hits + 1, updated_at = ?',
+                'INSERT INTO domain_cache (domain, category, hits, updated_at) VALUES (?,?,1,?) ' +
+                    'ON CONFLICT(domain) DO UPDATE SET category = excluded.category, hits = hits + 1, updated_at = excluded.updated_at',
             )
-            .run(domain, category, now(), now())
+            .run(domain, category, now())
+    },
+
+    /** D153：丢弃已失效的域名偏好（缓存目录被删除/改名时清行，下次按规则重新判定） */
+    forgetDomain(this: Store, domain: string): void {
+        this.db.prepare('DELETE FROM domain_cache WHERE domain = ?').run(domain)
     },
 
     // ---------- D29 最常访问（应用内点击计数） ----------

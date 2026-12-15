@@ -1,6 +1,7 @@
 /** D137④：Pipeline summary 域方法组（partial-class，this: Pipeline；D130 store 模式） */
 import { checkPrivacy } from '@mf/shared'
 import { sha256Text } from '../../security/hash'
+import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
 import type { Pipeline } from '../pipeline'
 
@@ -98,12 +99,20 @@ export const summaryMethods = {
                     console.warn('[placement-review] hook failed:', String(err).slice(0, 120)),
                 )
                 return true
-            } catch {
-                this.store.upsertCache({
-                    bookmarkId,
-                    fetchedVia: 'extension_capture',
-                    failReason: 'llm_unavailable',
-                })
+            } catch (error) {
+                try {
+                    if (isLibraryWriteBlocked(error)) throw error
+                    assertLibraryWriteAllowed(this.store.db)
+                    if (!this.store.getBookmark(bookmarkId)) return false
+                    this.store.upsertCache({
+                        bookmarkId,
+                        fetchedVia: 'extension_capture',
+                        failReason: 'llm_unavailable',
+                    })
+                } catch (writeError) {
+                    if (!isLibraryWriteBlocked(writeError)) throw writeError
+                    console.info('[summary] deferred: library reimported or busy')
+                }
                 return false
             }
         }

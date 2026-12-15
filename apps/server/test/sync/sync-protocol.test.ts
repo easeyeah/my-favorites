@@ -390,3 +390,28 @@ describe('D81 §3-D-4 已同步设备停发镜像 ops', () => {
         expect(env.store.deviceSyncEnabled(DEV)).toBe(false)
     })
 })
+
+describe('D148 服务端同步暂停闸（prefs.sync_paused）', () => {
+    it('pause 置位后 pull 返回 sync_off、apply 409；撤除后恢复；默认不拦无 pref 的库', async () => {
+        env = makeEnv()
+        // 默认无 pref：不拦
+        const p0 = await env.app.request(`/api/v1/sync/pull?cursor=0&device=${DEV}`)
+        expect(((await p0.json()) as { sync_off?: boolean }).sync_off).toBeUndefined()
+        env.store.setPref('sync_paused', true)
+        const p1 = await env.app.request(`/api/v1/sync/pull?cursor=0&device=${DEV}`)
+        expect(((await p1.json()) as { sync_off?: boolean }).sync_off).toBe(true)
+        const a1 = await env.app.request('/api/v1/sync/apply', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ deviceId: DEV, mutations: [] }),
+        })
+        expect(a1.status).toBe(409)
+        env.store.setPref('sync_paused', false)
+        const a2 = await env.app.request('/api/v1/sync/apply', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ deviceId: DEV, mutations: [] }),
+        })
+        expect(a2.status).toBe(200)
+    })
+})

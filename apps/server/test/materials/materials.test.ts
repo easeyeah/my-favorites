@@ -328,6 +328,40 @@ describe('D61 资料库：识别入库与读取面', () => {
         expect(await env.pipeline.backfillCategories(5)).toBe(0)
     })
 
+    it('G（信息一致性）：资料计数与列表/分面同一私密口径——chips 计数随「显示私密」切换', async () => {
+        // 物化路径拒私密（红线②），这里直接落一行活跃资料模拟「历史资料的书签后被标私密」的存量形态
+        const beforeHidden = env.store.countMaterials(false).total
+        const beforeShown = env.store.countMaterials(true).total
+        const bm = (await post('/api/v1/bookmarks', {
+            url: 'https://counts.example/private-material',
+            title: '私密计数样本',
+        })) as { id: string }
+        await env.store.updateBookmark(bm.id, { is_private: 1 })
+        env.store.upsertMaterial({ bookmarkId: bm.id, type: 'article', signals: [], meta: {} })
+
+        // 私密隐藏（默认）：计数与可见行数同口径；开「显示私密」后计数只多这条新增——
+        // 此前 countMaterials 恒排私密，开启开关后出现「chips 3 / 列表 4 行」的同屏分裂
+        const hiddenCounts = env.store.countMaterials(false)
+        const visibleRows = env.store.listMaterials({ includePrivate: false, limit: 200 })
+        expect(visibleRows.some(r => r.bookmark_id === bm.id)).toBe(false)
+        expect(hiddenCounts.total).toBe(visibleRows.length)
+        expect(hiddenCounts.total).toBe(beforeHidden)
+
+        const shownCounts = env.store.countMaterials(true)
+        expect(shownCounts.total).toBe(beforeShown + 1)
+        // 路由层：X-MF-Private 决定 counts 口径（与 items、facets 同一个开关）；环境里可能有
+        // 历史私密资料，锁「开关带来的差值与 store 层一致」这一口径契约本身
+        const routeHidden = (await json(await env.app.request('/api/v1/materials?limit=1'))) as {
+            counts: { total: number }
+        }
+        const routeShown = (await json(
+            await env.app.request('/api/v1/materials?limit=1', { headers: { 'X-MF-Private': '1' } }),
+        )) as { counts: { total: number } }
+        expect(routeShown.counts.total - routeHidden.counts.total).toBe(
+            shownCounts.total - hiddenCounts.total,
+        )
+    })
+
     it('书签删除 → material 行 FK 级联消失', async () => {
         const bm = (await post('/api/v1/bookmarks', {
             url: 'https://www.youtube.com/watch?v=cascade1',

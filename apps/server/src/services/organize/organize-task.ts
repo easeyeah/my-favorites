@@ -11,6 +11,8 @@
  * 多租户：任务与明细落当前用户独立 SQLite（Store.db 按请求/任务上下文解析），后台执行固定在 runAsUser 内；
  * 跨 await 不持有数据库句柄（用户库会被闲置回收，下一次访问透明重开）。
  */
+import { z } from 'zod'
+import { PRIVATE_SCOPE_HINT, PRIVATE_SCOPE_REQUIRED, versionHasHiddenActions } from './version-view'
 import { classifyMaterialKind } from '@mf/shared'
 import { isLlmContentModeration, type LlmClient } from '@mf/ai/llm-client'
 import type {
@@ -74,11 +76,26 @@ const ACTIVE_STATUSES: OrganizeTaskStatus[] = ['queued', 'running', 'stopping']
 /** D110：整库整理任务在界面上的范围名（没有来源目录） */
 export const LIBRARY_SCOPE_NAME = '全部书签'
 
+// 单批与整次都固定请求时的版本集合。旧数据或损坏的范围绝不扩展为全任务。
+const undoScopeSchema = z.object({
+    ids: z.array(z.string().min(1)).min(1),
+    onlyVersionId: z.string().min(1).nullable(),
+    includePrivate: z.boolean(),
+}).refine(s => s.onlyVersionId === null || (s.ids.length === 1 && s.ids[0] === s.onlyVersionId))
+
+function parseUndoScope(raw: string | null) {
+    try {
+        return undoScopeSchema.parse(JSON.parse(raw ?? 'null'))
+    } catch {
+        throw new OrganizeTaskError('invalid_undo_scope', '无法确认原撤销范围，请重新选择版本', 409)
+    }
+}
+
 export class OrganizeTaskError extends Error {
     constructor(
         public code: string,
         message: string,
-        public status: 400 | 404 | 409 = 409,
+        public status: 400 | 403 | 404 | 409 = 409,
     ) {
         super(message)
         this.name = 'OrganizeTaskError'
@@ -409,6 +426,7 @@ export class OrganizeTaskService {
             can_continue: 1,
             continue_expires_at: null,
             undo_status: 'none',
+            undo_scope: null,
             undo_cursor: 0,
             undo_restored: 0,
             undo_kept: 0,
@@ -524,11 +542,16 @@ export class OrganizeTaskService {
      * 撤销本次整理：先停止并排空在途提交，再按批次逆序逆放。幂等——重复请求返回当前撤销状态。
      * onlyVersionId：从版本历史单独撤销任务的某一批（其余批次保留，但整个任务此后不能再继续）。
      */
-    requestUndo(taskId: string, onlyVersionId?: string): { task: OrganizeTaskRow; pending: boolean } {
+    requestUndo(taskId: string, onlyVersionId?: string, includePrivate = false): { task: OrganizeTaskRow; pending: boolean } {
         const task = this.get(taskId)
-        if (['pending', 'running', 'completed'].includes(task.undo_status) && !onlyVersionId) {
-            return { task, pending: ['pending', 'running'].includes(task.undo_status) }
+        if (['pending', 'running'].includes(task.undo_status)) {
+            const active = parseUndoScope(task.undo_scope)
+            if (active.onlyVersionId !== (onlyVersionId ?? null)) {
+                throw new OrganizeTaskError('undo_in_progress', '已有撤销正在执行，请等它完成后再操作', 409)
+            }
+            return { task, pending: true }
         }
+        if (task.undo_status === 'completed' && !onlyVersionId) return { task, pending: false }
         const versions = this.store.taskVersions(taskId)
         if (versions.length === 0) throw new OrganizeTaskError('nothing_to_undo', '这次整理没有已生效的调整', 409)
         if (onlyVersionId && !versions.some(v => v.id === onlyVersionId)) {
@@ -537,19 +560,25 @@ export class OrganizeTaskService {
         if (onlyVersionId && this.store.getVersion(onlyVersionId)?.reverted) {
             throw new OrganizeTaskError('version_not_found_or_reverted', '该版本已撤销', 400)
         }
+        const ids = versions
+            .filter(v => !v.reverted && (onlyVersionId === undefined || onlyVersionId === v.id))
+            .map(v => v.id)
+        if (!ids.length) return { task, pending: false }
+        for (const id of ids) this.checkUndoVersion(taskId, id, includePrivate)
         const uid = currentUserId()
         const pendingRun = ACTIVE_STATUSES.includes(task.status)
         this.store.bumpOrganizeTask(
             taskId,
             {
                 undo_status: 'pending',
+                undo_scope: JSON.stringify({ ids, onlyVersionId: onlyVersionId ?? null, includePrivate }),
                 ...(pendingRun ? { status: 'stopping' } : {}),
             },
             false,
         )
         // 运行与撤销在同一任务链上串行：撤销必然在运行收尾（停止并排空提交）之后执行
         if (pendingRun) this.kickRun(uid, taskId)
-        this.kickUndo(uid, taskId, onlyVersionId ?? null)
+        this.kickUndo(uid, taskId)
         this.emit(taskId)
         return { task: this.store.getOrganizeTask(taskId)!, pending: true }
     }
@@ -768,7 +797,7 @@ export class OrganizeTaskService {
                         Date.now() - Date.parse(task.lease_at!) < LEASE_TTL_MS
                     if (ACTIVE_STATUSES.includes(task.status) && !leaseFresh) this.kickRun(uid, task.id)
                     if (task.undo_status === 'pending' || task.undo_status === 'running')
-                        this.kickUndo(uid, task.id, null)
+                        this.kickUndo(uid, task.id)
                 }
             })
         }
@@ -1002,10 +1031,19 @@ export class OrganizeTaskService {
         this.enqueue(uid, taskId, 'run', () => this.runTask(taskId))
     }
 
-    private kickUndo(uid: string, taskId: string, onlyVersionId: string | null): void {
-        this.enqueue(uid, taskId, onlyVersionId ? `undo:${onlyVersionId}` : 'undo', () =>
-            this.runUndo(taskId, onlyVersionId),
-        )
+    private kickUndo(uid: string, taskId: string): void {
+        this.enqueue(uid, taskId, 'undo', () => this.runUndo(taskId))
+    }
+
+    private checkUndoVersion(taskId: string, id: string, includePrivate: boolean) {
+        const version = this.store.getVersion(id)
+        if (!version || version.task_id !== taskId) {
+            throw new OrganizeTaskError('version_not_in_task', '撤销范围已变化，请重新核对版本', 409)
+        }
+        if (!version.reverted && !includePrivate && versionHasHiddenActions(this.store, version.actions)) {
+            throw new OrganizeTaskError(PRIVATE_SCOPE_REQUIRED, PRIVATE_SCOPE_HINT, 403)
+        }
+        return version
     }
 
     private enqueue(uid: string, taskId: string, kind: string, job: () => Promise<void>): void {
@@ -1346,6 +1384,9 @@ export class OrganizeTaskService {
                         fromFolderId: before.folder_id,
                         toFolderId: target.id,
                         revisionAfter: this.store.getBookmark(it.bookmark_id)?.content_revision ?? 1,
+                        // D173：写入期保留任务规划理由，详情面板不重调模型
+                        reason: it.plan_reason ?? null,
+                        reasonSource: 'task',
                     })
                     adoptionNames.add(target.name)
                     finalize(it, 'moved', it.plan_reason, { to_path: relPathOf(this.store, target.id, root?.id ?? '') })
@@ -1378,6 +1419,8 @@ export class OrganizeTaskService {
                         categoryBefore: r.categoryBefore,
                         categorySourceBefore: r.categorySourceBefore,
                         categoryRevisionAfter: r.categoryRevisionAfter,
+                        reason: it.plan_reason ?? null,
+                        reasonSource: 'task',
                     })
                     converted.push(it.bookmark_id)
                     finalize(it, 'converted', it.plan_reason, {
@@ -1559,7 +1602,7 @@ export class OrganizeTaskService {
     // ==================== 撤销 ====================
 
     /** 撤销执行（与运行同链串行）：到此处运行必已收尾；按批次逆序复用 rollback，真实恢复与保留分开累计 */
-    private async runUndo(taskId: string, onlyVersionId: string | null): Promise<void> {
+    private async runUndo(taskId: string): Promise<void> {
         const initial = this.store.getOrganizeTask(taskId)
         if (!initial || (initial.undo_status !== 'pending' && initial.undo_status !== 'running')) return
         this.store.bumpOrganizeTask(taskId, { undo_status: 'running' }, false)
@@ -1570,12 +1613,16 @@ export class OrganizeTaskService {
         let categories = initial.undo_categories
         let folders = initial.undo_folders
         try {
-            const versions = this.store.taskVersions(taskId).filter(v => !onlyVersionId || v.id === onlyVersionId)
-            for (let i = versions.length - 1; i >= 0; i--) {
+            const scope = parseUndoScope(initial.undo_scope)
+            for (const id of scope.ids.reverse()) {
                 await sleep(0)
-                const v = versions[i]!
+                const v = this.checkUndoVersion(taskId, id, scope.includePrivate)
                 if (v.reverted) continue // 已被撤销的批次不重复逆放
                 const r = this.organize.rollback(v.id)
+                for (const action of v.actions) {
+                    const bookmarkId = (action as { bookmarkId?: string })?.bookmarkId
+                    if (bookmarkId) this.store.revertLearningSignal(bookmarkId)
+                }
                 restored += r.restoredBookmarks
                 kept += r.skipped.filter(s => s.bookmarkId).length
                 categories += r.categoriesRestored

@@ -41,7 +41,7 @@ async function previewHtml(body: Record<string, unknown>): Promise<string> {
     return await res.text()
 }
 
-const hrefs = (html: string): string[] => [...html.matchAll(/href="(https?:\/\/[^"]+)"/g)].map(m => m[1])
+const hrefs = (html: string): string[] => [...html.matchAll(/href="(https?:\/\/[^"]+)"/g)].map(m => m[1]!)
 
 async function publish(body: Record<string, unknown>): Promise<string> {
     const res = await post('/api/v1/nav/publish', body)

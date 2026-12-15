@@ -19,6 +19,21 @@ afterEach(() => {
 })
 
 describe('有序版本号迁移', () => {
+    it('v36 旧库没有撤销范围，停止未结束的撤销并保留其他记录', () => {
+        const db = new DatabaseSync(':memory:')
+        try {
+            db.exec(`CREATE TABLE organize_task(undo_status TEXT, revision INTEGER);
+                INSERT INTO organize_task VALUES ('pending',1), ('running',2), ('partial',3), ('completed',4);`)
+            MIGRATIONS.find(m => m.version === 36)!.up(db)
+            const rows = db.prepare('SELECT undo_status, revision, undo_scope FROM organize_task ORDER BY rowid').all()
+            expect(rows.map(r => [r.undo_status, r.revision, r.undo_scope])).toEqual([
+                ['failed',2,null], ['failed',3,null], ['partial',3,null], ['completed',4,null],
+            ])
+        } finally {
+            db.close()
+        }
+    })
+
     it('新库：一次应用到全部版本，schema_migrations 记录完整', () => {
         const dir = tmpDir()
         const db = openDb(dir)

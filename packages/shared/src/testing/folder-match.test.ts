@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+    matchDomainLoose,
     matchCategoryFolderGlobally,
     matchFolderByCodePrefix,
     matchFolderExact,
+    splitCategoryPath,
     type CategoryFolderCandidate,
 } from '../domains/organize/folder-match'
 
@@ -71,5 +73,50 @@ describe('matchCategoryFolderGlobally（全库标准口径：精确 → 顶级�
         const ambiguous = [...LIB, f('a2', 'B AI')]
         expect(matchCategoryFolderGlobally(ambiguous, 'AI/大模型API')).toBeUndefined()
         expect(matchCategoryFolderGlobally(LIB, '不存在的父目录/前端')?.id).toBe('b1')
+    })
+})
+
+describe('splitCategoryPath（D143 层级类目名拆分唯一口径）', () => {
+    it('常见分隔符全部切开，空段与首尾空白丢弃', () => {
+        expect(splitCategoryPath('娱乐\\视频')).toEqual(['娱乐', '视频'])
+        expect(splitCategoryPath('娱乐/视频')).toEqual(['娱乐', '视频'])
+        expect(splitCategoryPath(' 影视 > 短视频 ')).toEqual(['影视', '短视频'])
+        expect(splitCategoryPath('开发 -> 前端')).toEqual(['开发', '前端'])
+        expect(splitCategoryPath('A／B／C')).toEqual(['A', 'B', 'C'])
+        expect(splitCategoryPath('/连续/分隔//符/')).toEqual(['连续', '分隔', '符'])
+    })
+
+    it('连字符/点号是目录名的一部分，不切', () => {
+        expect(splitCategoryPath('AI-Tools')).toEqual(['AI-Tools'])
+        expect(splitCategoryPath('node.js 资料')).toEqual(['node.js 资料'])
+    })
+})
+
+describe('matchCategoryFolderGlobally 消费 splitCategoryPath（D143：反斜杠/箭头也走层级复用）', () => {
+    it('「开发\\前端」与「开发 -> 前端」同样命中 B01 前端', () => {
+        expect(matchCategoryFolderGlobally(LIB, '开发\\前端')?.id).toBe('b1')
+        expect(matchCategoryFolderGlobally(LIB, '开发 -> 前端')?.id).toBe('b1')
+    })
+})
+
+describe('matchDomainLoose（D157：LLM 一级类目 → 本地顶级领域锚定）', () => {
+    it('「开发技术」唯一包含归一命中「B 开发」', () => {
+        expect(matchDomainLoose(LIB, '开发技术')?.id).toBe('b')
+    })
+
+    it('精确名/编号前缀优先（「AI」命中 A AI，「设计」命中 D 设计）', () => {
+        expect(matchDomainLoose(LIB, 'AI')?.id).toBe('a')
+        expect(matchDomainLoose(LIB, '设计')?.id).toBe('d')
+    })
+
+    it('歧义不猜：多个顶级目录都被包含命中时返回 undefined', () => {
+        // 「数据科学」同时包含命中「数据」与「科学」两个顶级目录：歧义不猜
+        const lib = [f('x', '数据'), f('y', '科学')]
+        expect(matchDomainLoose(lib, '数据科学')).toBeUndefined()
+    })
+
+    it('过短/无法锚定返回 undefined', () => {
+        expect(matchDomainLoose(LIB, '教育')).toBeUndefined() // 无包含关系，不猜
+        expect(matchDomainLoose(LIB, 'A')).toBeUndefined() // <2 字
     })
 })

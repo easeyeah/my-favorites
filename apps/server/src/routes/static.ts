@@ -22,6 +22,23 @@ export function mountStatic(root: Hono): void {
         }
         // index.html 每请求读取（不缓存进内存）：dev 场景 web 构建产物更新后无需重启即生效
         root.get('/', c => c.html(readFileSync(path.join(webDist, 'index.html'), 'utf8')))
+        // D143：PWA 根文件（manifest 与 SW 必须在站点根路径才满足 scope 与 share_target）
+        const ROOT_FILES: Record<string, string> = {
+            'manifest.webmanifest': 'application/manifest+json',
+            'sw.js': 'text/javascript',
+        }
+        for (const [file, mime] of Object.entries(ROOT_FILES)) {
+            root.get(`/${file}`, c => {
+                try {
+                    const data = readFileSync(path.join(webDist, file))
+                    c.header('content-type', mime)
+                    c.header('cache-control', 'public, max-age=300')
+                    return c.body(data)
+                } catch {
+                    return c.json({ error: 'not_found' }, 404)
+                }
+            })
+        }
         // 静态目录白名单托管（2026-11-20 修复：此前只挂 /assets/*，/brand、/providers 全 404，
         // 顶栏品牌标与管理台供应商 logo 破图）：assets/ 带 hash 可长缓存，其余固定文件名短缓存
         const staticDirs = ['assets', 'brand', 'providers'] as const

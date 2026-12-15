@@ -1250,6 +1250,19 @@ export const MIGRATION_V35_NAV_SCOPE_MODE: Migration = {
     },
 }
 
+// D174：旧任务没有记录用户选择的批次，不能猜测为整次撤销。保留历史并允许重新发起。
+export const MIGRATION_V36_UNDO_SCOPE: Migration = {
+    version: 36,
+    name: 'organize_undo_scope',
+    up: db => {
+        db.exec(`
+            ALTER TABLE organize_task ADD COLUMN undo_scope TEXT;
+            UPDATE organize_task SET undo_status = 'failed', revision = revision + 1
+            WHERE undo_status IN ('pending','running');
+        `)
+    },
+}
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
     BASELINE_MIGRATION,
@@ -1287,6 +1300,7 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V33_CONTENT_CLEAN_TEXT,
     MIGRATION_V34_DROP_NAV_VISIBILITY,
     MIGRATION_V35_NAV_SCOPE_MODE,
+    MIGRATION_V36_UNDO_SCOPE,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

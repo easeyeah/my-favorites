@@ -10,24 +10,69 @@ import { browser } from 'wxt/browser'
 import { VIRTUAL_BOOKMARK_ROOT_TITLES as VIRTUAL_SHELL_TITLES } from '@mf/shared'
 import { api, getConfig, saveConfig } from './api'
 import { withBrowserExecutor } from './executor'
+import { assertConnectionIdentity, type ConnectionIdentity } from './browser-write-pause'
 
 const DEVICE_ID_KEY = 'mfDeviceId'
 const PENDING_QUEUE_KEY = 'mfPendingOps'
 const MIRROR_GUARD_KEY = 'mfMirrorGuard'
 
 /** A2-1 持久设备 ID：每台设备安装唯一，永不复用其他设备的 */
-export async function getDeviceId(): Promise<string> {
+export async function getDeviceId(opts: { register?: boolean } = {}): Promise<string> {
     const stored = (await browser.storage.local.get(DEVICE_ID_KEY))[DEVICE_ID_KEY] as string | undefined
     if (stored) return stored
     const id = crypto.randomUUID()
     await browser.storage.local.set({ [DEVICE_ID_KEY]: id })
-    // 注册到服务端（失败不阻塞：后续请求会再注册）
-    void api('/devices/register', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ deviceId: id, label: navigator.userAgent.slice(0, 80) }),
-    }).catch(() => undefined)
+    // 注册到服务端（失败不阻塞：后续请求会再注册）；身份绑定上报自己注册，不额外发隐式请求。
+    if (opts.register !== false) {
+        void api('/devices/register', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ deviceId: id, label: navigator.userAgent.slice(0, 80) }),
+        }).catch(() => undefined)
+    }
     return id
+}
+
+/** D151：开关上报不得吞错，也不能把 api() 两次读配置拼成「旧地址 + 新令牌」。 */
+export const DEVICE_SYNC_STATE_TIMEOUT_MS = 5000
+let syncStateReports: Promise<unknown> = Promise.resolve()
+export function reportDeviceSyncState(
+    enabled: boolean,
+    expected: ConnectionIdentity,
+    signal?: AbortSignal,
+): Promise<void> {
+    const account = { serverUrl: expected.serverUrl, token: expected.token }
+    const report = async (): Promise<void> => {
+        signal?.throwIfAborted()
+        await assertConnectionIdentity(account)
+        const deviceId = await getDeviceId({ register: false })
+        const current = await assertConnectionIdentity(account)
+        if ((current.favoritesSync === true) !== enabled) throw new Error('sync_state_changed')
+        const budget = AbortSignal.timeout(DEVICE_SYNC_STATE_TIMEOUT_MS)
+        const requestSignal = signal ? AbortSignal.any([signal, budget]) : budget
+        const res = await fetch(`${account.serverUrl.replace(/\/+$/, '')}/api/v1/devices/sync-state`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}),
+            },
+            body: JSON.stringify({ deviceId, enabled }),
+            signal: requestSignal,
+            credentials: 'omit',
+            redirect: 'error',
+            cache: 'no-store',
+        })
+        if (!res.ok) throw new Error(`device_sync_state_http_${res.status}`)
+        const body = (await res.json()) as { ok?: unknown } | null
+        requestSignal.throwIfAborted()
+        if (body?.ok !== true) throw new Error('device_sync_state_invalid_response')
+        const after = await assertConnectionIdentity(account)
+        if ((after.favoritesSync === true) !== enabled) throw new Error('sync_state_changed')
+    }
+    // 已发起的 on 上报先落定，随后 off 才能成为服务端最后状态；迟到的 on 会因本地已关而拒绝。
+    const run = syncStateReports.then(report, report)
+    syncStateReports = run.catch(() => undefined)
+    return run
 }
 
 // ---------- A2-3 持久待发送操作队列 ----------

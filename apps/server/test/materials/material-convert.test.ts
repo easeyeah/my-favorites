@@ -931,4 +931,32 @@ describe('D91 收纳盒自动转资料', () => {
         MIGRATION_V17_MATERIAL_CONVERT.up(env.store.db)
         expect(env.store.pendingMaterialCandidates()).toEqual([])
     })
+
+    // D144：显式转资料的抓取窗与 D143「创建即触发」的自动归位移动天然并发——
+    // 抓取期间 content_revision 因目录移动递增，不得把已抓到的正文判 stale 丢弃（修复前此例红：400 stale_candidate）
+    it('D144: 抓取期间目录移动不再让显式转资料失败', async () => {
+        let bid = ''
+        const env2 = makeEnv(null, false, {
+            crawlFetcher: async () => {
+                env2.store.updateBookmark(bid, { folder_id: placed.id }) // 模拟自动归位在 4s 抓取窗内落位
+                return articleResponse()
+            },
+        })
+        env = env2
+        const placed = env2.store.createFolder('E 娱乐', null, 'user')
+        const created = await (await postJson('/api/v1/bookmarks', {
+            url: 'https://github.com/DozenTwelve/Papermorph',
+            title: 'DozenTwelve/Papermorph: An AI skill',
+        })).json() as { id: string }
+        bid = created.id
+        const res = await postJson('/api/v1/materials/convert', { bookmarkId: bid })
+        expect(res.status).toBe(201)
+        const r = (await res.json()) as { status: string; type: string }
+        expect(r).toMatchObject({ status: 'created', type: 'article' })
+        const made = env2.store.getActiveMaterialByBookmark(bid)
+        expect(made).toBeTruthy()
+        expect(JSON.stringify(env2.store.getMaterial(made!.id)?.meta ?? '')).toContain('user_forced')
+        await new Promise(ok => setTimeout(ok, 50)) // 让后台队列收尾后再 teardown
+    })
+
 })

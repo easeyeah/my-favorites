@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
     getConfig: vi.fn(),
     browser: {
         bookmarks: { getChildren: vi.fn(), get: vi.fn(), remove: vi.fn() },
-        storage: { local: { set: vi.fn() } },
+        storage: { local: { get: vi.fn(), set: vi.fn() } },
     },
 }))
 vi.mock('wxt/browser', () => ({ browser: mocks.browser }))
@@ -28,6 +28,7 @@ beforeEach(() => {
     mocks.browser.bookmarks.getChildren.mockResolvedValue([{ ...node }])
     mocks.browser.bookmarks.get.mockResolvedValue([{ ...node }])
     mocks.browser.bookmarks.remove.mockResolvedValue(undefined)
+    mocks.browser.storage.local.get.mockResolvedValue({})
     mocks.browser.storage.local.set.mockResolvedValue(undefined)
     mocks.api.mockResolvedValue({ identities: [{ ...identity }] })
 })

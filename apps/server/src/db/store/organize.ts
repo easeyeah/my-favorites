@@ -1,6 +1,7 @@
 import { newId, now } from '../connection'
 import { type BookmarkRow, type OrganizeTaskScope, type OrganizeTaskRow, type OrganizeTaskItemRow } from './rows'
 import type { Store } from '../store'
+import { enrichActionDisplay } from './organize-display'
 
 const TASK_COLUMNS = new Set([
     'scope',
@@ -38,6 +39,7 @@ const TASK_COLUMNS = new Set([
     'can_continue',
     'continue_expires_at',
     'undo_status',
+    'undo_scope',
     'undo_cursor',
     'undo_restored',
     'undo_kept',
@@ -85,6 +87,8 @@ export const organizeMethods = {
         } = {},
     ): string {
         const id = newId()
+        // D173：写入期幂等快照标题/路径/依据——汇聚点在 saveVersion，各写入方零感知
+        const enriched = actions.map(a => enrichActionDisplay(this, a))
         this.db
             .prepare(
                 'INSERT INTO organize_version (id, session_id, actions, created_at, reverted, kind, reverts_version_id, label, task_id, task_batch) VALUES (?,?,?,?,0,?,?,?,?,?)',
@@ -92,7 +96,7 @@ export const organizeMethods = {
             .run(
                 id,
                 sessionId,
-                JSON.stringify(actions),
+                JSON.stringify(enriched),
                 now(),
                 opts.kind ?? 'apply',
                 opts.revertsVersionId ?? null,
@@ -113,6 +117,8 @@ export const organizeMethods = {
               reverts_version_id: string | null
               label: string | null
               task_id: string | null
+              task_batch: number | null
+              created_at: string
           }
         | undefined {
         const row = this.db.prepare('SELECT * FROM organize_version WHERE id = ?').get(id) as
@@ -125,6 +131,8 @@ export const organizeMethods = {
                   reverts_version_id: string | null
                   label: string | null
                   task_id: string | null
+                  task_batch: number | null
+                  created_at: string
               }
             | undefined
         if (!row) return undefined
@@ -164,6 +172,8 @@ export const organizeMethods = {
         label: string | null
         task_id: string | null
         task_batch: number | null
+        /** D173：供路由投影摘要；不下发到客户端 */
+        actions: unknown[]
     }> {
         const rows = this.db
             .prepare(
@@ -180,17 +190,21 @@ export const organizeMethods = {
             task_id: string | null
             task_batch: number | null
         }>
-        return rows.map(r => ({
-            id: r.id,
-            session_id: r.session_id,
-            kind: r.kind,
-            reverted: r.reverted,
-            created_at: r.created_at,
-            actionCount: (JSON.parse(r.actions) as unknown[]).length,
-            label: r.label ?? null,
-            task_id: r.task_id ?? null,
-            task_batch: r.task_batch ?? null,
-        }))
+        return rows.map(r => {
+            const actions = JSON.parse(r.actions) as unknown[]
+            return {
+                id: r.id,
+                session_id: r.session_id,
+                kind: r.kind,
+                reverted: r.reverted,
+                created_at: r.created_at,
+                actionCount: actions.length,
+                label: r.label ?? null,
+                task_id: r.task_id ?? null,
+                task_batch: r.task_batch ?? null,
+                actions,
+            }
+        })
     },
 
     // ---------- D92 目录整理任务（organize_task / organize_task_item） ----------

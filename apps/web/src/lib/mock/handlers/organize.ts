@@ -1,12 +1,26 @@
 import { isSensitiveHost, PRIVATE_FOLDER_NAME } from '@mf/shared'
 import { type MockVersion, type DemoBookmark, g, db, nid, now, type MockCtx } from '../db'
-import { fname, applyMoves, addVersion, dupSuggestions, subtreeIds } from '../helpers'
+import { fname, applyMoves, addVersion, dupSuggestions, subtreeIds, privateVisibleIn } from '../helpers'
+import { projectMockVersionDetail, projectMockVersionSummary } from '../version-view'
 
 export function handleOrganize(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
     if (method === 'GET' && path === '/organize/versions') {
         const limit = Math.min(200, Math.max(1, Math.trunc(Number(ctx.query.get('limit')) || 50)))
         const offset = Math.max(0, Math.trunc(Number(ctx.query.get('offset')) || 0))
-        return { versions: db.versions.slice(offset, offset + limit), total: db.versions.length }
+        const slice = db.versions.slice(offset, offset + limit)
+        return {
+            versions: slice.map(v => projectMockVersionSummary(v, ctx)),
+            total: db.versions.length,
+        }
+    }
+
+    // D173：版本详情分页（与真实 GET /organize/versions/:id 同契约）
+    if (method === 'GET' && seg[0] === 'organize' && seg[1] === 'versions' && seg.length === 3) {
+        const v = db.versions.find(x => x.id === seg[2])
+        if (!v) return { error: 'version_not_found' }
+        const limit = Math.min(50, Math.max(1, Math.trunc(Number(ctx.query.get('limit')) || 10)))
+        const offset = Math.max(0, Math.trunc(Number(ctx.query.get('offset')) || 0))
+        return projectMockVersionDetail(v, ctx, limit, offset)
     }
 
     // D89 目录级重新整理（演示态）：子树内前 3 条归入该目录下的「AI 精选」子目录
@@ -129,7 +143,7 @@ export function handleOrganize(method: string, path: string, seg: string[], ctx:
             const from = b.folder_id
             b.is_private = 1
             b.folder_id = pfId
-            return { id: b.id, from }
+            return { id: b.id, from, to: pfId }
         })
         const v: MockVersion = {
             id: nid('ver'),
@@ -140,7 +154,7 @@ export function handleOrganize(method: string, path: string, seg: string[], ctx:
             actionCount: moves.length + createdFolders.length,
             moves,
             createdFolders,
-            unmarkPrivate: hits.map(b => b.id),
+            privateTarget: 1,
         }
         db.versions.unshift(v)
         return { scanned: db.bookmarks.length, marked: hits.length, versionId: v.id, folderName: PRIVATE_FOLDER_NAME }
@@ -149,13 +163,48 @@ export function handleOrganize(method: string, path: string, seg: string[], ctx:
     if (method === 'POST' && seg[0] === 'organize' && seg[1] === 'rollback' && seg.length === 3) {
         const v = db.versions.find(x => x.id === seg[2])
         if (!v) return undefined
-        let n = 0
-        // D43：先还原本批标过私密的条目（与服务端 markPrivate 逆放同口径）
-        for (const id of v.unmarkPrivate ?? []) {
-            const b = db.bookmarks.find(x => x.id === id)
-            if (b && b.is_private === 1) {
-                b.is_private = 0
+        // D173：与服务端同口径——默认范围含隐藏动作时拒绝，零副作用
+        if (!privateVisibleIn(ctx)) {
+            const sensitive =
+                v.privateTarget !== undefined ||
+                (v.moves ?? []).some(m => {
+                    const b = db.bookmarks.find(x => x.id === m.id)
+                    return !b || b.is_private === 1
+                }) ||
+                (v.convertIds ?? []).some(id => {
+                    const b = db.bookmarks.find(x => x.id === id)
+                    return !b || b.is_private === 1
+                })
+            if (sensitive) {
+                return {
+                    error: 'private_scope_required',
+                    hint: '此次变更含私密或已删除条目，请先开启「显示私密」核对完整范围后再撤销',
+                }
             }
+        }
+        let n = 0
+        if (v.privateTarget !== undefined) {
+            if (v.reverted) return { error: 'version_not_found_or_reverted' }
+            const target = v.privateTarget === 1 ? 0 : 1
+            const moves = []
+            for (const mv of v.moves ?? []) {
+                const b = db.bookmarks.find(x => x.id === mv.id)
+                if (!b || b.is_private !== v.privateTarget) continue
+                const from = b.folder_id
+                b.is_private = target
+                if (db.folders.some(f => f.id === mv.from)) b.folder_id = mv.from
+                moves.push({ id: b.id, from, to: b.folder_id })
+            }
+            v.reverted = 1
+            for (const fid of v.createdFolders ?? []) {
+                if (!db.bookmarks.some(b => b.folder_id === fid)) db.folders = db.folders.filter(f => f.id !== fid)
+            }
+            const undoVersionId = nid('ver')
+            db.versions.unshift({
+                id: undoVersionId, session_id: null, kind: 'undo', created_at: now(),
+                reverted: 0, actionCount: moves.length, moves, privateTarget: target,
+            })
+            return { reversed: moves.length, undoVersionId }
         }
         // D91：转资料批次的撤销 = 恢复书签（资料保留）
         for (const id of v.convertIds ?? []) {

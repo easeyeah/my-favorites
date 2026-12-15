@@ -5,6 +5,7 @@ import { fetchMaterialCover, saveCoverFile } from '../materials/materials'
 import { judgeContentPages, MATERIAL_JUDGE_CONFIDENCE } from '../materials/material-judge'
 import { crawlBudget, guardedFetch, fetchGuardConfigFromEnv } from '../../security/fetch-guard'
 import { currentUserId, runAsUser } from '../../db/tenancy'
+import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
 import type { MaterialScanItem, MaterialScanResult, Pipeline } from '../pipeline'
 
@@ -26,7 +27,11 @@ export const materialMethods = {
         if (coverSource) {
             // D89 目录扫描：串行链路内 await 封面，避免一批图片同时起 N 个出站请求（D60 并发闸口径）
             if (opts.awaitCover) await this.fetchCover(bookmarkId, coverSource)
-            else void this.fetchCover(bookmarkId, coverSource)
+            else void this.fetchCover(bookmarkId, coverSource).catch(error => {
+                // 装饰性异步写入可能被重导/旧代际拒绝，不能变成未处理的 Promise 拒绝。
+                if (isLibraryWriteBlocked(error)) console.info('[cover] deferred: library reimported or busy')
+                else console.warn('[cover] fetch/write failed:', String(error).slice(0, 160))
+            })
         }
         // D101：视频/图片形态级转资料同样按全局策略处理书签（候选在途时由候选提交路径统一隐藏）
         this.hideBookmarkAfterMaterialize(bookmarkId)
@@ -136,10 +141,17 @@ export const materialMethods = {
     /** 封面下载落盘（网络执行者；server_fetch 策略判定在此前置——不信任任何上游"已检查"声明） */
     async fetchCover(this: Pipeline, bookmarkId: string, coverUrl: string): Promise<void> {
         if (!this.opts.dataDir) return
+        const before = this.store.getBookmark(bookmarkId)
+        if (!before || before.is_private === 1) return
         const decision = checkPrivacy('server_fetch', coverUrl, this.serverRules(), {})
         if (!decision.allowed) return
         const got = await (this.opts.coverFetcher ?? fetchMaterialCover)(coverUrl, this.opts.guardConfig)
         if (!got) return
+        // 先验证写入代际再落盘，避免下载期间重导/换 URL 后留下孤儿封面或污染新实体。
+        assertLibraryWriteAllowed(this.store.db)
+        const after = this.store.getBookmark(bookmarkId)
+        if (!after || after.url_raw !== before.url_raw || after.is_private === 1) return
+        if (!checkPrivacy('server_fetch', coverUrl, this.serverRules(), {}).allowed || this.privacyCheck(after.url_raw)) return
         const row = this.store.getMaterialByBookmark(bookmarkId)
         if (!row) return
         const rel = saveCoverFile(this.opts.dataDir, row.id, got.buf, got.mime)

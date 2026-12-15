@@ -271,7 +271,7 @@ export interface BookmarkDto {
 export interface SuggestDto {
     category: string
     confidence: number
-    source: 'domain_cache' | 'domain_map' | 'keyword' | 'none'
+    source: 'domain_cache' | 'domain_map' | 'keyword' | 'llm' | 'none'
     folderId: string | null
     folderPath: string[]
     privacy: boolean
@@ -285,6 +285,8 @@ export interface SuggestDto {
     }>
     newCategorySuggestions?: string[]
     llmCategorySuggestion?: { name: string; confidence: number; tags?: string[] } | null
+    /** D156：新建建议命中已有同义目录的软提示（只提示，不阻止新建） */
+    similarExisting?: { folderId: string; name: string }
 }
 export interface FolderDto {
     id: string

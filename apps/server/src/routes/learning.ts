@@ -1,4 +1,5 @@
 import type { Hono } from 'hono'
+import { normalizeFolderName } from '@mf/shared'
 import type { RouteContext } from './context'
 import { trainUserModel } from '../services/learning/trainer'
 import { discoverCandidates } from '../services/learning/candidates'
@@ -102,12 +103,28 @@ export function mountLearning(api: Hono, ctx: RouteContext): void {
         if (!label) return c.json({ error: 'label_required' }, 400)
         const parent = body.parentFolderId ? store.getFolder(body.parentFolderId) : null
         if (body.parentFolderId && !parent) return c.json({ error: 'parent_folder_not_found' }, 400)
+        // D156：用户显式接受新分类——不阻止，但目标父下已有同义目录时给出 hint（合并比新建更省）
+        const normalized = normalizeFolderName(label)
+        const sibling = store
+            .listFolders()
+            .find(f => f.is_system_inbox !== 1 && (f.parent_id ?? null) === (parent?.id ?? null) && normalizeFolderName(f.name) === normalized)
         const folder = store.createFolder(label, parent?.id ?? null, 'user', false)
         const ids = JSON.parse(candidate.sample_ids) as string[]
         const moved = store.batchMoveBookmarks(ids, folder.id)
         store.setTaxonomyCandidateStatus(candidate.id, 'accepted')
         store.audit('learning.candidate.accepted', `接受新分类候选：${label}（${ids.length} 条）`, 'local')
-        return c.json({ ok: true, folder, moved: moved.moved, versionId: moved.versionId }, 201)
+        return c.json(
+            {
+                ok: true,
+                folder,
+                moved: moved.moved,
+                versionId: moved.versionId,
+                ...(sibling
+                    ? { similarExisting: { folderId: sibling.id, name: sibling.name } }
+                    : {}),
+            },
+            201,
+        )
     })
 
     api.post('/learning/candidates/:id/dismiss', c => {

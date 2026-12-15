@@ -8,6 +8,7 @@ import type { BookmarkRow } from '../db/store'
 import { Registry, type AdminUserRow, type UserRow } from '../db/registry'
 import { UserDbManager, currentUserId } from '../db/tenancy'
 import { ChangeHub } from '../services/events'
+import { BrowserReimportService } from '../services/browser-reimport'
 import { dispatchWebhooks } from '../services/hooks'
 import { fetchGuardConfigFromEnv, type FetchGuardConfig } from '../security/fetch-guard'
 import type { AppDeps } from '../app'
@@ -21,6 +22,7 @@ export interface RouteContext extends Omit<AppDeps, 'registry' | 'userDbs' | 'gu
     guardConfig: FetchGuardConfig
     /** D50 变更广播（Store 钩子 → SSE 订阅者） */
     hub: ChangeHub
+    browserReimport: BrowserReimportService
     /** 管理员门槛：非管理员返回 403 响应，管理员返回 null（调用方 `if (denied) return denied`） */
     adminRequired: (c: Context) => Response | null
     /** 书签列表：X-MF-Private 头为已鉴权管理面的显式显示开关，缺省过滤私密书签 */
@@ -68,7 +70,8 @@ export function createRouteContext(deps: AppDeps): RouteContext {
         })
     }
 
-    return { ...deps, registry, userDbs, guardConfig, hub, adminRequired, listVisibleBookmarks }
+    const browserReimport = new BrowserReimportService(store, registry, deps.dataDir)
+    return { ...deps, registry, userDbs, guardConfig, hub, browserReimport, adminRequired, listVisibleBookmarks }
 }
 
 // ---------- 请求辅助（只依赖请求本身，不持有应用状态） ----------

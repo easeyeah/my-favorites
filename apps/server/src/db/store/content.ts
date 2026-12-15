@@ -9,6 +9,7 @@ export const contentMethods = {
     },
 
     // ---------- content_cache ----------
+    /** D168：l2_text 被新提取替换时，旧 l2_clean_text（AI 提纯版）描述的是旧正文——同语句作废，防「重提取后查看仍显示旧提纯」 */
     upsertCache(this: Store, input: {
         bookmarkId: string
         l1Summary?: string | null
@@ -21,7 +22,7 @@ export const contentMethods = {
     }): void {
         this.db
             .prepare(
-                'INSERT INTO content_cache (bookmark_id, l1_summary, l1_tags, keywords, l2_text, lang, fetched_via, fetched_at, fail_reason) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(bookmark_id) DO UPDATE SET l1_summary=COALESCE(excluded.l1_summary, l1_summary), l1_tags=COALESCE(excluded.l1_tags, l1_tags), keywords=COALESCE(excluded.keywords, keywords), l2_text=COALESCE(excluded.l2_text, l2_text), lang=COALESCE(excluded.lang, lang), fetched_via=excluded.fetched_via, fetched_at=excluded.fetched_at, fail_reason=excluded.fail_reason',
+                'INSERT INTO content_cache (bookmark_id, l1_summary, l1_tags, keywords, l2_text, lang, fetched_via, fetched_at, fail_reason) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(bookmark_id) DO UPDATE SET l1_summary=COALESCE(excluded.l1_summary, l1_summary), l1_tags=COALESCE(excluded.l1_tags, l1_tags), keywords=COALESCE(excluded.keywords, keywords), l2_text=COALESCE(excluded.l2_text, l2_text), lang=COALESCE(excluded.lang, lang), fetched_via=excluded.fetched_via, fetched_at=excluded.fetched_at, fail_reason=excluded.fail_reason, l2_clean_text=CASE WHEN excluded.l2_text IS NOT NULL AND excluded.l2_text IS NOT l2_text THEN NULL ELSE l2_clean_text END',
             )
             .run(
                 input.bookmarkId,

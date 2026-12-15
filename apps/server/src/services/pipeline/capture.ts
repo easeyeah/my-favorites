@@ -2,9 +2,40 @@
 import { canonicalizeUrl, checkPrivacy, classifyMaterialKind } from '@mf/shared'
 import { sha256Text } from '../../security/hash'
 import { currentUserId } from '../../db/tenancy'
+import { dispatchWebhooks } from '../hooks'
+import type { BookmarkRow } from '../../db/store'
 import type { Pipeline } from '../pipeline'
+import { isPlaceholderTitle } from './crawl'
 
 export const captureMethods = {
+    /**
+     * D143 A2：书签创建后置动作单点（POST /bookmarks 与 MCP bookmarks_add 共用，零分叉）。
+     * ① 出站 webhook（原路由内联逻辑迁入）；② 视频/图片形态物化（原路由内联逻辑迁入）；
+     * ③ 无扩展捕获路径触发：落收纳盒 → 异步归位流水线（内含候选扫描与正文取证）；
+     *    落普通目录且占位标题 → 异步补抓元数据（crawlOne 单点写标题/描述）。
+     * 触发不阻塞创建响应（D62）；扩展创建的条目（真实标题 + 随后 /content/capture）不额外抓取。
+     */
+    async onBookmarkCreated(this: Pipeline, bm: BookmarkRow): Promise<void> {
+        dispatchWebhooks(this.store, 'bookmark.added', {
+            bookmarkId: bm.id,
+            url: bm.url_raw,
+            title: bm.title,
+            bookmark: { title: bm.title, folder: this.store.getFolder(bm.folder_id)?.name ?? null },
+        })
+        if (!this.store.getMaterialCandidate(bm.id)) {
+            if (this.syncMode) await this.materialize(bm.id)
+            else void this.materialize(bm.id)
+        }
+        // D143：创建触发（测试缝关闭时保持存量「手工驱动 /inbox/process」语义）
+        if (this.opts.autoCaptureTriggers === false) return
+        const inbox = this.store.inboxFolder()
+        if (inbox && bm.folder_id === inbox.id) {
+            this.enqueueInboxProcess([bm.id])
+        } else if (isPlaceholderTitle(bm.title, bm.url_raw)) {
+            this.enqueueCrawlMeta([bm.id])
+        }
+    },
+
     async capture(this: Pipeline, input: {
         bookmarkId: string
         l2Text?: string

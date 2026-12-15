@@ -6,8 +6,15 @@
 import type { Context, Hono } from 'hono'
 import { OrganizeTaskError } from '../services/organize/organize-task'
 import { ORGANIZE_CATEGORY_COUNT_MAX, ORGANIZE_CATEGORY_COUNT_MIN } from '../services/organize/organize-task-plan'
+import {
+    PRIVATE_SCOPE_HINT,
+    PRIVATE_SCOPE_REQUIRED,
+    projectVersionDetail,
+    projectVersionSummaries,
+    versionHasHiddenActions,
+} from '../services/organize/version-view'
 import { dispatchWebhooks } from '../services/hooks'
-import type { RouteContext } from './context'
+import { privateVisible, type RouteContext } from './context'
 
 export function mountOrganize(api: Hono, ctx: RouteContext): void {
     const { store, organize, organizeTasks } = ctx
@@ -104,10 +111,32 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
     })
 
     // DEV-08/14：历史版本列表（通知卡 / 只读明细 / 版本时间线三处撤销入口的兜底一环）
+    // D173：附带可见摘要（headline / sample / visibleActionCount），私密随 X-MF-Private；不下发 actions 原文
+    // 列表跨版本一次批量预载书签，消除 N+1
     api.get('/organize/versions', c => {
         const limit = Math.min(200, Math.max(1, Math.trunc(Number(c.req.query('limit')) || 50)))
         const offset = Math.min(1_000_000_000, Math.max(0, Math.trunc(Number(c.req.query('offset')) || 0)))
-        return c.json({ versions: store.listVersions(limit, offset), total: store.countVersions() })
+        const includePrivate = privateVisible(c)
+        const rows = store.listVersions(limit, offset)
+        const versions = projectVersionSummaries(store, rows, includePrivate)
+        return c.json({ versions, total: store.countVersions() })
+    })
+
+    // D173：版本详情分页（首页与版本历史共用）；静态段须先于本路由注册
+    api.get('/organize/versions/:id', c => {
+        const id = c.req.param('id')
+        const version = store.getVersion(id)
+        if (!version) return c.json({ error: 'version_not_found' }, 404)
+        const limit = Math.min(50, Math.max(1, Math.trunc(Number(c.req.query('limit')) || 10)))
+        const offset = Math.min(1_000_000_000, Math.max(0, Math.trunc(Number(c.req.query('offset')) || 0)))
+        return c.json(
+            projectVersionDetail(store, version, {
+                includePrivate: privateVisible(c),
+                limit,
+                offset,
+                createdAt: version.created_at,
+            }),
+        )
     })
 
     api.post('/organize/rollback/:versionId', async c => {
@@ -115,26 +144,25 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
         try {
             const version = store.getVersion(versionId)
             if (!version) return c.json({ error: 'version_not_found' }, 400)
+            // D173 返工：可见范围与撤销范围统一——默认隐藏私密/未知动作时禁止整批撤销；
+            // 拒绝必须在任何学习信号回退 / 任务锁 / 事务之前，零库副作用
+            if (!version.task_id && !privateVisible(c) && versionHasHiddenActions(store, version.actions)) {
+                return c.json({ error: PRIVATE_SCOPE_REQUIRED, hint: PRIVATE_SCOPE_HINT }, 403)
+            }
             // D92：目录整理任务的关联版本走任务协调器——先停止并锁定旧任务再逆放，不能绕过任务锁直接回滚
             if (version.task_id) {
                 const task = store.getOrganizeTask(version.task_id)
                 if (!task) return c.json({ error: 'task_not_found' }, 404)
+                const before = task.undo_restored
+                organizeTasks.requestUndo(version.task_id, versionId, privateVisible(c))
                 if (['queued', 'running', 'stopping'].includes(task.status)) {
-                    for (const action of version.actions) {
-                        const a = action as { bookmarkId?: string }
-                        if (a.bookmarkId) store.revertLearningSignal(a.bookmarkId)
-                    }
-                    organizeTasks.requestUndo(version.task_id, versionId)
                     return c.json({ reversed: 0, skipped: [], undoVersionId: null, pending: true, taskId: task.id })
                 }
-                const before = task.undo_restored
-                for (const action of version.actions) {
-                    const a = action as { bookmarkId?: string }
-                    if (a.bookmarkId) store.revertLearningSignal(a.bookmarkId)
-                }
-                organizeTasks.requestUndo(version.task_id, versionId)
                 await organizeTasks.idle()
                 const after = store.getOrganizeTask(version.task_id)!
+                if (after.undo_status === 'failed') {
+                    return c.json({ error: 'undo_failed', hint: '撤销未完成，请刷新版本历史并重新核对所选批次' }, 409)
+                }
                 return c.json({
                     reversed: after.undo_restored - before,
                     skipped: [],
@@ -307,9 +335,11 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
     })
 
     // 撤销本次整理：先停止并排空在途提交，再按批次逆序逆放；返回可查询的撤销状态
+    // D173：整次任务撤销与单批同口径——默认范围含隐藏动作时 403，零副作用
     api.post('/organize/tasks/:id/undo', c => {
         try {
-            const r = organizeTasks.requestUndo(c.req.param('id'))
+            const taskId = c.req.param('id')
+            const r = organizeTasks.requestUndo(taskId, undefined, privateVisible(c))
             return c.json({ task: organizeTasks.view(r.task), pending: r.pending })
         } catch (err) {
             return taskFailure(c, err)

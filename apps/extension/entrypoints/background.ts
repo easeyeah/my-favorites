@@ -12,12 +12,21 @@ import { drainQueue, pendingOpsCount, enqueueOp, getDeviceId, isMirrorMove, runM
 import {
     getSyncInfo,
     markSyncError,
+    pauseForReimport,
     runSyncTick,
     scheduleSyncTick,
     setFavoritesSync,
     startEventStream,
 } from '../src/lib/sync'
 import { reconcileInboxMaterials } from '../src/lib/inbox-material'
+import { withBrowserExecutor } from '../src/lib/executor'
+import {
+    isBrowserWritePaused,
+    isBrowserWritePausedError,
+    releaseBrowserWritePause,
+    withBrowserWriteActivity,
+    type ConnectionIdentity,
+} from '../src/lib/browser-write-pause'
 import { createSuggestCache, SUGGEST_CACHE_KEY, type SuggestCacheStore } from '../src/lib/suggest-cache'
 
 const MENU_SAVE_ID = 'mf-save'
@@ -218,7 +227,8 @@ async function saveFromTab(
           ? ((await api<Array<{ id: string; name: string }>>('/folders', {}).catch(() => [])).find(
                 f => f.id === opts.folderId,
             )?.name ?? '收藏夹')
-          : ((created as { suggest?: { folderPath?: string[] } }).suggest?.folderPath?.join(' / ') ?? '智能归类')
+          : ((created as { suggest?: { folderPath?: string[] } }).suggest?.folderPath?.join(' / ') ||
+                '收纳盒 · AI 自动归类中')
     try {
         await browser.scripting.executeScript({
             target: { tabId: tab.id },
@@ -243,27 +253,55 @@ interface InboxInfo {
 }
 
 /** 确保两端收纳盒存在：服务器目录 + 浏览器同名文件夹（D36 改名 + 原型 07 位置可调：书签栏/其他书签） */
-async function ensureInboxFolder(): Promise<InboxInfo> {
+function ensureInboxFolder(): Promise<InboxInfo> {
+    return withBrowserWriteActivity(ensureInboxFolderInner)
+}
+
+async function ensureInboxFolderInner(): Promise<InboxInfo> {
     const server = await api<{ id: string }>('/inbox/setup', { method: 'POST' })
-    const { inboxExtId, inboxParent } = await getConfig()
-    const parentId = inboxParent === '2' ? '2' : '1'
-    if (inboxExtId) {
-        const node = await browser.bookmarks.get(inboxExtId).catch(() => [])
-        if (node[0]) {
-            // D36：老安装的「📥 自动整理」在下次 setup 时改名为「📥 收纳盒」
-            if (node[0].title !== INBOX_TITLE) {
-                await browser.bookmarks.update(inboxExtId, { title: INBOX_TITLE }).catch(() => undefined)
+    // D151：setup 的改名/换父/补建也是浏览器写者；网络在锁外，真正出队时执行器再次查持久闸。
+    return withBrowserExecutor(async () => {
+        const { inboxExtId, inboxParent } = await getConfig()
+        const parentId = inboxParent === '2' ? '2' : '1'
+        if (inboxExtId) {
+            const node = await browser.bookmarks.get(inboxExtId).catch(() => [])
+            if (node[0]) {
+                // D36：老安装的「📥 自动整理」在下次 setup 时改名为「📥 收纳盒」
+                if (node[0].title !== INBOX_TITLE) {
+                    await browser.bookmarks.update(inboxExtId, { title: INBOX_TITLE })
+                }
+                // 原型 07：投递口位置切换（书签栏 ↔ 其他书签）
+                if (node[0].parentId !== parentId) {
+                    await browser.bookmarks.move(inboxExtId, { parentId })
+                }
+                return { serverId: server.id, extId: inboxExtId }
             }
-            // 原型 07：投递口位置切换（书签栏 ↔ 其他书签）
-            if (node[0].parentId !== parentId) {
-                await browser.bookmarks.move(inboxExtId, { parentId }).catch(() => undefined)
-            }
-            return { serverId: server.id, extId: inboxExtId }
         }
-    }
-    const created = await browser.bookmarks.create({ parentId, title: INBOX_TITLE })
-    await saveConfig({ inboxExtId: created.id })
-    return { serverId: server.id, extId: created.id }
+        const created = await browser.bookmarks.create({ parentId, title: INBOX_TITLE })
+        await saveConfig({ inboxExtId: created.id })
+        return { serverId: server.id, extId: created.id }
+    })
+}
+
+/** 两个「丢入收纳盒」入口共用完整写活动，pause 也要等在网络途中的收藏停稳。 */
+function saveIntoInbox(url: string, title: string): Promise<BookmarkDto> {
+    return withBrowserWriteActivity(async () => {
+        const inbox = await ensureInboxFolderInner()
+        const created = await api<BookmarkDto>('/bookmarks', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url, title, folderId: inbox.serverId }),
+        })
+        await withBrowserExecutor(async () => {
+            const { inboxExtId } = await getConfig()
+            if (inboxExtId) {
+                await browser.bookmarks.create({
+                    parentId: inboxExtId, title: created.title, url: created.url_canonical,
+                })
+            }
+        })
+        return created
+    })
 }
 
 let lastSavedBookmarkId: string | null = null
@@ -392,13 +430,16 @@ function scheduleFlush(delayMs = 1200): void {
 let flushRunning = false
 
 async function flushInbox(): Promise<void> {
+    if (await isBrowserWritePaused()) return // D151：持久队列保留，临时停写期间不发起新归位
     if (flushRunning) {
         scheduleFlush(1500) // 已有 flush 在跑 → 稍后补一轮（幂等，漏不了）
         return
     }
     flushRunning = true
     try {
-        await flushInboxInner()
+        await withBrowserWriteActivity(flushInboxInner)
+    } catch (err) {
+        if (!isBrowserWritePausedError(err)) throw err
     } finally {
         flushRunning = false
     }
@@ -467,6 +508,7 @@ async function flushInboxInner(): Promise<void> {
         // 整理与镜像已经完成：偏好读取失败/超时不能阻塞核心流程或误标整理失败。
         if (movedCount > 0) void notifyInboxSorted(movedCount, notificationAccount)
     } catch (err) {
+        if (isBrowserWritePausedError(err)) return // 在途归位遇到暂停，不回执未执行的镜像动作
         // 服务端不可达/未授权：事件留在持久队列，等下次唤醒（A2 验收：离线不丢操作）。
         // D71（D62 规范③）：失败必须可观测——角标 ⚠ + 原因落 storage（options 状态行展示），
         // 此前静默吞掉导致「浏览器收纳盒有条目、管理台空空如也」而用户毫不知情。
@@ -484,6 +526,14 @@ async function flushInboxInner(): Promise<void> {
  * 用服务端 /inbox/count 门控（不依赖客户端 inboxExtId 是否失配、不会误建收纳盒）。
  */
 async function maybeSweepInbox(): Promise<void> {
+    try {
+        await withBrowserWriteActivity(maybeSweepInboxInner)
+    } catch (err) {
+        if (!isBrowserWritePausedError(err)) console.warn('[inbox-sweep] failed:', String(err).slice(0, 200))
+    }
+}
+
+async function maybeSweepInboxInner(): Promise<void> {
     try {
         const { count } = await api<{ count: number }>('/inbox/count', {})
         // D71 门控修复：卡在本机持久队列的条目还没映射到服务器（count=0），
@@ -518,7 +568,7 @@ export default defineBackground((): void => {
         })
         browser.contextMenus.create({
             id: MENU_MATERIAL_ID,
-            title: '收藏到资料',
+            title: '📚 收藏到资料',
             contexts: ['page', 'link'],
         })
         void sendEvent('install')
@@ -586,22 +636,9 @@ export default defineBackground((): void => {
                 try {
                     const target = info.linkUrl ?? info.pageUrl ?? tab?.url
                     if (!target || !/^https?:/.test(target)) return
-                    const inbox = await ensureInboxFolder()
-                    const created = await api<BookmarkDto>('/bookmarks', {
-                        method: 'POST',
-                        headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({
-                            url: target,
-                            title: (info as { linkText?: string }).linkText || tab?.title || target,
-                            folderId: inbox.serverId,
-                        }),
-                    })
-                    const { inboxExtId } = await getConfig()
-                    if (inboxExtId) {
-                        await browser.bookmarks
-                            .create({ parentId: inboxExtId, title: created.title, url: created.url_canonical })
-                            .catch(() => undefined)
-                    }
+                    const created = await saveIntoInbox(
+                        target, (info as { linkText?: string }).linkText || tab?.title || target,
+                    )
                     void sendEvent('bookmark_saved')
                     if (tab?.id) {
                         await browser.scripting
@@ -647,11 +684,13 @@ export default defineBackground((): void => {
                     const message = err instanceof Error ? err.message : String(err)
                     let detail = '请稍后重试'
                     if (message.includes('privacy_domain')) detail = '该页面受隐私规则保护'
-                    else if (message.includes('insufficient_text')) detail = '未能提取到足够正文'
+                    else if (message.includes('insufficient_text') || message.includes('content_too_thin'))
+                        detail = '未能提取到足够正文（页面可能以脚本渲染）'
                     else if (message.includes('crawl_failed')) detail = '页面抓取失败'
                     else if (message.includes('material_dismissed')) detail = '该资料已移出，可从资料页恢复'
                     else if (message.includes('bookmark_archived')) detail = '书签已归档'
                     else if (message.includes('invalid_url')) detail = '链接格式不受支持'
+                    else if (message.includes('stale_candidate')) detail = '页面刚被整理，请重试'
                     if (tab?.id) {
                         await browser.scripting.executeScript({
                             target: { tabId: tab.id },
@@ -730,16 +769,17 @@ export default defineBackground((): void => {
 
     // A2-3：SW 每次启动恢复持久队列 + 镜像操作（内存队列丢失 ≠ 操作丢失）
     void (async () => {
+        // D57：收纳盒定时清扫兜底 alarm（独立于同步开关，常驻）。暂停跨 SW 重启保留，
+        // alarm 仍挂着以便临时租约过期后恢复；暂停期间不处理持久队列/镜像/资料撤下。
+        if (!(await browser.alarms.get('mf-inbox-sweep'))) {
+            await browser.alarms.create('mf-inbox-sweep', { periodInMinutes: 1 })
+        }
+        if (await isBrowserWritePaused()) return
         const drainResult = await drainQueue()
         if (drainResult.done > 0) {
             void flushInbox() // D72：SW 启动期活跃，直接 flush（原 setTimeout(0) 同样不可靠）
         }
         await runMirrorOps()
-        // D57：收纳盒定时清扫兜底 alarm（独立于同步开关，常驻）。即时 flush 失败时靠它兜底，
-        // 避免「丢入收纳盒却永远卡 pending」。启动即补扫一遍已配置的收纳盒。
-        if (!(await browser.alarms.get('mf-inbox-sweep'))) {
-            await browser.alarms.create('mf-inbox-sweep', { periodInMinutes: 1 })
-        }
         void maybeSweepInbox() // 启动即补扫一遍（含上次 SW 被杀时卡 pending 的条目）
         // D46/D50：开关开着但告警/SSE 循环丢了（SW 重启、浏览器重启）→ 补挂 + 重连 + 延迟补一轮
         const { favoritesSync } = await getConfig()
@@ -750,7 +790,9 @@ export default defineBackground((): void => {
             startEventStream()
             scheduleSyncTick(15_000)
         }
-    })()
+    })().catch(err => {
+        if (!isBrowserWritePausedError(err)) console.warn('[bg] resume failed:', String(err).slice(0, 200))
+    })
 
     // ---------- 消息路由（popup/options → background） ----------
     browser.runtime.onMessage.addListener((msg: { type: string } & Record<string, unknown>, _sender, sendResponse) => {
@@ -782,25 +824,7 @@ export default defineBackground((): void => {
                 } else if (msg.type === 'save-to-inbox') {
                     const tab = (await browser.tabs.query({ active: true, currentWindow: true }))[0]
                     if (!tab?.url) return sendResponse({ saved: false })
-                    const inbox = await ensureInboxFolder()
-                    const created = await api<BookmarkDto>('/bookmarks', {
-                        method: 'POST',
-                        headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({
-                            url: tab.url,
-                            title: tab.title ?? tab.url,
-                            folderId: inbox.serverId,
-                        }),
-                    })
-                    // 浏览器侧同步放入收件箱文件夹 → 触发流水线
-                    const { inboxExtId } = await getConfig()
-                    if (inboxExtId) {
-                        await browser.bookmarks.create({
-                            parentId: inboxExtId,
-                            title: created.title,
-                            url: created.url_canonical,
-                        })
-                    }
+                    const created = await saveIntoInbox(tab.url, tab.title ?? tab.url)
                     void sendEvent('bookmark_saved')
                     sendResponse({ saved: !created.duplicate })
                 } else if (msg.type === 'setup-inbox') {
@@ -813,21 +837,23 @@ export default defineBackground((): void => {
                 } else if (msg.type === 'sweep-inbox') {
                     // 原型 07「立即清扫」：手动触发整箱归位 + 镜像同步（与 D57 定时清扫同路径）
                     try {
-                        const deviceId = await getDeviceId()
-                        const inbox = await ensureInboxFolder()
-                        const items = await api<Array<{ id: string }>>(
-                            `/bookmarks?folderId=${inbox.serverId}&limit=200`,
-                            {},
-                        )
-                        const result =
-                            items.length > 0
+                        const result = await withBrowserWriteActivity(async () => {
+                            const deviceId = await getDeviceId()
+                            const inbox = await ensureInboxFolderInner()
+                            const items = await api<Array<{ id: string }>>(
+                                `/bookmarks?folderId=${inbox.serverId}&limit=200`,
+                                {},
+                            )
+                            const processed = items.length > 0
                                 ? await api<{ moved: Array<{ id: string }> }>('/inbox/process', {
                                       method: 'POST',
                                       headers: { 'content-type': 'application/json' },
                                       body: JSON.stringify({ bookmarkIds: items.map(b => b.id), deviceId }),
                                   })
                                 : { moved: [] }
-                        await runMirrorOps()
+                            await runMirrorOps()
+                            return processed
+                        })
                         if (result.moved.length > 0) {
                             void sendEvent('inbox_auto_sorted', { count: result.moved.length, via: 'manual_sweep' })
                         }
@@ -835,6 +861,15 @@ export default defineBackground((): void => {
                     } catch (err) {
                         sendResponse({ moved: 0, error: String(err) })
                     }
+                } else if (msg.type === 'reimport-pause' || msg.type === 'reimport-release') {
+                    const { expected, leaseId, committed } = msg as unknown as {
+                        expected: ConnectionIdentity
+                        leaseId: string
+                        committed?: boolean
+                    }
+                    if (msg.type === 'reimport-pause') await pauseForReimport(expected, leaseId)
+                    else await releaseBrowserWritePause(expected, leaseId, committed === true)
+                    sendResponse({ ok: true })
                 } else if (msg.type === 'sync-set') {
                     // D46 总开关：开 = 立即全量对齐；关 = 停止引擎（浏览器数据保留）
                     try {

@@ -80,7 +80,7 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
         const out = (await json(res)) as { result: Record<string, unknown> }
         expect(out.result.protocolVersion).toBe('2025-03-26')
         expect(out.result.capabilities).toBeDefined()
-        expect(out.result.serverInfo).toMatchObject({ name: 'my-favorites-materials' })
+        expect(out.result.serverInfo).toMatchObject({ name: 'my-favorites' })
         // 不受支持的版本回退到兜底版本（规范：协商失败用 server 最新）
         const res2 = await rpc({
             jsonrpc: '2.0',
@@ -102,13 +102,20 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
         expect(out.error.code).toBe(-32601)
     })
 
-    it('tools/list：三工具齐全且带 inputSchema', async () => {
+    it('tools/list：资料三工具 + D143 书签三工具齐全且带 inputSchema', async () => {
         const res = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
         const out = (await json(res)) as {
             result: { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> }
         }
         const names = out.result.tools.map(t => t.name).sort()
-        expect(names).toEqual(['materials_get', 'materials_recent', 'materials_search'])
+        expect(names).toEqual([
+            'bookmarks_add',
+            'bookmarks_get',
+            'bookmarks_search',
+            'materials_get',
+            'materials_recent',
+            'materials_search',
+        ])
         for (const t of out.result.tools) expect(Object.keys(t.inputSchema)).toContain('properties')
     })
 

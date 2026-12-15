@@ -14,6 +14,11 @@ export function mountSync(api: Hono, ctx: RouteContext): void {
     api.get('/sync/pull', c => {
         const cursor = Number(c.req.query('cursor') ?? 0)
         const device = c.req.query('device') ?? c.req.header('x-mf-device') ?? null
+        // D148：服务端同步暂停闸（prefs.sync_paused）——事故止血时冻结双向数据流，无需扩展自觉；
+        // 默认不存在=不拦，历史设备零误伤（device 表的 sync_enabled 默认 0 无法区分「未开启」与「已关闭」）
+        if (store.getPref('sync_paused') === true) {
+            return c.json({ sync_off: true, items: [], cursor, minAvailableId: null, maxChangeId: null, generation: store.syncGeneration() })
+        }
         // D81 §3-C：游标缺口检测 + 库代际校验——过期游标返回 reset_required，
         // 端侧走快照恢复协议（保留本地未提交操作，快照重建后重放），不静默跳事件。
         const minAvailableId = store.minChangeId()
@@ -44,6 +49,8 @@ export function mountSync(api: Hono, ctx: RouteContext): void {
             return c.json({ error: 'deviceId_mutations_required' }, 400)
         }
         if (body.mutations.length > 2000) return c.json({ error: 'too_many_mutations' }, 400)
+        // D148：暂停闸——浏览器→库 同步写入冻结
+        if (store.getPref('sync_paused') === true) return c.json({ error: 'sync_paused', hint: '服务端已暂停同步，请在管理台排查后恢复' }, 409)
         return c.json(applySyncMutations(store, body.deviceId, body.mutations))
     })
 }

@@ -12,6 +12,7 @@
  */
 import type { LlmClient } from '@mf/ai/llm-client'
 import type { Store } from '../db/store'
+import { assertLibraryWriteAllowed, libraryScopedMethods } from '../db/reimport-guard'
 import type { FetchGuardConfig } from '../security/fetch-guard'
 import type { ProtoHooks } from './embedding/embed-proto'
 import { suggestMethods } from './pipeline/suggest'
@@ -20,13 +21,15 @@ import { materialMethods } from './pipeline/material'
 import { crawlMethods } from './pipeline/crawl'
 import { scanMethods } from './pipeline/scan'
 import { summaryMethods } from './pipeline/summary'
+import { cleanMethods } from './pipeline/clean'
 import { reviewMethods } from './pipeline/review'
 import { inboxMethods } from './pipeline/inbox'
+import { pipelineQueues } from './pipeline/queues'
 
 export interface SuggestResult {
     category: string
     confidence: number
-    source: 'domain_cache' | 'domain_map' | 'keyword' | 'none'
+    source: 'domain_cache' | 'domain_map' | 'keyword' | 'llm' | 'none'
     folderId: string | null
     folderPath: string[]
     privacy: boolean
@@ -40,6 +43,8 @@ export interface SuggestResult {
     }>
     newCategorySuggestions: string[]
     llmCategorySuggestion: { name: string; confidence: number; tags?: string[] } | null
+    /** D156：新建建议命中已有同义目录时的软提示（用户仍可坚持新建，不阻止） */
+    similarExisting?: { folderId: string; name: string }
 }
 
 /** 封面抓取函数签名（fetchMaterialCover 的注入缝：测试替身用） */
@@ -94,6 +99,9 @@ export class Pipeline {
             coverFetcher?: CoverFetcher
             /** 测试缝：默认真实出站 guardedFetch（crawlOne 用；隐私判定前置不因注入放宽） */
             crawlFetcher?: CrawlFetcher
+            /** 测试缝：D143 创建触发（收纳盒自动归位/元数据补抓）——makeEnv 缺省传 false（存量测试显式驱动
+             *  /inbox/process）；生产 buildApp 不传 = 开启。 */
+            autoCaptureTriggers?: boolean
         } = {},
     ) {}
 
@@ -108,8 +116,16 @@ export class Pipeline {
     }
 
     /** D91：跨 Pipeline / 跨用户共用串行闸；数据库候选才是任务真相，内存队列仅唤醒（scan 域方法组访问） */
-    static scanQueue: Promise<void> = Promise.resolve()
-    static readonly scanEnqueued = new Set<string>()
+    static get scanQueue(): Promise<void> { return pipelineQueues.scanQueue }
+    static set scanQueue(value: Promise<void>) { pipelineQueues.scanQueue = value }
+    static readonly scanEnqueued = pipelineQueues.scanEnqueued
+    /** D143：创建触发的串行闸（服务端无扩展捕获路径）——元数据回填补抓 / 收纳盒归位排队执行，
+     *  与 scanQueue 同模式：触发即返回（D62①），全局单队列限流（D62②），失败留 cache/inbox_state 痕迹（D62③） */
+    static get crawlQueue(): Promise<void> { return pipelineQueues.crawlQueue }
+    static set crawlQueue(value: Promise<void>) { pipelineQueues.crawlQueue = value }
+    static readonly crawlEnqueued = pipelineQueues.crawlEnqueued
+    static get inboxProcessQueue(): Promise<void> { return pipelineQueues.inboxProcessQueue }
+    static set inboxProcessQueue(value: Promise<void>) { pipelineQueues.inboxProcessQueue = value }
 }
 
 /** 领域方法组并入 Pipeline 类型（去 this 参数后合并；签名直接源自实现，零漂移） */
@@ -119,18 +135,23 @@ type PipelineMethods = OmitThisParameter<typeof suggestMethods> &
     OmitThisParameter<typeof crawlMethods> &
     OmitThisParameter<typeof scanMethods> &
     OmitThisParameter<typeof summaryMethods> &
+    OmitThisParameter<typeof cleanMethods> &
     OmitThisParameter<typeof reviewMethods> &
     OmitThisParameter<typeof inboxMethods>
 export interface Pipeline extends PipelineMethods {}
 
+const scopedMethods = <T extends object>(methods: T): T =>
+    libraryScopedMethods(methods, owner => assertLibraryWriteAllowed((owner as Pipeline).store.db))
+
 Object.assign(
     Pipeline.prototype,
-    suggestMethods,
-    captureMethods,
-    materialMethods,
-    crawlMethods,
-    scanMethods,
-    summaryMethods,
-    reviewMethods,
-    inboxMethods,
+    scopedMethods(suggestMethods),
+    scopedMethods(captureMethods),
+    scopedMethods(materialMethods),
+    scopedMethods(crawlMethods),
+    scopedMethods(scanMethods),
+    scopedMethods(summaryMethods),
+    scopedMethods(cleanMethods),
+    scopedMethods(reviewMethods),
+    scopedMethods(inboxMethods),
 )

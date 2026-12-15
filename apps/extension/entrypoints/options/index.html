@@ -212,6 +212,10 @@
                 font-size: 13px;
                 overflow-wrap: anywhere;
             }
+            button.small.danger {
+                color: var(--danger);
+                border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+            }
             .msg:empty {
                 margin: 0;
             }
@@ -367,6 +371,118 @@
             a {
                 color: inherit;
                 text-underline-offset: 3px;
+            }
+            [hidden] {
+                display: none !important;
+            }
+            dialog.import-dialog {
+                width: min(600px, calc(100vw - 32px));
+                max-height: calc(100dvh - 48px);
+                margin: auto;
+                padding: 24px;
+                border: 1px solid var(--border);
+                border-radius: 12px;
+                background: var(--card);
+                color: var(--text);
+                box-shadow: 0 16px 60px rgb(0 0 0 / 0.2);
+                overflow-y: auto;
+            }
+            dialog:modal {
+                overscroll-behavior: contain;
+            }
+            dialog::backdrop {
+                background: rgb(0 0 0 / 0.4);
+                overflow: hidden;
+                overscroll-behavior: contain;
+            }
+            .dialog-title {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                font-size: 18px;
+                margin-bottom: 8px;
+            }
+            .dialog-description,
+            .dialog-warning {
+                color: var(--muted);
+                font-size: 13px;
+            }
+            .dialog-warning {
+                margin-top: 16px;
+            }
+            .dialog-warning strong {
+                color: var(--text);
+            }
+            .dialog-warning ul {
+                margin: 8px 0 0 18px;
+            }
+            .dialog-source {
+                margin-top: 12px;
+                font-size: 13px;
+                font-variant-numeric: tabular-nums;
+            }
+            .import-counts {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 8px;
+                margin-top: 8px;
+                padding: 12px;
+                background: var(--soft);
+                border-radius: 8px;
+            }
+            .import-counts div {
+                display: flex;
+                justify-content: space-between;
+                gap: 8px;
+                font-size: 13px;
+            }
+            .import-counts dt {
+                color: var(--muted);
+            }
+            .import-counts dd {
+                font-weight: 600;
+                font-variant-numeric: tabular-nums;
+            }
+            .dialog-section-title {
+                font-size: 13px;
+                font-weight: 600;
+                margin-top: 16px;
+            }
+            .dialog-progress {
+                margin-top: 16px;
+            }
+            .dialog-progress progress {
+                display: block;
+                width: 100%;
+                height: 10px;
+                accent-color: var(--accent);
+            }
+            .dialog-message {
+                min-height: 3.2em;
+            }
+            .commit-note {
+                min-height: 1.6em;
+            }
+            .dialog-actions {
+                display: flex;
+                justify-content: flex-end;
+                flex-wrap: wrap;
+                gap: 8px;
+                margin-top: 16px;
+            }
+            .dialog-result {
+                font-size: 13px;
+                overflow-wrap: anywhere;
+            }
+            .dialog-result p {
+                margin-top: 8px;
+            }
+            button.destructive {
+                background: #b91c1c;
+                color: #fff;
+            }
+            button.destructive:hover:not(:disabled) {
+                background: #991b1b;
             }
             @media (max-width: 520px) {
                 .wrap {
@@ -596,6 +712,18 @@
                         <button id="sync-confirm-delete" class="small">确认执行大批量删除</button>
                     </div>
                     <p class="hint" id="sync-status-line" style="margin-top: 10px"></p>
+                    <div class="row" id="reimport-row">
+                        <button id="reimport-run" class="small" type="button" aria-haspopup="dialog" aria-controls="missing-dialog">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                            补入缺失书签…
+                        </button>
+                        <button id="browser-reimport-run" class="small" type="button" aria-haspopup="dialog" aria-controls="browser-reimport-dialog" aria-describedby="msg-reimport">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11V5h6M4 5a9 9 0 1 1-1 10M12 8v5l3 2" /></svg>
+                            从浏览器重新导入…
+                        </button>
+                    </div>
+                    <p class="hint">补入只添加缺失链接；重新导入会备份后替换整个管理台书签库，均不修改本机书签。</p>
+                    <p class="msg" id="msg-reimport" role="status" aria-atomic="true"></p>
                 </section>
 
                 <section class="card">
@@ -690,6 +818,91 @@
                 </section>
             </main>
         </div>
+        <dialog id="missing-dialog" class="import-dialog" aria-labelledby="missing-title" aria-describedby="missing-description">
+            <h1 id="missing-title" class="dialog-title">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                补入缺失书签
+            </h1>
+            <p id="missing-description" class="dialog-description">只添加浏览器有、管理台没有的规范 URL。已有书签与目录原样保留，不移动、不清空，也不改本机书签。</p>
+            <p id="missing-account" class="hint"></p>
+            <div class="field">
+                <label for="missing-scope">来源范围</label>
+                <select id="missing-scope" aria-describedby="missing-description">
+                    <option value="all">完整书签树（默认）</option>
+                    <option value="bar">仅收藏夹栏</option>
+                    <option value="other">仅其他书签</option>
+                </select>
+            </div>
+            <p id="missing-source" class="dialog-source">正在读取浏览器书签…</p>
+            <div id="missing-progress-wrap" class="dialog-progress" hidden>
+                <label for="missing-progress">补入进度</label>
+                <progress id="missing-progress" max="1"></progress>
+            </div>
+            <p id="missing-msg" class="msg dialog-message" role="status" aria-atomic="true"></p>
+            <p class="hint">补入中可以停止后续批次；已成功补入的书签不会因关闭对话框而撤销。</p>
+            <div class="dialog-actions">
+                <button id="missing-cancel" type="button" autofocus>取消</button>
+                <button id="missing-refresh" type="button">重新读取</button>
+                <button id="missing-confirm" type="button" class="primary" disabled>补入缺失书签</button>
+            </div>
+        </dialog>
+        <dialog id="browser-reimport-dialog" class="import-dialog" aria-labelledby="browser-reimport-title" aria-describedby="browser-reimport-description browser-reimport-warning">
+            <h1 id="browser-reimport-title" class="dialog-title">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11V5h6M4 5a9 9 0 1 1-1 10M12 8v5l3 2" /></svg>
+                从浏览器重新导入
+            </h1>
+            <p id="browser-reimport-description" class="dialog-description">以选定来源中的有效链接和目录结构，替换整个管理台书签库。提交前可取消，完整暂存后才会备份并一次替换。</p>
+            <p id="browser-reimport-account" class="hint"></p>
+            <div class="field">
+                <label for="browser-reimport-scope">来源范围</label>
+                <select id="browser-reimport-scope" aria-describedby="browser-reimport-warning">
+                    <option value="all">完整书签树（默认）</option>
+                    <option value="bar">仅收藏夹栏</option>
+                    <option value="other">仅其他书签</option>
+                </select>
+            </div>
+            <p id="browser-reimport-source" class="dialog-source">正在读取浏览器书签…</p>
+            <h2 id="browser-reimport-count-title" class="dialog-section-title">将替换的全库数据</h2>
+            <dl class="import-counts">
+                <div><dt>全部书签</dt><dd id="reimport-count-bookmarks">—</dd></div>
+                <div><dt>目录</dt><dd id="reimport-count-folders">—</dd></div>
+                <div><dt>资料</dt><dd id="reimport-count-materials">—</dd></div>
+                <div><dt>其中私密书签</dt><dd id="reimport-count-private">—</dd></div>
+            </dl>
+            <div id="browser-reimport-warning" class="dialog-warning">
+                <p><strong>来源范围不限制整库清空。</strong>即使只选收藏夹栏，也会替换管理台全部书签（含私密、隐藏和归档）、非系统目录、资料、正文缓存、身份映射与收纳盒状态。</p>
+                <ul>
+                    <li>服务器自动保存清空前的原始 JSON 备份；备份失败不替换，不自动下载或弹出文件。</li>
+                    <li>不修改本机浏览器书签；不抓取正文、不调用 AI，也不会自动整理。</li>
+                    <li>保留账号、设置、隐私规则、系统收纳盒和历史版本；同规范 URL 的原私密标记会继承。</li>
+                    <li>执行前停稳本机写入，双向同步保持关闭，不自动重开。</li>
+                    <li>整次替换不提供普通版本撤销；需要恢复时主动下载备份，在管理台导入 JSON（非完整实例恢复）。</li>
+                </ul>
+            </div>
+            <div id="browser-reimport-progress-wrap" class="dialog-progress" hidden>
+                <label id="browser-reimport-progress-label" for="browser-reimport-progress">重新导入进度</label>
+                <progress id="browser-reimport-progress" max="1"></progress>
+            </div>
+            <p id="browser-reimport-msg" class="msg dialog-message" role="status" aria-atomic="true"></p>
+            <p id="browser-reimport-commit-note" class="hint commit-note"></p>
+            <div id="browser-reimport-result" class="dialog-result" hidden>
+                <h2 id="browser-reimport-result-title" class="dialog-section-title">重新导入结果</h2>
+                <p id="browser-reimport-report"></p>
+                <p id="browser-reimport-backup"></p>
+                <div class="row">
+                    <button id="browser-reimport-open-admin" type="button">打开管理台</button>
+                    <button id="browser-reimport-download" type="button" hidden>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 17v4h14v-4" /></svg>
+                        下载本次原始备份
+                    </button>
+                </div>
+            </div>
+            <div class="dialog-actions">
+                <button id="browser-reimport-cancel" type="button" aria-describedby="browser-reimport-commit-note" autofocus>取消</button>
+                <button id="browser-reimport-refresh" type="button">重新读取与预检</button>
+                <button id="browser-reimport-confirm" type="button" class="destructive" disabled>备份并重新导入</button>
+            </div>
+        </dialog>
         <script type="module" src="./main.ts"></script>
     </body>
 </html>

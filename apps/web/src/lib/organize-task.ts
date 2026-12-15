@@ -124,7 +124,7 @@ export function undoSummary(t: OrganizeTask | null): string | null {
     if (!t || t.undo_status === 'none') return null
     if (t.undo_status === 'pending' || t.undo_status === 'running')
         return '正在撤销：先停止并排空在途提交，再按批次逆序恢复'
-    if (t.undo_status === 'failed') return '撤销未能完成，可再次点击撤销继续'
+    if (t.undo_status === 'failed') return '撤销未完成。请核对范围，单批请到版本历史撤销，此处会撤销所有剩余批次。'
     const restored = `已恢复 ${t.undo_restored} 条`
     const kept = t.undo_kept > 0 ? `，${t.undo_kept} 条因后续改动保留` : ''
     const cats = t.undo_categories > 0 ? `，${t.undo_categories} 条资料分类回到原值` : ''

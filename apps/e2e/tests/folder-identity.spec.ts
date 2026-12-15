@@ -1,12 +1,10 @@
 import { test, expect, chromium, type Page } from '@playwright/test'
-import { DatabaseSync } from 'node:sqlite'
-import path from 'node:path'
 import {
     AUTH_BASE,
     EXTENSION_PATH,
     FIXTURE_ADMIN,
     PROXY_BASE,
-    authServerDataDir,
+    openAuthServerDb,
     fault,
     startAuthServer,
     startFaultProxy,
@@ -165,7 +163,7 @@ test('旧版六对二身份折叠由当前活目录安全分离，保留原浏�
         const ids = await identities(page)
         const mapped = new Map(ids.map(i => [i.browser_folder_id, i.app_folder_id]))
         const keep = [mapped.get(tree.branches[0]!.id)!, mapped.get(tree.branches[1]!.id)!]
-        const db = new DatabaseSync(path.join(authServerDataDir(), 'my-favorites.db'))
+        const db = openAuthServerDb()
         try {
             db.exec('BEGIN')
             for (let i = 2; i < tree.branches.length; i++) {
@@ -207,7 +205,7 @@ test('旧折叠修复遇跨分支重复 URL 时保留原节点与用户编辑，
         const ids = new Map((await identities(page)).map(i => [i.browser_folder_id, i.app_folder_id]))
         const from = ids.get(second.id)!
         const to = ids.get(first.id)!
-        const db = new DatabaseSync(path.join(authServerDataDir(), 'my-favorites.db'))
+        const db = openAuthServerDb()
         try {
             db.exec('BEGIN')
             db.prepare('UPDATE bookmarks SET folder_id=? WHERE folder_id=?').run(to, from)

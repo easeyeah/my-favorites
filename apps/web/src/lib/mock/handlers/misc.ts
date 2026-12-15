@@ -6,10 +6,13 @@ export function handleMisc(method: string, path: string, seg: string[], ctx: Moc
     // ---------- GET ----------
     if (method === 'GET' && path === '/stats') {
         const s: Stats = {
+            // 首页「共 N 条书签」= 全库口径：含私密与已归档（真实端 countBookmarks 只排软归档与已转资料）；
+            // 书签库默认视图不含私密，两处范围不同——文案各自明示，不硬编码任何数值
             total: db.bookmarks.filter(b => !(b as DemoBookmark).materialized).length,
             dead: db.bookmarks.filter(b => b.status === 'dead').length,
             suspect: db.bookmarks.filter(b => b.status === 'suspect').length,
-            folders: db.folders.filter(f => f.is_system_inbox !== 1).length,
+            // G parity：真实端 stats.folders = listFolders().length（含系统收纳盒），演示态此前漏计
+            folders: db.folders.length,
             navSites: db.sites.filter(x => x.published === 1).length,
         }
         return s

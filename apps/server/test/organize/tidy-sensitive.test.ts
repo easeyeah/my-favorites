@@ -87,7 +87,11 @@ describe('D43 敏感内容旁路功能点', () => {
         expect(again.versionId).toBeNull()
 
         // 撤销：私密位/目录还原 + 空私人收藏回收 + 镜像改道回原目录
-        const rb = await env.app.request(`/api/v1/organize/rollback/${body.versionId}`, { method: 'POST' })
+        // D173：markPrivate 版本含隐藏动作，须开私密显示后才可整批撤销
+        const rb = await env.app.request(`/api/v1/organize/rollback/${body.versionId}`, {
+            method: 'POST',
+            headers: { 'x-mf-private': '1' },
+        })
         expect(rb.status).toBe(200)
         const rbBody = (await rb.json()) as { reversed: number; skipped: unknown[] }
         expect(rbBody.skipped).toEqual([])
@@ -177,8 +181,12 @@ describe('D43 敏感内容旁路功能点', () => {
         }
 
         // 撤销这批：毒丸也还原为未私密（隔离动作全程可逆）
+        // D173：含 markPrivate 须带私密头
         const rb = (await (
-            await env.app.request(`/api/v1/organize/rollback/${body.versionId}`, { method: 'POST' })
+            await env.app.request(`/api/v1/organize/rollback/${body.versionId}`, {
+                method: 'POST',
+                headers: { 'x-mf-private': '1' },
+            })
         ).json()) as { reversed: number; skipped: unknown[] }
         expect(rb.skipped).toEqual([])
         const restored = env.store.getBookmark(poison)!

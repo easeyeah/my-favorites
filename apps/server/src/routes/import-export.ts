@@ -4,6 +4,8 @@
  */
 import type { Hono } from 'hono'
 import {
+    classifyBookmarkRoot,
+    filterItemsByRootScope,
     ingestRequest,
     canonicalizeUrl,
     isHttpUrl,
@@ -11,8 +13,11 @@ import {
     exportNetscapeHtml,
     normalizeFolderPath,
 } from '@mf/shared'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import { newId, now } from '../db/connection'
-import { currentUserId } from '../db/tenancy'
+import { createImportedFolderSourceValidator } from '../db/store/folders'
+import { currentUserId, runAsSyncDevice } from '../db/tenancy'
 import { buildUserExport } from '../services/user-export'
 import { clientKeyOf, privateVisible, safeUser, type RouteContext } from './context'
 
@@ -24,8 +29,11 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         const body = await c.req.json().catch(() => null)
         const parsed = ingestRequest.safeParse(body)
         if (!parsed.success) {
-            return c.json({ error: 'invalid_request', detail: parsed.error.issues }, 400)
+            return c.json({ error: 'invalid_request', hint: '导入字段无效；来源目录 ID 链需与路径对齐并带 root，请重新读取书签。', detail: parsed.error.issues }, 400)
         }
+        // D152：整批来源图先验再写，避免第二条父/root/name 冲突时留下第一条的正式数据。
+        const validateSource = createImportedFolderSourceValidator(parsed.data.deviceId)
+        for (const item of parsed.data.items) validateSource(item)
         const key = c.req.header('Idempotency-Key') ?? parsed.data.idempotencyKey
         const cached = store.getIdempotent(key)
         if (cached) {
@@ -45,6 +53,8 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
                 skippedInvalid++
                 continue
             }
+            // 可靠来源链即使 URL 重复也需绑定；旧纯路径重复导入仍不新建无来源空目录。
+            const importedFolder = item.browserFolderIds !== undefined ? store.ensureImportedPath(item, deviceId) : undefined
             const existing = store.findByCanonical(canon.canonical)
             if (batchSeen.has(canon.canonical) || existing) {
                 // 重复 URL 也回填身份（同浏览器节点重复导入幂等；跨设备同 URL 指向同一条应用库书签）
@@ -56,7 +66,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             }
             batchSeen.add(canon.canonical)
             // 导入不进收件箱（AGENTS.md 红线 5）：直接落映射目录
-            const folder = store.ensurePath(item.folderPath)
+            const folder = importedFolder ?? store.ensureImportedPath(item, deviceId)
             const bm = store.createBookmark({
                 folderId: folder.id,
                 urlRaw: item.url,
@@ -86,9 +96,19 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             return c.json({ error: 'invalid_netscape_html' }, 400)
         }
         const items = parseNetscapeBookmarks(html)
+        // D145：导入范围——只导收藏夹栏 / 只导其他书签（按第一层容器名过滤，shared 同一口径）；
+        // 收窄范围时裸链接（无容器）宁缺毋滥，只在 all 保留
+        const scopeParam = c.req.query('scope')
+        const scope = scopeParam === 'bar' || scopeParam === 'other' ? scopeParam : 'all'
+        const scoped = filterItemsByRootScope(items, scope)
         // D116：与扩展树通道同一套虚拟根语义（shared normalizeFolderPath）——第一层「收藏夹栏/书签栏」
         // 是容器名不是用户目录，原样入库会凭空建壳目录（第 2 层同名目录保留，D55）
-        const normalized = items.map(it => ({ ...it, folderPath: normalizeFolderPath(it.folderPath) }))
+        const normalized = scoped.map(it => ({
+            ...it,
+            // D152：剥掉第一层容器名之前保留根语义；HTML 无可靠浏览器目录 ID，不伪造身份。
+            root: classifyBookmarkRoot({ title: it.folderPath[0] }) ?? undefined,
+            folderPath: normalizeFolderPath(it.folderPath),
+        }))
         const key = c.req.header('Idempotency-Key') ?? newId()
         const cached = store.getIdempotent(key)
         if (cached) {
@@ -102,7 +122,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
                 skippedDuplicate++
                 continue
             }
-            const folder = store.ensurePath(item.folderPath)
+            const folder = store.ensureImportedPath(item)
             store.createBookmark({
                 folderId: folder.id,
                 urlRaw: item.url,
@@ -113,9 +133,50 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             })
             imported++
         }
-        const result = { imported, skipped_duplicate: skippedDuplicate, total: items.length }
+        const result = { imported, skipped_duplicate: skippedDuplicate, total: scoped.length }
         store.saveIdempotent(key, result)
         return c.json(result)
+    })
+
+    // D151：独立结构重建退役；历史版本的 prune/recreate 逆放仍保留。
+    api.post('/bookmarks/realign', c => c.json({
+        error: 'realign_retired',
+        hint: '此入口已合并为「从浏览器重新导入」，请重新加载扩展后使用新入口',
+        replacement: '/api/v1/bookmarks/reimport/preflight',
+    }, 410))
+
+    /**
+     * D148：全量重导第一步「清空库」（浏览器是数据源，随后扩展会把书签树整体灌回来）。
+     * 安全网：① 必须 confirm:true（删除类操作永不隐式执行，红线③）；② 清空前服务端
+     * 先落一份 pre-reset JSON 备份（DATA_DIR/backups/），响应回执文件名；③ 全程
+     * runAsSyncDevice(deviceId) 包裹——变更日志被发起设备 pull 排除，删除绝不镜像回
+     * 用户的浏览器收藏夹。
+     */
+    api.post('/bookmarks/reset-library', async c => {
+        const body = (await c.req.json().catch(() => ({}))) as { deviceId?: string; confirm?: boolean }
+        if (body.confirm !== true) return c.json({ error: 'confirm_required', hint: '删除类操作需显式确认' }, 400)
+        // D148 事故闸门：双向同步开着时清空/重建会与 sync-apply 写路径赛跑，各自建同名目录 → 顶级目录成对重复。
+        // 服务端硬拒（不依赖客户端自觉）；调用方须先关同步再执行。
+        if (body.deviceId && store.deviceSyncEnabled(body.deviceId)) {
+            return c.json(
+                { error: 'sync_enabled', hint: '请先在扩展设置关闭双向同步，再执行全量重导（否则同步与导入会并发建目录导致重复）' },
+                409,
+            )
+        }
+        const user = registry.findUserById(currentUserId())
+        let backupFile: string | null = null
+        try {
+            const dir = path.join(ctx.dataDir, 'backups')
+            mkdirSync(dir, { recursive: true })
+            backupFile = `pre-reset-${Date.now()}.json`
+            writeFileSync(path.join(dir, backupFile), JSON.stringify(buildUserExport(store.db, user ? safeUser(user) : null)))
+        } catch (err) {
+            // 备份失败不放行删除——备份是这次破坏性操作的前置安全网
+            return c.json({ error: 'backup_failed', hint: String(err).slice(0, 160) }, 500)
+        }
+        const report = runAsSyncDevice(body.deviceId ?? '', () => store.resetLibraryForReimport(body.deviceId))
+        store.audit('data.reset_for_reimport', `全量重导清空：书签 ${report.bookmarks} · 目录 ${report.folders} · 资料 ${report.materials}`, clientKeyOf(c))
+        return c.json({ ...report, backup: backupFile })
     })
 
     // ---------- F1.6 导出 / M3 迁移回灌（F6.2 迁移工具） ----------

@@ -59,3 +59,6 @@ apps/server/web-dist/
 
 # 本地数据备份（含全量书签，永不入库）
 backups/
+
+# Local scratch / screenshot dumps (never commit)
+tmp/

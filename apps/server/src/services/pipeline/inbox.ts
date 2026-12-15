@@ -1,12 +1,44 @@
 /** D137④：Pipeline inbox 域方法组（partial-class，this: Pipeline；D130 store 模式） */
-import { AUTO_MOVE_CONFIDENCE, canonicalizeUrl, checkPrivacy, classifyByRules, classifyMaterialKind, matchCategoryFolderGlobally } from '@mf/shared'
+import {
+    AUTO_MOVE_CONFIDENCE,
+    canonicalizeUrl,
+    checkPrivacy,
+    classifyByRules,
+    classifyMaterialKind,
+    matchCategoryFolderGlobally,
+    matchFolderByCodePrefix,
+    matchFolderExact,
+    normalizeFolderName,
+    rulePathOf,
+    splitCategoryPath,
+} from '@mf/shared'
 import { enqueueMirrorMoves } from '../organize/organize'
+import { CLASSIFY_PRINCIPLE, userRulesNote } from './classify-prompt'
 import { currentUserId, runAsUser } from '../../db/tenancy'
 import { bookmarkGate } from '../sensitive/sensitive'
-import type { FolderRow } from '../../db/store'
 import type { Pipeline } from '../pipeline'
+import { pipelineQueues } from './queues'
+import type { FolderRow } from '../../db/store'
 
 export const inboxMethods = {
+    /**
+     * D143 A2：服务端创建触发的收纳盒归位（web 粘贴 / bookmarklet / 分享 / MCP 收藏）。
+     * 与扩展 flush 共用 processInbox（状态机 check 防重复分类）；触发即返回（D62①），
+     * 全局单队列串行（D62②）；失败由 processInbox 内部 retry/ambiguous 状态机承接（D62③）。
+     */
+    enqueueInboxProcess(this: Pipeline, ids: string[]): void {
+        const uid = currentUserId()
+        pipelineQueues.inboxProcessQueue = pipelineQueues.inboxProcessQueue
+            .then(() =>
+                runAsUser(uid, async () => {
+                    const inbox = this.store.inboxFolder()
+                    if (!inbox) return
+                    await this.processInbox(ids, inbox.id, {})
+                }),
+            )
+            .catch(err => console.error('[inbox-trigger] failed:', String(err).slice(0, 160)))
+    },
+
     async processInbox(this: Pipeline, 
         bookmarkIds: string[],
         inboxFolderId: string,
@@ -75,7 +107,10 @@ export const inboxMethods = {
                     : { category: '未分类', confidence: 0.3, source: 'none' as const }
 
                 if (rule.source === 'domain_map' && rule.confidence >= AUTO_MOVE_CONFIDENCE) {
-                    const target = this.ensureCategoryFolder(rule.category)
+                    // D155：规则带站点类型时按层级路径「准确新建」——已有「开发/技术社区」精确复用，
+                    // 缺失的子级在正确父目录下补建（D144 逐级建目录），绝不建成带分隔符的单体目录、
+                    // 也不退化成泛目录「开发」。域名规则置信 0.85 ≥ 自动归位门槛 0.8，符合 D71 新建门槛。
+                    const target = this.ensureCategoryFolder(rulePathOf(rule).join('/'))
                     const before = this.store.moveBookmark(id, target.id)
                     if (before) this.store.rebaseMaterialCandidate(id, before.content_revision ?? 1)
                     // D99：偏好缓存记落点目录名（用户词汇），不记规则类目原词——回流建议/prompt 时不带偏
@@ -195,6 +230,9 @@ export const inboxMethods = {
                             (prefs.length > 0 ? `\n用户常用目录（优先参考）：${JSON.stringify(prefs)}` : '') +
                             '\n条目携带 protoCandidates（原型向量匹配的最可能目录，按可靠度降序）时优先在候选中判断；但原型只按标题相似度，仅供参考，明确不合适可越过。' +
                             'protoWarning 表示此前相似内容自动移入对应候选被用户撤销——避免再选该目录，改选其他候选或保留原位。' +
+                            '\n' +
+                            CLASSIFY_PRINCIPLE +
+                            userRulesNote(this.store.getOrganizeRules()) +
                             '\n为每条书签选择最合适的目录：优先使用现有目录；仅当确实没有合适目录时才建议新目录，且新目录名必须通用宽泛（如「视频」「开发」，禁止具体项目名/一次性词语）。只返回 JSON：{"results":[{"index":0,"category":"...","confidence":0.0}]}，confidence∈[0,1]。',
                     },
                     {
@@ -322,12 +360,65 @@ export const inboxMethods = {
         return matchCategoryFolderGlobally(this.store.listFolders(), category)
     },
 
+    /**
+     * D144：类目落点按分隔符逐级解析（「娱乐\视频」→ 娱乐/视频 两层）——首级走 D99/D131
+     * 全局梯子（精确名/顶级编号前缀），其后每级先在父下找已有目录（精确名/编号前缀），
+     * 缺哪级补哪级，子级 root 跟随父级。D131 旧行为「路径停在最深已有祖先」会让子级意图丢失
+     * （模型说要 娱乐/视频，结果全堆进 娱乐）——D144 用户拍板改为在祖先之下续建子目录，改为在祖先之下续建子目录。
+     *
+     * D156 同义闸（只拦 AI 自动新建，两个收纳盒入口在此汇聚）：某一段在目标父下不存在、
+     * 全局梯子也解析不到时，**先按名称归一判同义**（编号前缀/空白/大小写差异视为同名）——
+     * 命中则复用既有目录，绝不悄悄新建重复目录。这是「分类池膨胀」的事前防线；
+     * 语义相似不在此列（回测证伪，只进建议清单由人拍板）。
+     */
     ensureCategoryFolder(this: Pipeline, name: string): { id: string; name: string } {
-        const existing = this.resolveCategoryFolder(name)
-        if (existing) {
-            return { id: existing.id, name: existing.name }
+        const segments = splitCategoryPath(name)
+        if (segments.length === 0) {
+            const created = this.store.createFolder(name, null, 'ai_created')
+            return { id: created.id, name: created.name }
         }
-        const created = this.store.createFolder(name, null, 'ai_created')
-        return { id: created.id, name: created.name }
+        const all = this.store.listFolders()
+        let parent: FolderRow | undefined
+        let hit: FolderRow | undefined
+        for (const seg of segments) {
+            const scope = parent === undefined ? undefined : all.filter(f => f.parent_id === parent!.id)
+            hit =
+                parent === undefined
+                    ? matchCategoryFolderGlobally(all, seg)
+                    : (matchFolderExact(scope!, seg) ?? matchFolderByCodePrefix(scope!, seg))
+            if (!hit) {
+                // D156：新建前同义闸——全库名称归一命中即复用（同级优先，跨级取全局梯子已做过的补充）
+                const synonym =
+                    this.findSynonymFolder(seg, parent?.id ?? null) ?? this.findSynonymFolder(seg, null)
+                if (synonym) {
+                    hit = synonym
+                }
+            }
+            if (!hit) {
+                hit = this.store.createFolder(seg, parent?.id ?? null, 'ai_created', false, parent?.root ?? 'bar')
+            }
+            parent = hit
+        }
+        return { id: hit!.id, name: hit!.name }
+    },
+
+    /**
+     * D156 同义闸内核：目标父下（parentId=null 时全库根级）按名称归一找同名目录。
+     * 只认确定性判据（编号前缀/空白/大小写差异），歧义（两个同名候选）不猜——宁可不复用也不误落。
+     */
+    findSynonymFolder(this: Pipeline, name: string, parentId: string | null): FolderRow | undefined {
+        const normalized = normalizeFolderName(name)
+        if (!normalized) return undefined
+        const all = this.store.listFolders()
+        const candidates = all.filter(
+            f => f.is_system_inbox !== 1 && normalizeFolderName(f.name) === normalized,
+        )
+        if (candidates.length === 0) return undefined
+        // 同父优先（结构与语义最近）；根级无父时取根级候选
+        const sameParent = candidates.filter(f => (f.parent_id ?? null) === parentId)
+        if (sameParent.length === 1) return sameParent[0]
+        if (sameParent.length > 1) return undefined // 歧义不猜
+        const rootLevel = candidates.filter(f => (f.parent_id ?? null) === null)
+        return rootLevel.length === 1 ? rootLevel[0] : undefined
     },
 }

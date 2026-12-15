@@ -7,13 +7,25 @@
 
 export interface RuleResult {
     category: string
+    /**
+     * D155：可选的「站点类型」子级（站点形式维度，如「技术社区」「代码托管」「文档」）。
+     * `category` 是主题领域（用户会怎么找），`siteType` 是站点类型（这是什么形态的站点）。
+     * 两者不同层——开发者社区的主体领域是「开发」，形态才是「技术社区」。消费方按需
+     * 拼成层级路径（「开发/技术社区」）或仅作展示说明，绝不把站点类型当成独立领域。
+     */
+    siteType?: string
     confidence: number
     /** 规则来源：domain_map=域名映射，keyword=标题关键词，none=未命中 */
     source: 'domain_map' | 'keyword' | 'none'
 }
 
-/** 域名 → 类目（registrableDomain 级别；维护原则：只收录高置信度的知名站点） */
-const DOMAIN_MAP: Record<string, string> = {
+/**
+ * 域名 → 分类（registrableDomain 级别；维护原则：只收录高置信度的知名站点）。
+ * 值可以是单层领域名，也可以是 `{ domain, siteType }`——后者表达「领域 + 站点类型」两层语义。
+ */
+type DomainRule = string | { domain: string; siteType: string }
+
+const DOMAIN_MAP: Record<string, DomainRule> = {
     // 开发
     'github.com': '开发',
     'gitlab.com': '开发',
@@ -26,6 +38,14 @@ const DOMAIN_MAP: Record<string, string> = {
     'golang.org': '开发',
     'python.org': '开发',
     'nodejs.org': '开发',
+    // D153/D155：开发者社区——领域「开发」，站点类型「技术社区」（互联网公认分类）。
+    // 只按内容形式（文章流）归「阅读」是错的：注册的是站点类型，不是主题领域。
+    'juejin.cn': { domain: '开发', siteType: '技术社区' },
+    'v2ex.com': { domain: '开发', siteType: '技术社区' },
+    'segmentfault.com': { domain: '开发', siteType: '技术社区' },
+    'csdn.net': { domain: '开发', siteType: '技术社区' },
+    'cnblogs.com': { domain: '开发', siteType: '技术社区' },
+    'infoq.cn': { domain: '开发', siteType: '技术社区' },
     // 设计
     'figma.com': '设计',
     'dribbble.com': '设计',
@@ -37,10 +57,9 @@ const DOMAIN_MAP: Record<string, string> = {
     'iqiyi.com': '视频',
     'douyin.com': '视频',
     'netflix.com': '视频',
-    // 阅读/学习
+    // 阅读/学习（通用知识/问答/写作平台；技术社区不在此，见「开发」组 D153）
     'wikipedia.org': '阅读',
     'zhihu.com': '阅读',
-    'juejin.cn': '阅读',
     'medium.com': '阅读',
     'fewiki.com': '阅读',
     'notion.so': '工具',
@@ -49,7 +68,6 @@ const DOMAIN_MAP: Record<string, string> = {
     'x.com': '社交',
     'weibo.com': '社交',
     'reddit.com': '社交',
-    'v2ex.com': '社交',
     // 购物
     'taobao.com': '购物',
     'jd.com': '购物',
@@ -70,7 +88,11 @@ const KEYWORD_RULES: Array<{ pattern: RegExp; category: string }> = [
 
 export function classifyByRules(registrableDomain: string, title: string): RuleResult {
     const byDomain = DOMAIN_MAP[registrableDomain]
-    if (byDomain) return { category: byDomain, confidence: 0.85, source: 'domain_map' }
+    if (byDomain) {
+        return typeof byDomain === 'string'
+            ? { category: byDomain, confidence: 0.85, source: 'domain_map' }
+            : { category: byDomain.domain, siteType: byDomain.siteType, confidence: 0.85, source: 'domain_map' }
+    }
 
     for (const rule of KEYWORD_RULES) {
         if (rule.pattern.test(title)) {
@@ -85,6 +107,15 @@ export function classifyByRules(registrableDomain: string, title: string): RuleR
  * ≥ CONFident AUTO = 自动归位；否则留在收件箱（永不丢书签）
  */
 export const AUTO_MOVE_CONFIDENCE = 0.8
+
+/**
+ * D155：规则结果 → 类目路径段（领域在前、站点类型在后）。
+ * 只有单层领域时返回 [领域]；带站点类型时返回 [领域, 站点类型]。分隔符口径与
+ * shared `splitCategoryPath` 一致（`/`），消费方（落点解析、新建目录、展示）统一走这里。
+ */
+export function rulePathOf(rule: Pick<RuleResult, 'category' | 'siteType'>): string[] {
+    return rule.siteType ? [rule.category, rule.siteType] : [rule.category]
+}
 
 /**
  * 目录名编号前缀剥离：用户目录常带编号前缀（「B 开发」「C04 开发板」，导入命名习惯），

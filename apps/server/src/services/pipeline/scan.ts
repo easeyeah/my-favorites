@@ -4,7 +4,8 @@ import { judgeContentPages, MATERIAL_JUDGE_CONFIDENCE } from '../materials/mater
 import { sha256Text } from '../../security/hash'
 import { currentUserId, runAsUser } from '../../db/tenancy'
 import type { MaterialConversionCandidate } from '../../db/store'
-import { Pipeline } from '../pipeline'
+import type { Pipeline } from '../pipeline'
+import { pipelineQueues } from './queues'
 
 export const scanMethods = {
     enqueueInboxScan(this: Pipeline, jobs: Array<{ id: string; kind?: 'materialize' | 'crawl' }>): void {
@@ -18,9 +19,9 @@ export const scanMethods = {
             )
                 continue
             const key = `${uid}:${id}:${cand.entry_id}`
-            if (Pipeline.scanEnqueued.has(key)) continue
-            Pipeline.scanEnqueued.add(key)
-            Pipeline.scanQueue = Pipeline.scanQueue
+            if (pipelineQueues.scanEnqueued.has(key)) continue
+            pipelineQueues.scanEnqueued.add(key)
+            pipelineQueues.scanQueue = pipelineQueues.scanQueue
                 .then(() =>
                     runAsUser(uid, async () => {
                         try {
@@ -37,7 +38,7 @@ export const scanMethods = {
                         }
                     }),
                 )
-                .finally(() => Pipeline.scanEnqueued.delete(key))
+                .finally(() => pipelineQueues.scanEnqueued.delete(key))
                 .catch(err => {
                     // 最外层防止单个租户库异常毒化全局 Promise 链，其持久候选仍留待补扫。
                     console.error('[inbox-scan] queue failed:', String(err).slice(0, 160))
@@ -89,7 +90,7 @@ export const scanMethods = {
 
     /** 测试等待全局串行任务排空，不访问任何真实实例。 */
     scanIdle(this: Pipeline): Promise<void> {
-        return Pipeline.scanQueue
+        return pipelineQueues.scanQueue
     },
 
     /** 旧入口的异步结果不能取消新入口；系统归位/捕获重绑修订时，过期任务改为下轮重试。 */
@@ -120,7 +121,7 @@ export const scanMethods = {
 
     async scanOne(this: Pipeline, enqueued: MaterialConversionCandidate): Promise<void> {
         const id = enqueued.bookmark_id
-        const cand = this.store.getMaterialCandidate(id)
+        let cand = this.store.getMaterialCandidate(id)
         if (!cand || cand.entry_id !== enqueued.entry_id || !['pending', 'retry', 'ready'].includes(cand.state)) return
         if (!this.store.materialCandidateMatches(cand)) {
             this.setCandidateState(cand, 'cancelled', 'stale_url_revision_or_policy')
@@ -175,6 +176,14 @@ export const scanMethods = {
                         return
                     }
                     text = crawled.text ?? ''
+                    // D143 A1：服务端抓取可能顺带回填占位标题并重绑候选修订——
+                    // 重新读取候选，避免内存里的旧修订把合法候选误判为 stale。
+                    const fresh = this.store.getMaterialCandidate(id)
+                    if (!fresh) {
+                        this.setCandidateState(cand, 'cancelled', 'stale_url_revision_or_policy')
+                        return
+                    }
+                    cand = fresh
                 }
                 if (!this.store.materialCandidateMatches(cand)) {
                     this.setCandidateState(cand, 'cancelled', 'stale_url_revision_or_policy')
