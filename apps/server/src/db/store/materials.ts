@@ -1,4 +1,4 @@
-import { INBOX_FOLDER_TITLE, isPrivacyDomain } from '@mf/shared'
+import { INBOX_FOLDER_TITLE, isPrivacyDomain, likeContainsPattern, LIKE_ESCAPE_CHAR } from '@mf/shared'
 import { newId, now } from '../connection'
 import { type BookmarkRow, type MaterialConversionCandidate, type MaterialFilter } from './rows'
 import type { Store } from '../store'
@@ -370,11 +370,14 @@ export const materialsMethods = {
             }
         }
         if (filter.q) {
-            const like = `%${filter.q.replace(/[%_]/g, '')}%`
-            conds.push(
-                "(b.title LIKE ? OR b.url_canonical LIKE ? OR IFNULL(cc.l1_summary,'') LIKE ? OR IFNULL(cc.l2_text,'') LIKE ?)",
-            )
-            args.push(like, like, like, like)
+            const like = likeContainsPattern(filter.q)
+            if (like) {
+                const esc = LIKE_ESCAPE_CHAR
+                conds.push(
+                    "(b.title LIKE ? ESCAPE ? OR b.url_canonical LIKE ? ESCAPE ? OR IFNULL(cc.l1_summary,'') LIKE ? ESCAPE ? OR IFNULL(cc.l2_text,'') LIKE ? ESCAPE ?)",
+                )
+                args.push(like, esc, like, esc, like, esc, like, esc)
+            }
         }
         return { conds, args }
     },

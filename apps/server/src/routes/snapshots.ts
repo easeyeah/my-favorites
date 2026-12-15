@@ -2,6 +2,7 @@
  * 快照：上传（MHTML 魔数校验 + 配额）、版本列表、净化查看（禁脚本 / 禁外联）、受控下载。
  * 隐私域 / 私密书签的快照一律不收不看（A4-4、A4-5）；旧直读接口已封堵（410）。
  */
+import { SNAPSHOT_MAX_BYTES } from '../services/search/mhtml-text'
 import type { Hono } from 'hono'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -33,8 +34,11 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
         if (!/content-type:\s*multipart\/related/i.test(head) && !/^mime-version:/im.test(head)) {
             return c.json({ error: 'invalid_mhtml_format' }, 400)
         }
-        const MB = 1024 * 1024
-        if (buf.byteLength > 20 * MB) return c.json({ error: 'snapshot_too_large', maxBytes: 20 * MB }, 413)
+        const live = store.getBookmark(bookmarkId)
+        if (!live || live.url_canonical !== bm.url_canonical ||
+            !pipeline.serverDecide('snapshot', live.url_canonical, { isPrivateBookmark: live.is_private === 1 }).allowed)
+            return c.json({ error: 'snapshot_source_changed', hint: '书签或隐私设置已变化，请刷新后重试' }, 403)
+        if (buf.byteLength > SNAPSHOT_MAX_BYTES) return c.json({ error: 'snapshot_too_large', maxBytes: SNAPSHOT_MAX_BYTES }, 413)
         // 配额（技术方案 §7.2）：snapshot_quota_bytes 未设置 = 不限（自建）；云端按套餐
         const quota = Number(store.getSetting('snapshot_quota_bytes') ?? 0)
         if (quota > 0 && store.snapshotUsageBytes() + buf.byteLength > quota) {

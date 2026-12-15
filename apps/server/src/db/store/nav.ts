@@ -351,7 +351,7 @@ export const navMethods = {
     /** 快照版本列表（原型 08/11：版本切换 tabs + 详情抽屉） */
     listSnapshots(this: Store, bookmarkId: string): Array<{ id: string; created_at: string; size: number; via: string }> {
         return this.db
-            .prepare('SELECT id, created_at, size, via FROM snapshot WHERE bookmark_id = ? ORDER BY created_at DESC')
+            .prepare('SELECT id, created_at, size, via FROM snapshot WHERE bookmark_id = ? AND id NOT IN (SELECT id FROM pending_snapshot_deletions) ORDER BY created_at DESC')
             .all(bookmarkId) as Array<{ id: string; created_at: string; size: number; via: string }>
     },
 
@@ -362,6 +362,9 @@ export const navMethods = {
                 'INSERT INTO snapshot (id, bookmark_id, format, path, size, created_at, via) VALUES (?,?,?,?,?,?,?)',
             )
             .run(id, bookmarkId, 'mhtml', filePath, size, new Date().toISOString(), 'extension_mhtml')
+        // D175：入队正文索引（后台涓流；查询路径不读文件）
+        this.enqueueSnapshotIndex({ snapshotId: id, bookmarkId, path: filePath, size })
+        this.onSnapshotQueued?.()
     },
 
     /** 快照受控访问行：归属书签的 URL/标题/私密位随行返回（view 与 download 共用，先过隐私判定） */
@@ -371,7 +374,7 @@ export const navMethods = {
     ): { id: string; path: string; title: string; url_canonical: string; is_private: number } | undefined {
         return this.db
             .prepare(
-                'SELECT s.id, s.path, b.title, b.url_canonical, b.is_private FROM snapshot s JOIN bookmarks b ON b.id = s.bookmark_id WHERE s.id = ?',
+                'SELECT s.id, s.path, b.title, b.url_canonical, b.is_private FROM snapshot s JOIN bookmarks b ON b.id = s.bookmark_id WHERE s.id = ? AND NOT EXISTS (SELECT 1 FROM pending_snapshot_deletions d WHERE d.id=s.id)',
             )
             .get(id) as
             { id: string; path: string; title: string; url_canonical: string; is_private: number } | undefined

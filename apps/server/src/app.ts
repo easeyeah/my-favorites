@@ -26,6 +26,7 @@ import { mountImportExport } from './routes/import-export'
 import { mountBrowserReimport } from './routes/browser-reimport'
 import { libraryWriteError, libraryWriteGuard } from './security/library-write-guard'
 import { mountBookmarks } from './routes/bookmarks'
+import { mountSearch } from './routes/search'
 import { mountInbox } from './routes/inbox'
 import { mountBrowser } from './routes/browser'
 import { mountContent } from './routes/content'
@@ -178,6 +179,7 @@ export function buildApp(deps: AppDeps): Hono {
     mountBrowserReimport(api, ctx)
     mountImportExport(api, ctx)
     mountBookmarks(api, ctx)
+    mountSearch(api, ctx)
     mountInbox(api, ctx)
     mountBrowser(api, ctx)
     mountContent(api, ctx)

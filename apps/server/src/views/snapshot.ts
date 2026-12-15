@@ -15,53 +15,8 @@ export interface SnapshotView {
     reason?: 'no_html_part' | 'decode_failed'
 }
 
-/** 提取 MHTML 中第一个 text/html part 的源码 */
-export function extractHtmlFromMhtml(mhtml: string): string | null {
-    // 分割 boundary
-    const boundaryMatch = /boundary="?([^";\r\n]+)"?/i.exec(mhtml)
-    if (!boundaryMatch?.[1]) {
-        // 非multipart：直接当 HTML 试试
-        return /<html|<!doctype/i.test(mhtml) ? mhtml : null
-    }
-    const parts = mhtml.split(`--${boundaryMatch[1]}`)
-    for (const rawPart of parts) {
-        const part = rawPart.replace(/^\r?\n/, '') // 去掉 boundary 行后的换行残留
-        const headerBlock = part.split('\r\n\r\n')[0] ?? ''
-        if (/content-type:\s*text\/html/i.test(headerBlock)) {
-            const headerEnd = part.indexOf('\r\n\r\n')
-            if (headerEnd < 0) continue
-            const headers = part.slice(0, headerEnd)
-            const body = part.slice(headerEnd + 4)
-            if (/content-transfer-encoding:\s*quoted-printable/i.test(headers)) {
-                return decodeQuotedPrintable(body)
-            }
-            if (/content-transfer-encoding:\s*base64/i.test(headers)) {
-                try {
-                    return Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8')
-                } catch {
-                    return null
-                }
-            }
-            return body
-        }
-    }
-    return null
-}
-
-function decodeQuotedPrintable(input: string): string {
-    // =XX 十六进制；= 行尾软换行。字节级解码（UTF-8 多字节内容需 Buffer 组合）
-    const soft = input.replace(/=\r?\n/g, '')
-    const bytes: number[] = []
-    for (let i = 0; i < soft.length; i++) {
-        if (soft[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(soft.slice(i + 1, i + 3))) {
-            bytes.push(parseInt(soft.slice(i + 1, i + 3), 16))
-            i += 2
-        } else {
-            bytes.push(soft.charCodeAt(i) & 0xff)
-        }
-    }
-    return Buffer.from(bytes).toString('utf8')
-}
+import {extractHtmlFromMhtml} from '../services/search/mhtml-text'
+export {extractHtmlFromMhtml}
 
 /** 消毒 HTML：禁脚本/表单/外联（A4-5） */
 export function sanitizeSnapshotHtml(html: string): string {

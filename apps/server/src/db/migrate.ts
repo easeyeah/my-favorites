@@ -1263,6 +1263,74 @@ export const MIGRATION_V36_UNDO_SCOPE: Migration = {
     },
 }
 
+/**
+ * v37（D175 统一检索）：快照正文索引台账。
+ * 只存纯文本与状态，不存原始 HTML；存量回填由后台 enqueue + 涓流处理。
+ */
+export const MIGRATION_V37_SNAPSHOT_TEXT_INDEX: Migration = {
+    version: 37,
+    name: 'snapshot_text_index',
+    up: db => {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS snapshot_text_index (
+                snapshot_id TEXT PRIMARY KEY,
+                bookmark_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                body_text TEXT,
+                body_chars INTEGER NOT NULL DEFAULT 0,
+                fail_reason TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                source_size INTEGER,
+                source_path TEXT,
+                indexed_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_snapshot_text_status
+                ON snapshot_text_index(status, updated_at);
+            CREATE INDEX IF NOT EXISTS idx_snapshot_text_bookmark
+                ON snapshot_text_index(bookmark_id);
+        `)
+    },
+}
+
+// D176 只清除失效的派生文本。原始文件及其清理台账仍由原生命周期管理。
+export const MIGRATION_V38_SNAPSHOT_LIFETIME: Migration = {
+    version: 38,
+    name: 'snapshot_index_lifetime',
+    up: db => {
+        db.exec(`
+            ALTER TABLE snapshot_text_index ADD COLUMN generation TEXT;
+            UPDATE snapshot_text_index SET generation=hex(randomblob(16));
+            DELETE FROM snapshot_text_index AS i WHERE NOT EXISTS (
+                SELECT 1 FROM snapshot s JOIN bookmarks b ON b.id=s.bookmark_id
+                WHERE s.id=i.snapshot_id AND s.bookmark_id=i.bookmark_id
+                  AND s.path=i.source_path AND s.size=i.source_size AND b.is_private=0
+                  AND NOT EXISTS (SELECT 1 FROM pending_snapshot_deletions d WHERE d.id=s.id)
+            );
+            UPDATE snapshot_text_index SET status='pending', attempts=0, fail_reason=NULL
+              WHERE fail_reason='file_too_large_for_index' AND source_size<=20971520;
+            CREATE TRIGGER drop_index_on_snapshot_delete AFTER DELETE ON snapshot BEGIN
+              DELETE FROM snapshot_text_index WHERE snapshot_id=OLD.id;
+            END;
+            CREATE TRIGGER drop_index_on_snapshot_update AFTER UPDATE ON snapshot BEGIN
+              DELETE FROM snapshot_text_index WHERE snapshot_id=OLD.id;
+            END;
+            CREATE TRIGGER drop_index_on_snapshot_replace AFTER INSERT ON snapshot BEGIN
+              DELETE FROM snapshot_text_index WHERE snapshot_id=NEW.id;
+            END;
+            CREATE TRIGGER drop_index_on_pending_delete AFTER INSERT ON pending_snapshot_deletions BEGIN
+              DELETE FROM snapshot_text_index WHERE snapshot_id=NEW.id;
+            END;
+            CREATE TRIGGER drop_index_on_bookmark_delete AFTER DELETE ON bookmarks BEGIN
+              DELETE FROM snapshot_text_index WHERE bookmark_id=OLD.id;
+            END;
+            CREATE TRIGGER drop_index_on_private AFTER UPDATE OF is_private ON bookmarks WHEN NEW.is_private=1 BEGIN
+              DELETE FROM snapshot_text_index WHERE bookmark_id=OLD.id;
+            END;
+        `)
+    },
+}
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
     BASELINE_MIGRATION,
@@ -1301,6 +1369,8 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V34_DROP_NAV_VISIBILITY,
     MIGRATION_V35_NAV_SCOPE_MODE,
     MIGRATION_V36_UNDO_SCOPE,
+    MIGRATION_V37_SNAPSHOT_TEXT_INDEX,
+    MIGRATION_V38_SNAPSHOT_LIFETIME,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

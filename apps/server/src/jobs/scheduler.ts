@@ -8,13 +8,14 @@
  */
 import type { Store } from '../db/store'
 import type { Registry } from '../db/registry'
-import { runAsUser } from '../db/tenancy'
-import { assertLibraryWriteAllowed } from '../db/reimport-guard'
+import { currentUserId, runAsUser } from '../db/tenancy'
+import { assertLibraryWriteAllowed, withLibraryWriteScope } from '../db/reimport-guard'
 import type { MaintenanceService } from '../services/maintenance/maintenance'
 import { latestBackupDay, runBackup, type BackupDeps } from './backup'
 import { trainUserModel } from '../services/learning/trainer'
 import { discoverCandidates } from '../services/learning/candidates'
 import { runSynonymPatrol } from '../services/folders/synonym-patrol'
+import { processSnapshotIndexBatch, SNAPSHOT_INDEX_BATCH } from '../services/search/snapshot-index'
 
 /**
  * D58：增长表保留裁剪（常驻，不依赖 MF_MAINTENANCE_INTERVAL_HOURS——
@@ -306,6 +307,47 @@ export function startInboxSweep(
     setTimeout(() => void sweep(), 5_000)
     setInterval(() => void sweep(), INBOX_SWEEP_INTERVAL_MS)
     console.log('[inbox] resident sweep on')
+}
+
+/**
+ * D175：快照正文索引涓流（常驻）。
+ * 启动即跑 + 每 2 分钟；查询路径不读文件。无快照时不启动解析线程。
+ */
+export function startSnapshotTextIndex(store: Store, registry?: Registry): void {
+    // 每轮一个帐号一批，剩余积压放队尾。上传只发信号，定时补扫负责失败重试和重启恢复。
+    const queue = new Set<string>()
+    let running = false
+    const drain = async () => {
+        const uid = queue.values().next().value
+        if (!uid) {
+            running = false
+            return
+        }
+        queue.delete(uid)
+        try {
+            const r = await withLibraryWriteScope(() => runAsUser(uid, () => processSnapshotIndexBatch(store)), true)
+            if (r.processed)
+                console.log(`[snapshot-index] processed=${r.processed} ready=${r.ready} failed=${r.failed}`)
+            if (r.processed === SNAPSHOT_INDEX_BATCH && r.ready) queue.add(uid)
+        } catch (err) {
+            console.error('[snapshot-index] sweep failed:', String(err))
+        } finally {
+            setImmediate(() => void drain())
+        }
+    }
+    const schedule = (uid: string) => {
+        queue.add(uid)
+        if (!running) {
+            running = true
+            setImmediate(() => void drain())
+        }
+    }
+    store.onSnapshotQueued = () => schedule(currentUserId())
+    const sweep = () => {
+        for (const uid of registry?.listUserIds() ?? ['self']) schedule(uid)
+    }
+    setImmediate(sweep)
+    setInterval(sweep, 120_000)
 }
 
 /**

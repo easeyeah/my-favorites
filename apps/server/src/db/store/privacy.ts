@@ -89,9 +89,12 @@ export const privacyMethods = {
                         rmSync(s.path, { force: true })
                         // force: true 时文件缺失不抛错——直接删索引
                         this.db.prepare('DELETE FROM snapshot WHERE id = ?').run(s.id)
+                        this.deleteSnapshotIndex(s.id)
                         snapshots++
                     } catch {
                         // 真实删除失败（权限/占用）：保留索引 + 记台账，可重试可观测
+                        // 正文索引仍清掉，避免隐私清理后可被检索
+                        this.deleteSnapshotIndex(s.id)
                         this.db
                             .prepare(
                                 'INSERT OR REPLACE INTO pending_snapshot_deletions (id, path, reason, attempted_at) VALUES (?,?,?,?)',
@@ -118,6 +121,7 @@ export const privacyMethods = {
             try {
                 rmSync(p.path, { force: true })
                 this.db.prepare('DELETE FROM snapshot WHERE id = ?').run(p.id)
+                this.deleteSnapshotIndex(p.id)
                 this.db.prepare('DELETE FROM pending_snapshot_deletions WHERE id = ?').run(p.id)
                 done++
             } catch {

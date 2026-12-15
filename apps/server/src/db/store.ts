@@ -22,6 +22,7 @@ import { maintenanceMethods } from './store/maintenance'
 import { settingsMethods } from './store/settings'
 import { navMethods, type NavItem, type NavScope, type NavScopeItem } from './store/nav'
 import { inboxMethods } from './store/inbox'
+import { searchMethods } from './store/search'
 
 export * from './store/rows'
 export type { ReimportCreateInput } from './store/browser-reimport'
@@ -29,6 +30,7 @@ export type { FolderSynonymSide, FolderMergeResult, SynonymPatrolCandidate } fro
 export type { NavItem, NavScope, NavScopeItem, NavScopeMode } from './store/nav'
 
 export class Store {
+    onSnapshotQueued?: () => void
     /**
      * D67：数据源可以是固定 Db（自建/既有测试）或解析器（云端按请求上下文取用户库）。
      * this.db 每次访问时解析——公开路由/后台无上下文时回退主库（tenancy.ts）。
@@ -824,9 +826,28 @@ export interface Store {
     inTransaction<T>(fn: () => T): T
     getOrganizeTaskGuard(taskId: string): { status: string; lease: string | null; undo_status: string } | undefined
     setOrganizeTaskItemVersion(itemId: string, versionId: string): void
+    // ---------- D175 统一检索 / 快照正文索引 ----------
+    snapshotIndexStats(): { pending: number; ready: number; failed: number; skipped: number }
+    enqueueSnapshotIndex(input: { snapshotId: string; bookmarkId: string; path: string; size: number }): void
+    listSnapshotsMissingIndex(limit?: number): Array<{ id: string; bookmark_id: string; path: string; size: number }>
+    pendingSnapshotIndexBatch(limit?: number, maxAttempts?: number): import('./store/search').SnapshotIndexRow[]
+    retrySnapshotIndex(): number
+    snapshotIndexCurrent(row: import('./store/search').SnapshotIndexRow): boolean
+    commitSnapshotIndex(input: {
+        row: import('./store/search').SnapshotIndexRow
+        status: 'ready' | 'failed' | 'skipped'
+        bodyText?: string | null
+        failReason?: string | null
+    }): boolean
+    deleteSnapshotIndex(snapshotId: string): void
+    deleteSnapshotIndexForBookmark(bookmarkId: string): void
+    searchUnifiedCandidates(
+        q: string,
+        opts: import('./store/search').SearchOptions,
+    ): Generator<import('./store/search').SearchCandidateRow>
 }
 
-Object.assign(Store.prototype, foldersMethods, foldersSynonymMethods, bookmarksMethods, materialsMethods, sensitiveMethods, contentMethods, organizeMethods, syncMethods, privacyMethods, maintenanceMethods, settingsMethods, navMethods, inboxMethods, browserReimportMethods)
+Object.assign(Store.prototype, foldersMethods, foldersSynonymMethods, bookmarksMethods, materialsMethods, sensitiveMethods, contentMethods, organizeMethods, syncMethods, privacyMethods, maintenanceMethods, settingsMethods, navMethods, inboxMethods, browserReimportMethods, searchMethods)
 
 /** 编译期校验：各领域方法组必须可赋值到 Store 对应签名（防接口与实现漂移） */
 type DomainCheck<U> = U extends { [K in keyof U]: K extends keyof Store ? Store[K] : never } ? true : never
@@ -844,3 +865,4 @@ const _check_settings: DomainCheck<typeof settingsMethods> = true
 const _check_nav: DomainCheck<typeof navMethods> = true
 const _check_inbox: DomainCheck<typeof inboxMethods> = true
 const _check_browser_reimport: DomainCheck<typeof browserReimportMethods> = true
+const _check_search: DomainCheck<typeof searchMethods> = true

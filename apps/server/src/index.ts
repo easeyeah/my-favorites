@@ -27,6 +27,7 @@ import {
     startBackupJob,
     startLearningJob,
     startFolderSynonymPatrol,
+    startSnapshotTextIndex,
 } from './jobs/scheduler'
 import { LinkCheckTaskService } from './services/maintenance/links-task'
 import { backfillMaterials, sweepOrphanCovers, makeCoverExistsAnywhere } from './services/materials/materials'
@@ -127,6 +128,7 @@ startMaterialConversionSweep(pipeline, registry) // D91：新收纳盒入口持�
 startEmbeddingProtoSweep(embedProto, registry) // D97：嵌入补扫+原型重算（涓流常驻）
 startLearningJob(store, registry) // D129：逐用户夜间私有分类训练与候选发现
 startFolderSynonymPatrol(store, registry) // D156：目录同义体检涓流（零出站，建议由用户拍板合并）
+startSnapshotTextIndex(store, registry) // D175：快照正文索引涓流（查询不读文件）
 // D127：每日全实例备份（VACUUM INTO + gzip + integrity_check + 7 天轮转），启动补跑
 startBackupJob({ dataDir, userIds: () => registry.listUserIds(), dbFor: uid => userDbs.dbFor(uid) })
 

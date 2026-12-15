@@ -1,3 +1,4 @@
+import { likeContainsPattern, LIKE_ESCAPE_CHAR } from '@mf/shared'
 import { newId, now } from '../connection'
 import { type BookmarkRow, INVALID_SUSPECT_COND, INVALID_DEAD_COND, INVALID_BASE_WHERE } from './rows'
 import type { Store } from '../store'
@@ -67,10 +68,16 @@ function buildBookmarkFilter(filter?: BookmarkListFilter): {
         conds.push('is_private = 0')
     }
     // D143：元数据关键词（标题/URL/描述）——与 store.search 的正文维度区分：列表/MCP 检索不扫 l2_text
-    if (filter?.q && filter.q.trim()) {
-        const like = `%${filter.q.trim().replace(/[%_]/g, '')}%`
-        conds.push(`(title LIKE ? OR url_canonical LIKE ? OR IFNULL(description,'') LIKE ?)`)
-        args.push(like, like, like)
+    // D175：字面量 ESCAPE，空模式不进条件
+    if (filter?.q) {
+        const like = likeContainsPattern(filter.q)
+        if (like) {
+            const esc = LIKE_ESCAPE_CHAR
+            conds.push(
+                `(title LIKE ? ESCAPE ? OR url_canonical LIKE ? ESCAPE ? OR IFNULL(description,'') LIKE ? ESCAPE ?)`,
+            )
+            args.push(like, esc, like, esc, like, esc)
+        }
     }
     return { where: conds.length ? `WHERE ${conds.join(' AND ')}` : '', args, joined, wantInvalid }
 }
@@ -273,6 +280,7 @@ export const bookmarksMethods = {
         let freedSnapshots = 0
         const freeSnap = this.db.prepare('DELETE FROM snapshot WHERE bookmark_id = ?')
         for (const { id } of rows) {
+            this.deleteSnapshotIndexForBookmark(id)
             freedSnapshots += Number(freeSnap.run(id).changes)
             if (this.deleteBookmark(id)) deleted++
         }
@@ -431,18 +439,21 @@ export const bookmarksMethods = {
     /**
      * 关键词搜索。DEV-02：默认排除私密与软归档（所有读入口一致边界）；
      * includePrivate 仅限已鉴权管理面的显式开关（X-MF-Private），公开入口永不传入。
+     * D175：%/_ 字面转义（ESCAPE）；空查询不返回全库。
      */
     search(this: Store, q: string, limit = 50, opts: { includePrivate?: boolean } = {}): BookmarkRow[] {
-        const like = `%${q.replace(/[%_]/g, '')}%`
+        const like = likeContainsPattern(q)
+        if (!like) return []
+        const esc = LIKE_ESCAPE_CHAR
         const privacyCond = opts.includePrivate ? '' : ' AND b.is_private = 0'
         return this.db
             .prepare(
                 `SELECT DISTINCT b.* FROM bookmarks b
          LEFT JOIN content_cache c ON c.bookmark_id = b.id
-         WHERE b.archived_into IS NULL AND b.materialized_at IS NULL${privacyCond} AND (b.title LIKE ? OR b.url_canonical LIKE ? OR IFNULL(b.description,'') LIKE ? OR IFNULL(c.l2_text,'') LIKE ?)
+         WHERE b.archived_into IS NULL AND b.materialized_at IS NULL${privacyCond} AND (b.title LIKE ? ESCAPE ? OR b.url_canonical LIKE ? ESCAPE ? OR IFNULL(b.description,'') LIKE ? ESCAPE ? OR IFNULL(c.l2_text,'') LIKE ? ESCAPE ?)
          LIMIT ?`,
             )
-            .all(like, like, like, like, limit) as unknown as BookmarkRow[]
+            .all(like, esc, like, esc, like, esc, like, esc, limit) as unknown as BookmarkRow[]
     },
 
     /** 「失效」页实时计数：与 listBookmarks({ status: "invalid" }) 同口径同范围（folderId = 该目录的直属书签） */

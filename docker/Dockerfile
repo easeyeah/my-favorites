@@ -46,6 +46,7 @@ RUN pnpm --filter @mf/server build \
 FROM node:24-alpine AS prod
 WORKDIR /app
 COPY --from=build /app/apps/server/dist/index.js ./dist/index.js
+COPY --from=build /app/apps/server/dist/services/search/mhtml-text.js ./dist/services/search/mhtml-text.js
 COPY --from=build /app/web-dist ./web-dist
 
 ENV PORT=3000 \
