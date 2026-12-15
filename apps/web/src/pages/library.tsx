@@ -14,6 +14,10 @@ import {
     useState,
 } from 'react'
 import {
+    Inbox,
+    Search,
+    CircleCheck,
+    Library as LibraryIcon,
     Archive,
     ArchiveRestore,
     BookMarked,
@@ -205,12 +209,25 @@ export function Library() {
     const listWrapRef = useRef<HTMLDivElement | null>(null)
     const { suppressRowClick, startMarquee } = useLibraryMarquee(listWrapRef, checked, setChecked)
     const anchorFolder = useRef<string | null>(null)
+    const [saved, setSaved] = useState<Bookmark | null>(null)
+    const [inspectSaved, setInspectSaved] = useState(false)
+    const lastSaved = useRef(saved)
+    lastSaved.current = saved
+    useEffect(() => {
+        setSaved(null)
+        setInspectSaved(false)
+    }, [privateVisible, cfg.serverUrl, cfg.token])
     const [addOpen, setAddOpen] = useState(false)
     const [addPrefill, setAddPrefill] = useState<{ url?: string; title?: string } | undefined>(undefined)
-    // D143：?add 落地单点（bookmarklet / PWA 分享共用）——预填并打开添加弹窗；消费后清 query 防刷新重弹
+    // D143 / 任务书 E：?add 落地——`add=1` 打开空表单；否则预填 URL（bookmarklet / PWA）；消费后清 query
     useEffect(() => {
         if (!addParam) return
-        setAddPrefill({ url: addParam, ...(addTitleParam ? { title: addTitleParam } : {}) })
+        const openEmpty = addParam === '1' || addParam === 'true'
+        setAddPrefill(
+            openEmpty
+                ? undefined
+                : { url: addParam, ...(addTitleParam ? { title: addTitleParam } : {}) },
+        )
         setAddOpen(true)
         const raw = location.hash.replace(/^#/, '')
         const [path, query = ''] = raw.split('?')
@@ -1555,9 +1572,7 @@ export function Library() {
                     setBatchTarget('')
                     setBatchMoveOpen(true)
                 }}
-                onBatchArchive={() =>
-                    void batchPatch({ status: 'archived' }, n => `已归档 ${n} 条（软归档可恢复）`)
-                }
+                onBatchArchive={() => void batchPatch({ status: 'archived' }, n => `已归档 ${n} 条（软归档可恢复）`)}
                 onBatchDelete={() => setBatchDeleteOpen(true)}
                 onStatusChange={value => {
                     setStatusFilter(value)
@@ -1576,13 +1591,13 @@ export function Library() {
             <div className="mb-2 flex flex-wrap items-center gap-1.5 md:hidden">
                 <MobileChip
                     active={selected === 'all' && !searching}
-                    label="📚 全部书签"
+                    label={<><LibraryIcon aria-hidden className="inline-block size-4" /> 全部书签</>}
                     onClick={() => selectFolder('all')}
                 />
                 {inboxNode && (
                     <MobileChip
                         active={selected === inboxNode.id && !searching}
-                        label={inboxLabel(inboxNode.name)}
+                        label={<><Inbox aria-hidden className="inline-block size-4" /> {inboxLabel(inboxNode.name)}</>}
                         onClick={() => selectFolder(inboxNode.id)}
                     />
                 )}
@@ -1633,7 +1648,7 @@ export function Library() {
                             )}
                             onClick={() => selectFolder('all')}
                         >
-                            <span className="truncate">📚 全部书签</span>
+                            <span className="truncate"><LibraryIcon aria-hidden size={16} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 全部书签</span>
                             <span className="tabular ml-auto text-[11px] text-muted-foreground/60">{totalCount}</span>
                         </button>
                         {inboxNode && (
@@ -1663,7 +1678,7 @@ export function Library() {
                                     if (id) void moveBookmark(id, inboxNode.id)
                                 }}
                             >
-                                <span className="truncate">{inboxLabel(inboxNode.name)}</span>
+                                <span className="truncate"><Inbox aria-hidden className="inline-block size-4" /> {inboxLabel(inboxNode.name)}</span>
                                 <span className="tabular ml-auto text-[11px] opacity-70">{inboxNode.totalCount}</span>
                             </button>
                         )}
@@ -1742,6 +1757,69 @@ export function Library() {
 
                 {/* 右：书签列表（行卡，拖拽归位）；「重复」标签→重复组视图；版本历史激活→右栏整区切换为对应面板 */}
                 <div className="min-w-0">
+                    {saved && (!saved.is_private || privateVisible) && (
+                        <div
+                            data-saved-id={saved.id}
+                            className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-xs"
+                        >
+                            <span className="min-w-0 basis-full break-words sm:flex-1">
+                                {saved.title} ·{' '}
+                                {saved.folder_id === inboxNode?.id ? '收纳盒，等待归位' : folderPath(saved.folder_id)}
+                            </span>
+                            <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={async () => {
+                                    try {
+                                        const latest = await fetchers.bookmarkDetail(cfg, saved.id)
+                                        if (lastSaved.current !== saved) return
+                                        setSaved(latest)
+                                        setInspectSaved(true)
+                                    } catch {
+                                        toast.err('书签已不可见，请重新搜索')
+                                    }
+                                }}
+                            >
+                                在书签库查看
+                            </Button>
+                            <Button
+                                size="xs"
+                                onClick={async () => {
+                                    const tab = window.open('', '_blank')
+                                    if (!tab) return toast.err('请允许打开新标签页')
+                                    tab.opener = null
+                                    try {
+                                        const { url } = await fetchers.searchBookmarkUrl(cfg, saved.id)
+                                        if (
+                                            lastSaved.current !== saved ||
+                                            url !== saved.url_raw ||
+                                            !/^https?:\/\//i.test(url)
+                                        )
+                                            throw Error()
+                                        tab.location.replace(url)
+                                        void fetchers.recordBookmarkClick(cfg, saved.id)
+                                    } catch {
+                                        tab.close()
+                                        toast.err('书签已变化，请重新查看')
+                                    }
+                                }}
+                            >
+                                打开
+                            </Button>
+                            <Button size="xs" variant="ghost" aria-label="关闭收藏结果" onClick={() => setSaved(null)}>
+                                <X />
+                            </Button>
+                            <Dialog open={inspectSaved} onOpenChange={setInspectSaved}>
+                                <DialogContent>
+                                    <DialogHeader>
+                                        <DialogTitle>{saved.title}</DialogTitle>
+                                        <DialogDescription className="break-all">{saved.url_raw}</DialogDescription>
+                                    </DialogHeader>
+                                    <p className="text-sm">{folderPath(saved.folder_id)}</p>
+                                </DialogContent>
+                            </Dialog>
+                        </div>
+                    )}
                     {historyActive ? (
                         <HistorySection
                             key={String(privateVisible)}
@@ -1807,7 +1885,7 @@ export function Library() {
                                 <div>
                                     <EmptyState
                                         icon={
-                                            searching ? '🔍' : statusFilter === 'dead' ? '✨' : inboxView ? '📥' : '🌱'
+                                            searching ? <Search /> : statusFilter === 'dead' ? <CircleCheck /> : inboxView ? <Inbox /> : <LibraryIcon />
                                         }
                                         title={
                                             searching
@@ -2002,11 +2080,13 @@ export function Library() {
                 tree={tree}
                 defaultFolder={selected === 'all' ? undefined : selected}
                 initial={addPrefill}
-                onDone={text => {
+                onDone={({ text, bookmark }) => {
                     toast.ok(text)
-                    void loadPage()
                     loadTree()
                     refreshBadges()
+                    void loadPage()
+                    setInspectSaved(false)
+                    setSaved(bookmark.id && !bookmark.materialized ? bookmark : null)
                 }}
             />
         </PageScroll>

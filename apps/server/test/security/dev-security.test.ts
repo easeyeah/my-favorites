@@ -405,6 +405,8 @@ describe('DEV-04 出站网络防护', () => {
         const allow: FetchGuardConfig = { mode: 'selfhosted_allowlist', allowedCidrs: ['127.0.0.0/8'] }
         const res = await guardedFetch('http://127.0.0.1:31902/big', allow, {}, { maxBytes: 1024 })
         await expect(res.readBody(1024)).rejects.toBeInstanceOf(BodyTooLargeError)
+        const prefix = await guardedFetch('http://127.0.0.1:31902/big', allow)
+        expect((await prefix.readBody(1024, 'prefix')).toString()).toBe(big.slice(0, 1024))
         server.close()
     })
 

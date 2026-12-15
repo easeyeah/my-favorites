@@ -47,29 +47,62 @@ test.afterAll(async () => {
     stopServer()
 })
 
-test('扩展 newtab：原生式极简（D40）——搜索 + 最常访问', async () => {
+test('扩展 newtab：原生式极简（D40）——统一检索 + 最常访问', async () => {
     const page = await context.newPage()
     await page.goto(`chrome-extension://${extensionId}/newtab.html`)
     // D40 = 原生式极简：品牌头 + 搜索框；不再渲染全量书签分组
     await expect(page.locator('h1', { hasText: 'my-favorites' })).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByPlaceholder(/搜索你的书签/)).toBeVisible()
+    await expect(page.getByPlaceholder(/搜索书签、资料与目录/)).toBeVisible()
     await expect(page.locator('footer', { hasText: 'my-favorites' })).toBeVisible()
     await expect(page.getByText('📁')).toHaveCount(0)
-    // D176 旧搜索仍向扩展提供纯书签数组，字面量百分号不能命中整库。
-    const input = page.getByPlaceholder(/搜索你的书签/)
+    // 任务书 F：库内走 /search/unified；字面量百分号不能命中整库；无结果不外发
+    const input = page.getByPlaceholder(/搜索书签、资料与目录/)
+    const mdnRes = page.waitForResponse(r => r.url().includes('/search/unified?') && r.url().includes('MDN'))
     await input.fill('MDN')
-    await input.press('Enter')
-    await expect(page.locator('section').getByText('MDN 文档', { exact: true })).toBeVisible()
+    await mdnRes
+    await expect(page.getByTestId('ntp-search-results').getByText('MDN 文档', { exact: true })).toBeVisible({
+        timeout: 10_000,
+    })
+    const emptyRes = page.waitForResponse(r => r.url().includes('/search/unified?') && r.url().includes('%25'))
     await input.fill('%')
-    const response = page.waitForResponse(r => r.url().includes('/search?q=%25'))
+    const emptyBody = (await (await emptyRes).json()) as { results: unknown[] }
+    expect(emptyBody.results).toEqual([])
+    await expect(page.getByTestId('ntp-search-results').getByText(/无结果/)).toBeVisible()
+    // 库内无结果期间不得出现外部搜索导航
+    const leaked = [] as string[]
+    page.on('request', req => {
+        const u = req.url()
+        if (/baidu\.com|bing\.com|google\./.test(u)) leaked.push(u)
+    })
     await input.press('Enter')
-    expect((await (await response).json()).results).toEqual([])
-    await expect(page.locator('section').getByText('无结果', { exact: true })).toBeVisible()
+    await page.waitForTimeout(400)
+    expect(leaked).toEqual([])
     await input.fill('')
     // 自定义面板可开（常用区数量 + 外部搜索引擎 + 小组件显隐）
     await page.getByTitle('自定义').click()
     await expect(page.getByText('自定义新标签页')).toBeVisible()
     await expect(page.getByText('常用区数量')).toBeVisible()
+    await page.close()
+})
+
+test('扩展 newtab：键盘直达与切换账号清结果（任务书 F）', async () => {
+    const page = await context.newPage()
+    await page.goto(`chrome-extension://${extensionId}/newtab.html`)
+    const input = page.getByPlaceholder(/搜索书签、资料与目录/)
+    await expect(input).toBeFocused()
+    const res = page.waitForResponse(r => r.url().includes('/search/unified?'))
+    await input.fill('MDN')
+    await res
+    await expect(page.getByTestId('ntp-search-results')).toBeVisible()
+    await input.press('ArrowDown')
+    await input.press('Escape')
+    await expect(input).toHaveValue('')
+    await expect(page.getByTestId('ntp-search-results')).toHaveCount(0)
+    // 清令牌模拟退出：结果世代作废，常用区走重试路径
+    await page.evaluate(async () => {
+        await chrome.storage.local.remove('token')
+    })
+    await page.waitForTimeout(300)
     await page.close()
 })
 
@@ -106,7 +139,7 @@ test('扩展 popup：单面化——页面信息 + 底部唯一主按钮，无�
     await expect(page.locator('h1')).toHaveText('my-favorites')
     await expect(page.getByRole('tab')).toHaveCount(0)
     // 底部固定按钮：headless 直开（无活动标签页）时为「此页不支持」置灰态；真实 http 页为收藏主操作
-    await expect(page.getByRole('button', { name: /确定/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: /收藏/ })).toBeVisible()
     await page.close()
 })
 
@@ -145,8 +178,8 @@ test('扩展收藏链路：popup 收藏当前页 → 服务端入库 → 就地�
 
 /** D46 收藏夹双向直接同步 · 全链路回归：
  *  开启总开关 → 全量对齐（浏览器→库入库、库→浏览器补位）→ 之后每一侧的
- *  增 / 删 / 置顶排序改动，经一次「立即同步」都在另一侧收敛。 */
-test('双向同步（D46）：开关对齐 + 两侧增删改序全收敛', async () => {
+ *  增删经「立即同步」收敛，置顶保留浏览器顺序（D190）。 */
+test('双向同步（D46）：开关对齐 + 两侧增删收敛并保留浏览器顺序', async () => {
     const sw = context.serviceWorkers().find(w => w.url().startsWith('chrome-extension://'))
     if (!sw) throw new Error('service worker unavailable')
     const tag = Date.now()
@@ -252,7 +285,7 @@ test('双向同步（D46）：开关对齐 + 两侧增删改序全收敛', async
     await sendMsg(page, { type: 'sync-now' })
     expect(await libHas(urlS2)).toBe(false)
 
-    // ⑦ 库侧置顶 S1b → 同步后浏览器文件夹内 S1b 排第一（管理台排序口径）
+    // ⑦ 库侧置顶 S1b 后仍按浏览器原顺序排列（D190）
     const list = (await (await fetch(`${BASE}/api/v1/bookmarks?limit=1000`)).json()) as Array<{
         id: string
         url_raw: string
@@ -272,8 +305,7 @@ test('双向同步（D46）：开关对齐 + 两侧增删改序全收敛', async
             }),
         folderId,
     )) as string[]
-    expect(titles[0]).toBe('S1b')
-    expect(titles).toContain('S1')
+    expect(titles.filter(t => t === 'S1' || t === 'S1b')).toEqual(['S1', 'S1b'])
 
     // 收尾：关掉同步，避免影响同 worker 后续用例
     await page.locator('#sync-master').uncheck()

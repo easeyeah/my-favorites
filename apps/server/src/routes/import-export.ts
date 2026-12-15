@@ -116,9 +116,14 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         }
         let imported = 0
         let skippedDuplicate = 0
+        let skippedInvalid = 0
         for (const item of normalized) {
             const canon = canonicalizeUrl(item.url)
-            if (!canon || store.findByCanonical(canon.canonical)) {
+            if (!canon) {
+                skippedInvalid++
+                continue
+            }
+            if (store.findByCanonical(canon.canonical)) {
                 skippedDuplicate++
                 continue
             }
@@ -133,7 +138,12 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             })
             imported++
         }
-        const result = { imported, skipped_duplicate: skippedDuplicate, total: scoped.length }
+        const result = {
+            imported,
+            skipped_duplicate: skippedDuplicate,
+            skipped_invalid: skippedInvalid,
+            total: scoped.length,
+        }
         store.saveIdempotent(key, result)
         return c.json(result)
     })

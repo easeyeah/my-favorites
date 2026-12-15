@@ -13,6 +13,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+    CircleCheck,
+    Camera,
     CheckCircle2,
     Copy,
     History,
@@ -42,7 +44,7 @@ import {
 import { useShell } from '@/components/layout'
 import { OrganizeVersionDetailDialog } from '@/components/organize-version-detail'
 import { useServerChanges } from '@/lib/events'
-import { VERSION_UNDO_HINT, versionHeadline } from '@/lib/organize-version-copy'
+import { VERSION_UNDO_HINT, versionFolderLabel, versionHeadline } from '@/lib/organize-version-copy'
 import {
     ApiError,
     apiCall,
@@ -152,7 +154,7 @@ export function CheckupSection({
             const t = task!
             toast.ok(
                 t.dead === 0 && t.suspect === 0
-                    ? `检测完成：${t.checked} 条全部正常 🎉`
+                    ? `检测完成：${t.checked} 条全部正常`
                     : `检测完成：失效 ${t.dead}、疑似 ${t.suspect}（已在下方标注）`,
             )
         } else if (status === 'stopped') {
@@ -249,7 +251,7 @@ export function CheckupSection({
     const copySummary = () => {
         if (!summary) return
         const lines = [
-            `🩺 my-favorites 维护摘要（${new Date().toLocaleDateString('zh-CN')}）`,
+            `my-favorites 维护摘要（${new Date().toLocaleDateString('zh-CN')}）`,
             `确认失效 ${dead} 条 · 疑似失效 ${suspect} 条（反爬 / 限流 / 登录墙拦截，仅标注）`,
             lastCheck ? `最近一次检测 ${fmtDate(lastCheck.at)}，共检 ${lastCheck.checked} 条` : '尚未检测过',
         ]
@@ -371,7 +373,7 @@ export function CheckupSection({
                 <div className="rounded-xl border border-dashed p-3 text-xs">
                     <div className="flex items-center justify-between gap-2">
                         <span className="font-medium">
-                            🗄 归档建议清单（{archiveCandidates.length}）——两年前收藏，没有自动执行
+                            <Archive aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 归档建议清单（{archiveCandidates.length}）——两年前收藏，没有自动执行
                         </span>
                         <Btn
                             className="h-6 gap-1 px-2 text-[11px]"
@@ -386,7 +388,7 @@ export function CheckupSection({
                             <li key={c.id} className="flex items-center justify-between gap-2 py-1.5">
                                 <span className="min-w-0 flex-1 truncate">
                                     {c.title}
-                                    {c.hasSnapshot && <span className="text-primary ml-1.5 text-[10px]">📸</span>}
+                                    {c.hasSnapshot && <span className="text-primary ml-1.5 text-[10px]"><Camera aria-hidden size={13} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /></span>}
                                 </span>
                                 <span className="text-muted-foreground shrink-0 text-[10px]">
                                     {c.added_at.slice(0, 10)} 收藏
@@ -469,7 +471,7 @@ export function DupSection() {
         return (
             <div className="mb-4">
                 <EmptyState
-                    icon="⚠️"
+                    icon={<TriangleAlert aria-hidden />}
                     title="重复书签加载失败"
                     hint={loadError}
                     action={
@@ -495,7 +497,7 @@ export function DupSection() {
     if (groups.length === 0 && !busy) {
         return (
             <div className="mb-4">
-                <EmptyState icon="✨" title="没有重复书签" hint="检测出重复的书签会出现在这里" />
+                <EmptyState icon={<CircleCheck aria-hidden />} title="没有重复书签" hint="检测出重复的书签会出现在这里" />
             </div>
         )
     }
@@ -704,7 +706,7 @@ export function SensitiveSection({
                 onApplied()
             } else {
                 setResult(null)
-                tidyNotify.ok('未发现需要旁路的敏感内容 ✅')
+                tidyNotify.ok('未发现需要旁路的敏感内容')
             }
             refreshBadges()
             window.dispatchEvent(new Event('mf:versions-changed'))
@@ -960,7 +962,7 @@ export function HistorySection({
                                         <p className="text-muted-foreground mt-1 truncate text-xs">
                                             {v.sample.title}
                                             {v.sample.fromLabel && v.sample.toLabel
-                                                ? ` · ${v.sample.fromLabel} → ${v.sample.toLabel}`
+                                                ? ` · ${versionFolderLabel(v.sample.fromLabel)} → ${versionFolderLabel(v.sample.toLabel)}`
                                                 : ''}
                                         </p>
                                     )}

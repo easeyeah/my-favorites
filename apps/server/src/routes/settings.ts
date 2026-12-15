@@ -13,6 +13,16 @@ import {
     ORGANIZE_CATEGORY_COUNT_MIN,
 } from '../services/organize/organize-task-plan'
 import { clientKeyOf, type RouteContext } from './context'
+import {
+    CNY_PER_USD,
+    listActiveWindowRuleLabels,
+    microsToUsd,
+    priceCatalogStatus,
+    refreshPriceCatalog,
+    resolvePriceBand,
+    usdToCny,
+} from '../services/ai-pricing'
+import { recordLlmUsageEvent } from '../services/ai-usage'
 
 /** D134：生产未配 MF_SECRET_KEY 的保存失败 → 统一可解释响应（Provider Key 与 hook secret 共用） */
 function secretKeyErrorBody(err: unknown): { error: string; hint: string } | null {
@@ -80,12 +90,49 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
                 baseUrl: body.baseUrl,
                 apiKey: body.apiKey ?? null,
                 model: body.model ?? 'default',
+                purpose: 'other',
+                onUsage: e => recordLlmUsageEvent(store, e),
             })
             const content = await client.chat([{ role: 'user', content: 'ping' }], { timeoutMs: 10_000 })
             return c.json({ ok: true, sample: content.slice(0, 80) })
         } catch (err) {
             return c.json({ ok: false, error: String(err).slice(0, 200) })
         }
+    })
+
+    // ---------- D192 AI 用量报表 ----------
+    api.get('/settings/ai-usage', c => {
+        const raw = (c.req.query('range') ?? '7d') as string
+        const range = raw === 'today' || raw === '30d' || raw === '7d' ? raw : '7d'
+        const report = store.aiUsageReport(range)
+        const catalog = priceCatalogStatus()
+        const mapCost = (micros: number | null) => {
+            const usd = microsToUsd(micros)
+            return { costUsd: usd, costCny: usdToCny(usd) }
+        }
+        const nowBand = resolvePriceBand('deepseek-chat')
+        return c.json({
+            range,
+            cnyPerUsd: CNY_PER_USD,
+            summary: {
+                ...report.summary,
+                ...mapCost(report.summary.costUsdMicros),
+            },
+            byModel: report.byModel.map(r => ({ ...r, ...mapCost(r.costUsdMicros) })),
+            byDay: report.byDay.map(r => ({ ...r, ...mapCost(r.costUsdMicros) })),
+            priceCatalog: catalog,
+            timeWindows: {
+                rules: listActiveWindowRuleLabels(),
+                /** 示例：当前上海时间下 DeepSeek 处于高峰还是空闲（便于用户对照） */
+                deepseekNow: nowBand.band,
+                note: '智谱按量 API 无时段价；DeepSeek / 百炼千问按上海时区规则自动乘算。',
+            },
+        })
+    })
+
+    api.post('/settings/ai-usage/prices/refresh', async c => {
+        const catalog = await refreshPriceCatalog(true)
+        return c.json({ ok: true, priceCatalog: catalog })
     })
 
     // 拉取供应商在线模型列表（OpenAI 兼容 GET /models；Anthropic 走自有端点与协议头）

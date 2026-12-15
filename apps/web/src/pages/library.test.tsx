@@ -103,7 +103,7 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
             { timeout: 5000 },
         )
         // 回「全部」再切「重复」：标题组合仍是单分隔符（「 · 重复 · 按重复分组」是既有组合，锁不出现双分隔符）
-        fireEvent.click(screen.getAllByRole('button', { name: '📚 全部书签' })[0]!)
+        fireEvent.click(screen.getAllByRole('button', { name: '全部书签' })[0]!)
         await waitFor(() => expect(screen.getByText('全部书签 · 38 条')).toBeInTheDocument(), { timeout: 5000 })
         fireEvent.click(screen.getAllByRole('button', { name: '重复' })[0]!)
         await waitFor(() => expect(screen.getByText(/按重复分组/)).toBeInTheDocument(), { timeout: 5000 })
@@ -166,7 +166,7 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
 
         // ④ 重开面板 → 版本历史 → 两个互斥面板之间也正确切换（synonym 让位给历史）
         // （步骤①选中的目录与步骤③的失效筛选都不随面板切换重置——两个 chip 各点一次回到基线）
-        fireEvent.click(screen.getAllByRole('button', { name: '📚 全部书签' })[0]!)
+        fireEvent.click(screen.getAllByRole('button', { name: '全部书签' })[0]!)
         fireEvent.click(screen.getAllByRole('button', { name: /^全部$/ })[0]!)
         await waitFor(() => expect(screen.getByText('全部书签 · 38 条')).toBeInTheDocument(), { timeout: 5000 })
         fireEvent.click(screen.getByRole('button', { name: /发现 1 组疑似重复分类/ }))

@@ -38,14 +38,36 @@ export const maintenanceMethods = {
      *  - events：产品埋点，保 90 天；
      *  - idempotency：导入幂等缓存，保 7 天；
      *  - audit_log：保最近 1000 条。
+     *  - ai_usage_event：保最近 5000 条（D192）。
      * 幂等可重跑：调用点 = 启动一次 + startScheduler 每日一次。
      */
-    pruneRetention(this: Store): { changes: number; events: number; idempotency: number; audit: number; rejects: number } {
+    pruneRetention(this: Store): {
+        changes: number
+        events: number
+        idempotency: number
+        audit: number
+        rejects: number
+        aiUsage: number
+    } {
         const count = (sql: string, ...args: Array<string | number>): number => {
             const r = this.db.prepare(sql).run(...args)
             return Number(r.changes)
         }
         const daysAgo = (d: number): string => new Date(Date.now() - d * 86400_000).toISOString()
+        // ai_usage 无自增 id：按 created_at 裁到保留窗口内最新 5000 条之外
+        let aiUsage = 0
+        try {
+            const cut = this.db
+                .prepare(
+                    `SELECT created_at FROM ai_usage_event ORDER BY created_at DESC LIMIT 1 OFFSET 4999`,
+                )
+                .get() as { created_at: string } | undefined
+            if (cut?.created_at) {
+                aiUsage = count('DELETE FROM ai_usage_event WHERE created_at < ?', cut.created_at)
+            }
+        } catch {
+            aiUsage = 0
+        }
         return {
             changes: count('DELETE FROM changes WHERE created_at < ?', daysAgo(14)),
             events: count('DELETE FROM events WHERE created_at < ?', daysAgo(90)),
@@ -53,6 +75,7 @@ export const maintenanceMethods = {
             // D123 拒收负缓存：90 天（与 events 同档）——超过窗口重发一次可接受，缓存不是事实源
             rejects: count('DELETE FROM llm_reject_cache WHERE created_at < ?', daysAgo(90)),
             audit: count('DELETE FROM audit_log WHERE id <= (SELECT MAX(id) - 1000 FROM audit_log)'),
+            aiUsage,
         }
     },
 

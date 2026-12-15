@@ -1,4 +1,4 @@
-import { PRIVATE_FOLDER_NAME, canonicalizeUrl, classifyByRules, matchCategoryFolderGlobally, matchFolderByCodePrefix, rulePathOf } from '@mf/shared'
+import { PRIVATE_FOLDER_NAME, canonicalizeUrl, AUTO_MOVE_CONFIDENCE, classifyByRules, matchCategoryFolderGlobally, matchFolderByCodePrefix, rulePathOf } from '@mf/shared'
 import { type OrganizeTaskItemRow, type OrganizeTaskRow } from '../../db/store'
 import { type FolderNode, type ItemPlan, type PlanOutcome, type PlanHost } from './plan-contract'
 import { fail, keep } from './plan-helpers'
@@ -32,7 +32,7 @@ export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: Organ
         }
         const parsed = canonicalizeUrl(bm.url_canonical)
         const rule = parsed ? classifyByRules(parsed.registrableDomain, bm.title) : null
-        if (!rule || rule.source !== 'domain_map') {
+        if (!rule || rule.confidence < AUTO_MOVE_CONFIDENCE) {
             // D97 二阶段：规则未命中 → 原型 margin 直出（负例降级在 classify 内），否则保持原位
             const verdict = host.protoClassify?.(it.bookmark_id)
             if (verdict?.direct && verdict.top[0] && bm.folder_id !== verdict.top[0].folderId) {

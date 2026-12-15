@@ -442,6 +442,7 @@ function harness() {
                 })),
             }
         }
+        if (url === '/sync/order') return { changed: true }
         if (url.startsWith('/sync/pull')) {
             const items = controls.pull.splice(0)
             return { items, cursor: 10 }
@@ -683,7 +684,7 @@ describe('同步执行器 · 身份恢复与故障可观测（无构建/无真�
         expect(h.batches).toEqual([])
     })
 
-    it('普通tick也保护待处理目录整棵子树，pull及resort不覆盖其未决书签', async () => {
+    it('普通tick也保护待处理目录整棵子树，pull不覆盖其未决书签', async () => {
         const h = uniqueHarness()
         const pending: OutOp = {
             opId: 'ordinary-create',

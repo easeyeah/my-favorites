@@ -135,6 +135,105 @@ export function handleSettings(method: string, path: string, seg: string[], ctx:
         return { ok: true, sample: '（演示模式）你好，模型连接正常。' }
     }
 
+    // D192 用量报表（演示假数据）
+    if (method === 'GET' && path === '/settings/ai-usage') {
+        const range = ctx.query.get('range') || '7d'
+        return {
+            range: range === 'today' || range === '30d' ? range : '7d',
+            cnyPerUsd: 7.2,
+            summary: {
+                calls: 42,
+                promptTokens: 128_400,
+                completionTokens: 36_200,
+                totalTokens: 164_600,
+                costUsdMicros: 48_600,
+                costUsd: 0.0486,
+                costCny: 0.35,
+                pricedCalls: 40,
+                unpricedCalls: 2,
+                peakCalls: 18,
+                offpeakCalls: 22,
+            },
+            byModel: [
+                {
+                    model: 'deepseek-chat',
+                    calls: 28,
+                    promptTokens: 90_000,
+                    completionTokens: 24_000,
+                    totalTokens: 114_000,
+                    costUsdMicros: 32_000,
+                    costUsd: 0.032,
+                    costCny: 0.23,
+                    priceSource: 'seed',
+                    peakCalls: 10,
+                    offpeakCalls: 18,
+                },
+                {
+                    model: 'qwen-plus',
+                    calls: 12,
+                    promptTokens: 36_000,
+                    completionTokens: 11_000,
+                    totalTokens: 47_000,
+                    costUsdMicros: 16_600,
+                    costUsd: 0.0166,
+                    costCny: 0.12,
+                    priceSource: 'seed',
+                    peakCalls: 8,
+                    offpeakCalls: 4,
+                },
+                {
+                    model: 'custom-local',
+                    calls: 2,
+                    promptTokens: 2400,
+                    completionTokens: 1200,
+                    totalTokens: 3600,
+                    costUsdMicros: null,
+                    costUsd: null,
+                    costCny: null,
+                    priceSource: null,
+                    peakCalls: 0,
+                    offpeakCalls: 0,
+                },
+            ],
+            byDay: Array.from({ length: 12 }, (_, i) => {
+                const d = new Date()
+                d.setDate(d.getDate() - i)
+                const day = d.toISOString().slice(0, 10)
+                const calls = 2 + ((i * 3) % 5)
+                return {
+                    day,
+                    calls,
+                    promptTokens: calls * 2800,
+                    completionTokens: calls * 800,
+                    totalTokens: calls * 3600,
+                    costUsdMicros: calls * 900,
+                    costUsd: (calls * 900) / 1_000_000,
+                    costCny: Math.round(((calls * 900) / 1_000_000) * 7.2 * 100) / 100,
+                }
+            }),
+            priceCatalog: {
+                syncedAt: new Date().toISOString(),
+                source: 'seed',
+                modelCount: 18,
+            },
+            timeWindows: {
+                rules: [
+                    'DeepSeek：工作日 9–12 / 14–18 高峰，其余空闲（半价；节假日全天空闲）',
+                    '百炼千问：22:00–08:00 错峰约 4 折（限时活动口径，以账单为准）',
+                ],
+                deepseekNow: 'offpeak',
+                note: '智谱按量 API 无时段价；DeepSeek / 百炼千问按上海时区规则自动乘算。',
+            },
+        }
+    }
+
+    if (method === 'POST' && path === '/settings/ai-usage/prices/refresh') {
+        return {
+            ok: true,
+            priceCatalog: { syncedAt: new Date().toISOString(), source: 'seed', modelCount: 18 },
+        }
+    }
+
     if (method === 'POST' && path === '/privacy/rules') {
         const body = (ctx.body ?? {}) as { add?: string[]; remove?: string[] }
         if (body.add) db.privacy = [...new Set([...db.privacy, ...body.add])]

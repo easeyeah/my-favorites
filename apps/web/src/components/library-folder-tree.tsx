@@ -3,7 +3,7 @@
  * 递归呈现组件；状态与 handler 仍在 Library（D82 阻塞判定读 creating/renaming/folderCtx），
  * 经 ctx 单 bundle 传入——不做散 prop 透传。
  */
-import { Folder, FolderOpen, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, Folder, FolderOpen, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { InlineInput, FolderMoveIcon } from '@/components/library-controls'
 import type { FolderTreeNode } from '@/lib/api'
@@ -89,10 +89,12 @@ export function FolderTreeRow({
                     'flex w-4 shrink-0 justify-center text-[10px] text-muted-foreground',
                     !hasKids && 'invisible',
                 )}
+                aria-label={isOpen ? '折叠目录' : '展开目录'}
+                aria-expanded={isOpen}
                 onClick={() => toggle(folder.id)}
                 tabIndex={-1}
             >
-                {isOpen ? '▾' : '▸'}
+                <ChevronRight aria-hidden className={cn('size-3.5', isOpen && 'rotate-90')} />
             </button>
             {renaming?.id === folder.id ? (
                 <InlineInput

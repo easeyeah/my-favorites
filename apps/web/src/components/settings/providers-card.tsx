@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
-import { Loader2, Plug, Plus } from 'lucide-react'
+import { ExternalLink, Loader2, Plug, Plus } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -27,7 +27,7 @@ const PURPOSES: Array<{
         label: 'Embedding（聚类 / 语义检索前置）',
         short: 'Embedding',
         desc: '语义检索所需的向量编码',
-        hint: '⚠️ 必须用专门的 embedding 模型，不能复用对话模型',
+        hint: '必须用专门的 embedding 模型，不能复用对话模型',
     },
 ]
 
@@ -447,7 +447,7 @@ export function ProvidersCard() {
                                     target="_blank"
                                     rel="noreferrer"
                                 >
-                                    ↗ 前往获取 API Key（{preset.name}）
+                                    <ExternalLink aria-hidden size={13} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 前往获取 API Key（{preset.name}）
                                 </a>
                             )}
                         </div>

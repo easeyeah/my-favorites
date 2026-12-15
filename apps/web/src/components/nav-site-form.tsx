@@ -4,6 +4,7 @@
  * D170：「公开范围」= 全部目录（默认，只挑不公开的）/ 指定目录 两种模式，目录经「选择目录」弹窗挑选——
  * 不再把全量目录平铺成胶囊（真实库上百个目录没人愿意用）。
  */
+import { navTemplates, type NavTemplate } from '@mf/shared'
 import { useState, type ReactNode } from 'react'
 import {
     Check,
@@ -67,13 +68,6 @@ const SCOPE_MODES = [
     { id: 'all', name: '全部目录' },
     { id: 'custom', name: '指定目录' },
 ] as const
-
-const TEMPLATES: Array<{ id: string; name: string; note: string }> = [
-    { id: 'grid', name: '经典宫格', note: '分组宫格卡片，最像浏览器主页' },
-    { id: 'list', name: '极简清单', note: '单列清单，信息密度最高' },
-    { id: 'cards', name: '卡片瀑布流', note: '大卡片，摘要更完整' },
-    { id: 'home', name: '个人主页', note: '问候 + 时钟 + 常用磁贴' },
-]
 
 export interface NavSiteFormProps {
     /** 可选的目录（收纳盒以外，含空目录）；树是扁平的，带 parent_id */
@@ -224,9 +218,9 @@ export function NavSiteForm(props: NavSiteFormProps) {
             <section className="bg-muted/40 space-y-4 rounded-xl p-4">
                 <SectionTitle>外观</SectionTitle>
                 <div>
-                    <p className="text-muted-foreground mb-1.5 text-xs">模板</p>
+                    <p className="text-muted-foreground mb-1.5 text-xs">模板<span className="ml-2">{navTemplates.find(t => t.id === template)?.note}</span></p>
                     <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                        {TEMPLATES.map(t => (
+                        {navTemplates.map(t => (
                             <button
                                 key={t.id}
                                 onClick={() => onTemplate(t.id)}
@@ -234,7 +228,7 @@ export function NavSiteForm(props: NavSiteFormProps) {
                                 aria-pressed={template === t.id}
                                 className={cn(
                                     'overflow-hidden rounded-xl text-left transition-colors',
-                                    template === t.id ? 'bg-muted' : 'hover:bg-accent/50',
+                                    template === t.id ? 'bg-primary/5 text-primary ring-2 ring-primary' : 'bg-background hover:bg-accent/50',
                                 )}
                             >
                                 <TemplateThumb id={t.id} />
@@ -383,7 +377,7 @@ export function NavSiteForm(props: NavSiteFormProps) {
                                         label="顶部常用大卡行"
                                     />
                                 </Row>
-                                <Row label="书签摘要" hint="卡片下显示一行摘要">
+                                <Row label="书签摘要" hint="清单、个人主页与星轨桌面不显示摘要">
                                     <Switch
                                         checked={config.showSummary}
                                         onChange={v => patch('showSummary', v)}
@@ -598,7 +592,7 @@ function ScopeSummary({ preview }: { preview: NavScopePreview | 'loading' | 'err
                     <>
                         将公开 <span className="text-foreground font-medium">{preview.itemCount.toLocaleString('zh-CN')}</span> 项书签
                         {' · '}
-                        {preview.groupCount} 个分组
+                        {preview.groupCount} 个分组 · 保留公开目录层级
                     </>
                 )}
             </p>
@@ -641,43 +635,50 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
     )
 }
 
-/** 模板缩略图（纯 CSS 示意；统一高度——四个并排时名称行才对齐） */
-function TemplateThumb({ id }: { id: string }) {
-    const box = 'rounded bg-border/70'
+/** 缩略图按版式示意搜索、目录和站点在桌面上的相对位置。 */
+function TemplateThumb({ id }: { id: NavTemplate }) {
+    const rail = id === 'grid'
+    const side = id === 'orbit' ? 50 : rail ? 26 : 0
+    const x = side ? side + 6 : 0
+    const cols = { grid: 4, home: 4, list: 1, cards: 5, coast: 4, journal: 2, board: 3, orbit: 5 }[id]
+    const rows = id === 'board' ? 1 : id === 'cards' ? 4 : id === 'list' || id === 'orbit' ? 3 : 2
+    const top = { grid: 30, home: 40, list: 16, cards: 15, coast: 34, journal: 30, board: 15, orbit: 0 }[id]
+    const w = (160 - x + 4) / cols
+    const h = (64 - top + 4) / rows
     return (
-        <div className="bg-accent/60 flex h-14 items-center px-2.5">
-            {id === 'list' && (
-                <div className="w-full space-y-1">
-                    <div className={cn(box, 'h-2 w-full')} />
-                    <div className={cn(box, 'h-2 w-5/6')} />
-                    <div className={cn(box, 'h-2 w-full')} />
-                </div>
-            )}
-            {id === 'cards' && (
-                <div className="grid w-full grid-cols-2 gap-1.5">
-                    <div className={cn(box, 'h-3.5')} />
-                    <div className={cn(box, 'h-3.5')} />
-                    <div className={cn(box, 'h-3.5')} />
-                    <div className={cn(box, 'h-3.5')} />
-                </div>
-            )}
+        <svg viewBox="0 0 160 64" aria-hidden="true" fill="currentColor" className="mt-2 h-16 w-full px-2 opacity-75">
+            {id === 'list' && <rect x="132" width="28" height="64" rx="3" opacity=".22" />}
             {id === 'home' && (
-                <div className="grid w-full grid-cols-[1fr_2fr] items-center gap-1.5">
-                    <div className={cn(box, 'h-8')} />
-                    <div className="space-y-1">
-                        <div className={cn(box, 'h-2.5 w-full')} />
-                        <div className={cn(box, 'h-2.5 w-4/5')} />
-                        <div className={cn(box, 'h-2.5 w-3/5')} />
-                    </div>
-                </div>
+                <g>
+                    <text x="80" y="14" textAnchor="middle" fontSize="15" fontWeight="bold" opacity=".8">10:08</text>
+                    <rect x="37" y="18" width="86" height="5" rx="2.5" opacity=".4" />
+                    {Array.from({ length: 8 }, (_, i) => <circle key={i} cx={24 + 16 * i} cy="31" r="4" opacity=".32" />)}
+                </g>
             )}
-            {id === 'grid' && (
-                <div className="grid w-full grid-cols-4 gap-1.5">
-                    {Array.from({ length: 8 }).map((_, i) => (
-                        <div key={i} className={cn(box, 'h-2.5')} />
-                    ))}
-                </div>
+            {side > 0 && <rect width={side} height="64" rx="4" opacity=".22" />}
+            {id === 'home' ? null : id === 'orbit' ? (
+                <g><circle cx="25" cy="22" r="12" opacity=".7" /><rect x="5" y="41" width="40" height="6" rx="3" /></g>
+            ) : (
+                <g>
+                    <rect x={x} width={id === 'list' ? 126 : 160 - x} height={top - 6} rx="3" opacity=".24" />
+                    <rect x={id === 'journal' ? 6 : x + (160 - x) / 4} y={(top - 11) / 2} width={(160 - x) / 2} height="5" rx="2.5" opacity=".7" />
+                    {id === 'journal' && <circle cx="134" cy="12" r="10" opacity=".55" />}
+                </g>
             )}
-        </div>
+            {id === 'grid' && <rect x="42" y="20" width="108" height="7" rx="3" opacity=".36" />}
+            {Array.from({ length: cols * rows }, (_, i) => {
+                return (
+                    <g key={i} transform={`translate(${x + (i % cols) * w} ${top + Math.floor(i / cols) * h})`}>
+                        {id === 'cards' ? (
+                            <g opacity={i % cols === 0 ? '.75' : '.45'}>
+                                <circle cx="4" cy="4" r="3" />
+                                <rect x="10" y="2" width={w - 16} height="4" rx="2" />
+                            </g>
+                        ) : <rect width={id === 'list' ? 126 : w - 4} height={h - 4} rx="3" opacity=".16" />}
+                        {id === 'board' && [6, 16, 26, 36].map(y => <rect key={y} x="5" y={y} width={w - 15} height="4" rx="2" opacity=".4" />)}
+                    </g>
+                )
+            })}
+        </svg>
     )
 }

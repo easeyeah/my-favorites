@@ -21,6 +21,7 @@ let dataDir = ''
 let slug = ''
 
 interface SiteDetail {
+    template: string
     revision: number
     itemCount: number
     config: { themeColor?: string; themeMode?: string }
@@ -252,6 +253,29 @@ test.describe.serial('导航站设置页（真服务端）', () => {
         expect((await detailOf()).revision).toBe(custom.revision)
         expect(await publicHtml()).toContain('data-theme="dark"')
         await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+        await page.close()
+    })
+
+    test('D187 · 八版式逐一预览、保存和回显，发布范围和凭证版本不变', async () => {
+        const page = await openPage()
+        const initial = await detailOf()
+        for (const [id, name] of Object.entries({
+            list: '极简清单', cards: '书签速查', home: '个人主页', grid: '经典宫格',
+            coast: '海岸灯塔', journal: '纸上杂志', board: '效率看板', orbit: '星轨桌面',
+        })) {
+            const before = await detailOf()
+            const button = page.getByRole('button', { name, exact: true })
+            await button.click()
+            const preview = await previewHtml(page)
+            expect(preview).toContain(`data-template="${id}"`)
+            expect((await detailOf()).template).toBe(before.template)
+            await page.getByRole('button', { name: '保存', exact: true }).click()
+            await expect.poll(async () => (await detailOf()).template).toBe(id)
+            expect(await publicHtml()).toContain(`data-template="${id}"`)
+            await page.reload()
+            await expect(button).toHaveAttribute('aria-pressed', 'true')
+            expect(await detailOf()).toMatchObject({ revision: initial.revision, scope: initial.scope })
+        }
         await page.close()
     })
 })

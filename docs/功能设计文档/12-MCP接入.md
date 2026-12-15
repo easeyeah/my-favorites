@@ -20,7 +20,7 @@
 | 端 | 入口 | 代码锚点 |
 |---|---|---|
 | AI 客户端 | `POST /api/v1/mcp`（JSON-RPC 2.0，Bearer 鉴权随 `/api/v1`） | `apps/server/src/routes/materials.ts` `api.post("/mcp")` → `services/materials/mcp.ts` `handleMcpRequest` |
-| 管理台 | 设置 →「MCP 接入」分区（`#settings/mcp`）：端点复制 / 六工具说明 / 鉴权说明 / 接入步骤 / 复制配置示例 / 隐私说明一行 | `apps/web/src/components/settings/mcp-card.tsx` `McpCard`（D66 从资料页底部迁入设置页；D143 工具扩为六个） |
+| 管理台 | 能力 →「MCP 接入」分区（`#capabilities/mcp`，D191；旧 `#settings/mcp` 自动跳转）：端点复制 / 六工具说明 / 鉴权说明 / 接入步骤 / 复制配置示例 / 隐私说明一行 | `apps/web/src/components/settings/mcp-card.tsx` `McpCard`（D66 从资料页底部迁入；D143 工具扩为六个） |
 
 ### 1.3 功能点清单与状态
 
@@ -169,5 +169,5 @@
 | `apps/server/src/routes/materials.ts` | `api.post("/mcp")` 路由注册（鉴权由 `/api/v1` 中间件前置） |
 | `apps/server/src/version.ts` | `SERVER_VERSION`（`serverInfo.version`） |
 | `apps/server/src/security/security.ts` | `mountSecurity` / `mountTokenAuth`（Bearer 门槛与 dev 开放模式） |
-| `apps/web/src/pages/settings.tsx` | `McpCard`（`#settings/mcp` 分区：端点/工具/鉴权/步骤/配置示例/隐私说明） |
+| `apps/web/src/pages/capabilities.tsx` | `McpCard`（`#capabilities/mcp`：端点/工具/鉴权/步骤/配置示例/隐私说明） |
 | `apps/server/src/db/store.ts` | `listMaterials` / `countMaterials` / `getMaterial`（MCP 消费的只读查询） |

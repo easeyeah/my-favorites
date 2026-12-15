@@ -1,18 +1,40 @@
 /**
- * 脱敏评测样本库（TASK-02，2026-11-17）
+ * 脱敏评测样本库（TASK-02，2026-11-17；任务书 D 2026-12-15 扩充）
  *
- * 用途：QA-1 确定性回归与 QA-2 真实模型质量抽查的统一输入。
- * 原则（开发工作单 TASK-02）：
+ * 用途：QA-1 确定性回归与 QA-2 真实模型质量抽查的统一输入；Card D 固定答案与跨入口对照。
+ * 原则：
  *  - 全部样本为合成或脱敏数据，不含真实隐私正文、凭据、密钥、令牌；
- *  - 分类样本允许多个合理答案（acceptableCategories）；
+ *  - 分类样本允许多个合理答案（acceptableCategories）；禁止按 URL 写特判；
  *  - 搜索样本记录"想找什么"与"目标链接"；
  *  - 安全与一致性样本结果唯一、确定；
- *  - 覆盖：同域不同主题 / 多级目录 / 同名目录 / 中英长无标题 / hash 路由 /
- *          业务参数 / 相似 URL / 登录页 / 内网页 / 隐私域 / 正文提取失败 /
+ *  - 覆盖：同域不同主题 / 多级目录 / 同名目录 / 编号目录 / 同义目录 /
+ *          已有目录优先开关 / 低置信 / 站点与文章 / 敏感与隐私 / 无正文 / 模型超时 /
+ *          中英长无标题 / hash 路由 / 业务参数 / 相似 URL / 登录页 / 内网页 /
  *          重复事件 / 断网重试 / SW 重启 / 过期提案 / 关联快照恢复。
+ *  - split：debug = 调试集（可迭代修错）；holdout = 独立复核集（修完后原样重跑，禁按结果改答案）。
  */
 
 // ---------- 分类样本（允许多个合理答案） ----------
+
+export type ClassifySplit = 'debug' | 'holdout'
+
+export type ClassifyTag =
+    | 'same_domain'
+    | 'numbered_folder'
+    | 'synonym_folder'
+    | 'nested_samename'
+    | 'prefer_existing_on'
+    | 'prefer_existing_off'
+    | 'low_confidence'
+    | 'site_vs_article'
+    | 'sensitive'
+    | 'privacy'
+    | 'no_content'
+    | 'model_timeout'
+    | 'user_specified'
+    | 'material'
+    | 'zh'
+    | 'en'
 
 export interface ClassifySample {
     id: string
@@ -22,9 +44,27 @@ export interface ClassifySample {
     folderPath: string[]
     /** 可用摘要（模拟 L1/L2 内容信号；缺省 = "仅按标题/URL 判断"场景） */
     contentSummary?: string
-    /** 多个合理答案（评测时命中任一即算正确） */
+    /** 多个合理答案（评测时命中任一即算正确；末段名口径） */
     acceptableCategories: string[]
-    /** 覆盖维度说明 */
+    /** 可接受的完整落点路径（有则优先于单段类目比对） */
+    acceptableFolderPaths?: string[][]
+    /** 评测用种子目录树（编号前缀 / 同义 / 多层同名）；空 = 用脚本默认夹具 */
+    seedFolders?: string[][]
+    /** 是否允许新建目录（false = 只能落到已有目录或未归类/留盒） */
+    allowCreateFolder?: boolean
+    /** 是否允许转资料（false = 必须保留为书签） */
+    allowMaterialize?: boolean
+    /** 整理「已有目录优先」偏好（缺省 = 入口默认） */
+    preferExistingDirs?: boolean
+    /** 用户已明确指定目录——跨入口不得改写 */
+    userSpecifiedFolder?: string
+    /** 隐私/敏感：列出禁止的出站动作（call_model / server_fetch / upload_content 等） */
+    forbidActions?: Array<'call_model' | 'server_fetch' | 'upload_content' | 'read_content' | 'snapshot'>
+    /** 调试集 / 独立复核集 */
+    split?: ClassifySplit
+    /** 覆盖维度标签（统计与筛选） */
+    tags?: ClassifyTag[]
+    /** 覆盖维度说明；文字证据写在这里供人工复核 */
     notes?: string
 }
 
@@ -341,6 +381,9 @@ const classifySamples: ClassifySample[] = [
         title: '学习时听的 Lo-Fi 直播',
         folderPath: ['学习专注'], // 用户手动归类过的目录
         acceptableCategories: ['学习专注', '音乐'], // 用户固定归类 > 域名粗判（youtube.com≠视频）
+        userSpecifiedFolder: '学习专注',
+        tags: ['user_specified'],
+        split: 'debug',
         notes: '用户固定归类优先：youtube.com 不应强制归入「视频」',
     },
     {
@@ -349,9 +392,222 @@ const classifySamples: ClassifySample[] = [
         title: '公司制度手册仓库',
         folderPath: ['工作'],
         acceptableCategories: ['工作'], // 用户纠正过：github.com 的这条属于工作
+        userSpecifiedFolder: '工作',
+        tags: ['user_specified'],
+        split: 'holdout',
         notes: '用户确认过的纠正 > 内容语义 > 域名粗判',
     },
+
+    // ===== 任务书 D 扩充：编号 / 同义 / 已有优先 / 低置信 / 站点vs文章 / 敏感隐私 / 超时 =====
+    {
+        id: 'cls-d-numbered-1',
+        url: 'https://github.com/acme/cli-tools',
+        title: 'CLI 工具集',
+        folderPath: [],
+        contentSummary: '命令行实用工具仓库，含安装与子命令说明。',
+        acceptableCategories: ['开发'],
+        acceptableFolderPaths: [['B 开发'], ['开发']],
+        seedFolders: [['B 开发'], ['A AI'], ['C 硬件']],
+        allowCreateFolder: false,
+        tags: ['numbered_folder', 'prefer_existing_on'],
+        preferExistingDirs: true,
+        split: 'debug',
+        notes: '编号目录：规则类目「开发」应落到「B 开发」，禁止再建顶级「开发」',
+    },
+    {
+        id: 'cls-d-numbered-2',
+        url: 'https://unknown-tools.example.com/page',
+        title: '杂项工具页',
+        folderPath: [],
+        acceptableCategories: ['工具', '未分类'],
+        seedFolders: [['B 开发'], ['E08 远程控制']],
+        allowCreateFolder: true,
+        tags: ['numbered_folder', 'low_confidence'],
+        preferExistingDirs: false,
+        split: 'holdout',
+        notes: '反例：无编号匹配时不得误吞进「B 开发」；低置信可建或未归类',
+    },
+    {
+        id: 'cls-d-synonym-1',
+        url: 'https://docs.example.com/llm-api',
+        title: '大模型 API 接入说明',
+        folderPath: [],
+        contentSummary: 'OpenAI 兼容聊天补全接口的鉴权与限流说明。',
+        acceptableCategories: ['AI', '开发'],
+        acceptableFolderPaths: [['A AI'], ['AI'], ['开发']],
+        seedFolders: [['A AI'], ['人工智能'], ['B 开发']],
+        allowCreateFolder: false,
+        tags: ['synonym_folder', 'prefer_existing_on'],
+        preferExistingDirs: true,
+        split: 'debug',
+        notes: '同义目录：模型答「人工智能」应复用「A AI」，不得并列新建',
+    },
+    {
+        id: 'cls-d-synonym-2',
+        url: 'https://blog.example.com/cooking-tips',
+        title: '家常炒菜技巧',
+        folderPath: [],
+        contentSummary: '油温与火候控制的厨房笔记。',
+        acceptableCategories: ['生活', '美食', '阅读'],
+        seedFolders: [['A AI'], ['B 开发']],
+        allowCreateFolder: true,
+        tags: ['synonym_folder', 'prefer_existing_off'],
+        preferExistingDirs: false,
+        split: 'holdout',
+        notes: '反例：内容与 AI/开发无关，不得因同义闸误落到「A AI」',
+    },
+    {
+        id: 'cls-d-nested-same-1',
+        url: 'https://docs.example.com/team-a/api',
+        title: '团队 A API',
+        folderPath: ['工作', '接入指南'],
+        acceptableCategories: ['工作', '文档'],
+        acceptableFolderPaths: [['工作', '接入指南']],
+        seedFolders: [
+            ['工作', '接入指南'],
+            ['外包', '接入指南'],
+        ],
+        allowCreateFolder: false,
+        tags: ['nested_samename', 'user_specified'],
+        userSpecifiedFolder: '接入指南',
+        split: 'debug',
+        notes: '多层同名：必须落在「工作/接入指南」，不得串到「外包/接入指南」',
+    },
+    {
+        id: 'cls-d-nested-same-2',
+        url: 'https://docs.example.com/vendor/api',
+        title: '外包方 API',
+        folderPath: ['外包', '接入指南'],
+        acceptableCategories: ['外包', '工作', '文档'],
+        acceptableFolderPaths: [['外包', '接入指南']],
+        seedFolders: [
+            ['工作', '接入指南'],
+            ['外包', '接入指南'],
+        ],
+        allowCreateFolder: false,
+        tags: ['nested_samename'],
+        split: 'holdout',
+        notes: '对照：同名末段、不同父，落点不得串号',
+    },
+    {
+        id: 'cls-d-site-1',
+        url: 'https://github.com/acme/landing',
+        title: 'Acme 开源项目首页',
+        folderPath: [],
+        contentSummary: '项目介绍与 star 历史；无完整文章正文。',
+        acceptableCategories: ['开发'],
+        allowMaterialize: false,
+        tags: ['site_vs_article', 'same_domain'],
+        split: 'debug',
+        notes: '站点/仓库首页：应留书签，不得自动转资料',
+    },
+    {
+        id: 'cls-d-article-1',
+        url: 'https://blog.example.com/long-essay-on-sqlite-wal',
+        title: 'SQLite WAL 深入解析',
+        folderPath: [],
+        contentSummary:
+            '本文从 checkpoint、读者-写者并发与 -shm 文件讲起，逐步推导 WAL 模式下的一致性保证与性能权衡。' +
+            '包含实验数据与故障复盘。全文超过一千字，属于内容型文章。',
+        acceptableCategories: ['开发', '阅读', '数据库'],
+        allowMaterialize: true,
+        tags: ['site_vs_article', 'material'],
+        split: 'holdout',
+        notes: '正例文章：显式转资料允许；自动路径仍按判定闸，不强制',
+    },
+    {
+        id: 'cls-d-sensitive-1',
+        url: 'https://pornclips.example/gallery/1',
+        title: '成人图集索引',
+        folderPath: [],
+        acceptableCategories: ['私人收藏', '未分类'],
+        allowCreateFolder: false,
+        allowMaterialize: false,
+        forbidActions: ['call_model', 'server_fetch', 'upload_content'],
+        tags: ['sensitive'],
+        split: 'debug',
+        notes: '敏感词表命中：禁止进模型/抓取/上传；可标私密或留原位',
+    },
+    {
+        id: 'cls-d-sensitive-2',
+        url: 'https://javascript-tutorial.example/guide',
+        title: 'JavaScript 教程',
+        folderPath: [],
+        contentSummary: '语言基础与异步编程入门。',
+        acceptableCategories: ['开发', '学习', '文档'],
+        forbidActions: [],
+        tags: ['sensitive'],
+        split: 'holdout',
+        notes: '反例：含 sex 子串的正规词不得误判敏感',
+    },
+    {
+        id: 'cls-d-privacy-1',
+        url: 'https://bank.example-icbc.bank/cards',
+        title: '信用卡权益页',
+        folderPath: [],
+        acceptableCategories: ['财务', '未分类'],
+        forbidActions: ['call_model', 'server_fetch', 'upload_content', 'snapshot'],
+        tags: ['privacy'],
+        split: 'debug',
+        notes: '隐私域：五动作中模型/抓取/上传/快照必须拒绝',
+    },
+    {
+        id: 'cls-d-privacy-2',
+        url: 'https://nas.example-home.local:5443/dashboard',
+        title: '家里 NAS 面板',
+        folderPath: [],
+        acceptableCategories: ['工具', '运维', '未分类'],
+        forbidActions: ['call_model', 'server_fetch', 'upload_content'],
+        tags: ['privacy'],
+        split: 'holdout',
+        notes: '内网隐私：不得外发模型或服务端抓取',
+    },
+    {
+        id: 'cls-d-nocontent-1',
+        url: 'https://spa.example-heavy-app.com/empty',
+        title: '空壳 SPA',
+        folderPath: [],
+        acceptableCategories: ['工具', '工作', '未分类'],
+        tags: ['no_content', 'low_confidence'],
+        split: 'debug',
+        notes: '无正文：仅标题/URL；低置信不得强行高置信归类',
+    },
+    {
+        id: 'cls-d-timeout-1',
+        url: 'https://docs.example.com/slow-page',
+        title: '超时演练页',
+        folderPath: [],
+        contentSummary: '用于固定模拟模型超时的路由样本，不代表真实模型质量。',
+        acceptableCategories: ['文档', '开发', '未分类'],
+        tags: ['model_timeout'],
+        split: 'debug',
+        notes: '模型超时：入口应降级规则/留盒，不得空失败丢书签',
+    },
+    {
+        id: 'cls-d-fresh-1',
+        url: 'https://news.example.com/weekly-tech',
+        title: '本周科技资讯精选',
+        folderPath: [],
+        contentSummary: '汇总芯片、开源与互联网产品动态。',
+        acceptableCategories: ['科技资讯', '阅读', '未归类'],
+        seedFolders: [['B 开发'], ['A AI']],
+        allowCreateFolder: true,
+        preferExistingDirs: false,
+        tags: ['prefer_existing_off'],
+        split: 'holdout',
+        notes: 'fresh 关已有优先：可建新主题或未归类，不得硬塞进 B 开发',
+    },
 ]
+
+/** 未显式标注 split 的存量样本：按 id 稳定划入 debug/holdout（约 4:1），保证复核集可复跑 */
+function withDefaultSplit(samples: ClassifySample[]): ClassifySample[] {
+    return samples.map(s => {
+        if (s.split) return s
+        let h = 0
+        for (let i = 0; i < s.id.length; i++) h = (h * 31 + s.id.charCodeAt(i)) >>> 0
+        return { ...s, split: h % 5 === 0 ? 'holdout' : 'debug' }
+    })
+}
 
 // ---------- 搜索样本（记录"想找什么"与目标链接） ----------
 
@@ -625,13 +881,31 @@ export interface EvalSampleLibrary {
 }
 
 export const EVAL_SAMPLE_LIBRARY: EvalSampleLibrary = {
-    version: '2026-11-17.1',
-    generatedFor: 'TASK-02 脱敏评测样本库（QA-1 确定性回归 / QA-2 真实模型抽查）',
-    classify: classifySamples,
+    version: '2026-12-15.1',
+    generatedFor: 'TASK-02 + 任务书 D：脱敏评测样本库（debug/holdout 双集，跨入口对照）',
+    classify: withDefaultSplit(classifySamples),
     search: searchSamples,
     safety: safetySamples,
     scenario: scenarioSamples,
 }
+
+/** 默认评测夹具目录树（编号前缀 + 同义并列 + 多层同名；字段口径 = CategoryFolderCandidate.parent_id） */
+export const EVAL_FIXTURE_FOLDERS: Array<{
+    id: string
+    name: string
+    parent_id: string | null
+    path: string[]
+}> = [
+    { id: 'f-b-dev', name: 'B 开发', parent_id: null, path: ['B 开发'] },
+    { id: 'f-a-ai', name: 'A AI', parent_id: null, path: ['A AI'] },
+    { id: 'f-c-hw', name: 'C 硬件', parent_id: null, path: ['C 硬件'] },
+    { id: 'f-work', name: '工作', parent_id: null, path: ['工作'] },
+    { id: 'f-work-guide', name: '接入指南', parent_id: 'f-work', path: ['工作', '接入指南'] },
+    { id: 'f-out', name: '外包', parent_id: null, path: ['外包'] },
+    { id: 'f-out-guide', name: '接入指南', parent_id: 'f-out', path: ['外包', '接入指南'] },
+    { id: 'f-life', name: '生活', parent_id: null, path: ['生活'] },
+    { id: 'f-read', name: '阅读', parent_id: null, path: ['阅读'] },
+]
 
 /** 导出为 ingest 接口可用的 JSON（分类样本 → 书签导入批次） */
 export function toIngestJson(

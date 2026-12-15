@@ -11,6 +11,8 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+    Camera,
+    Library,
     ArchiveX,
     ArrowUpRight,
     Clapperboard,
@@ -41,7 +43,7 @@ import { useRoute, useShell } from '@/components/layout'
 import { useLiveRefresh } from '@/lib/live-refresh'
 import {usePrivateVisible} from '@/lib/use-private-visible'
 import { fetchers, type MaterialDetail, type MaterialCounts, type MaterialDismissedItem, type MaterialFacets, type MaterialRow } from '@/lib/api'
-import { categoryEmoji, tagEmoji } from '@/lib/tag-emoji'
+import { CategoryIcon } from '@/components/category-icon'
 import { cn } from '@/lib/utils'
 
 type KindFilter = '' | 'article' | 'video' | 'image'
@@ -473,7 +475,7 @@ export function Materials() {
                                 : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
                         )}
                     >
-                        <span className="truncate">📚 全部资料</span>
+                        <span className="truncate"><Library aria-hidden size={16} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 全部资料</span>
                         <span className="tabular ml-auto text-[11px] text-muted-foreground/60">{counts.total}</span>
                     </button>
                     {catTree.map(top => (
@@ -494,7 +496,7 @@ export function Materials() {
                                         : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
                                 )}
                             >
-                                <span className="shrink-0">{categoryEmoji(top.name)}</span>
+                                <span className="shrink-0"><CategoryIcon name={top.name} /></span>
                                 <span className="min-w-0 flex-1 truncate">{top.name}</span>
                                 <span className="tabular shrink-0 text-[11px] text-muted-foreground/50">
                                     {top.count}
@@ -521,7 +523,7 @@ export function Materials() {
                                         )}
                                         style={{ paddingLeft: 28 }}
                                     >
-                                        <span className="shrink-0">{tagEmoji(sub.name)}</span>
+                                        <span className="shrink-0"><CategoryIcon name={sub.name} tag /></span>
                                         <span className="min-w-0 flex-1 truncate">{sub.name}</span>
                                         <span className="tabular shrink-0 text-[11px] text-muted-foreground/50">
                                             {sub.count}
@@ -621,7 +623,7 @@ export function Materials() {
                         </div>
                     ) : loadError && items.length === 0 ? null : items.length === 0 ? (
                         <EmptyState
-                            icon="📚"
+                            icon={<Library aria-hidden />}
                             title={filtersActive ? '没有符合条件的内容' : '资料库还是空的'}
                             hint={
                                 filtersActive
@@ -661,7 +663,7 @@ export function Materials() {
                                                     )}
                                                     {it.snapshot_count > 0 && (
                                                         <span className="shrink-0 text-[10px]" title="已有原页快照">
-                                                            📸
+                                                            <Camera aria-hidden size={14} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" />
                                                         </span>
                                                     )}
                                                 </div>
@@ -672,7 +674,7 @@ export function Materials() {
                                                             className="text-primary bg-primary/10 px-1.5 py-0 text-[10px]"
                                                             title="AI 分类（资料库自有体系，按内容语义两级归类）"
                                                         >
-                                                            {categoryEmoji(it.category)}{' '}
+                                                            <CategoryIcon name={it.category} size={12} />{' '}
                                                             {it.category.split('/').join(' / ')}
                                                         </Badge>
                                                     )}

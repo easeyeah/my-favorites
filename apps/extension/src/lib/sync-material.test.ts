@@ -131,6 +131,7 @@ function harness(inInbox = false) {
             if (controls.identitiesFail) throw new Error('identity endpoint offline')
             return { identities: identities.map(i => ({ ...i, app_exists: !book.materialized_at })) }
         }
+        if (url === '/sync/order') return { changed: true }
         if (url.startsWith('/sync/pull'))
             return { items: changes.splice(0), cursor: Number(state.syncCursor) + 10, generation: 'g' }
         if (url === '/sync/snapshot')

@@ -1331,6 +1331,40 @@ export const MIGRATION_V38_SNAPSHOT_LIFETIME: Migration = {
     },
 }
 
+/** D192：AI 用量事件——token + 当时估价（微美元）；保留策略见 pruneRetention 最近 5000 条 */
+export const MIGRATION_V39_AI_USAGE: Migration = {
+    version: 39,
+    name: 'ai_usage_event',
+    up: db => {
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS ai_usage_event (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        model TEXT NOT NULL,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd_micros INTEGER,
+        price_source TEXT,
+        usage_missing INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage_event(created_at);
+      CREATE INDEX IF NOT EXISTS idx_ai_usage_model_created ON ai_usage_event(model, created_at);
+    `)
+    },
+}
+
+/** D193：用量事件记录高峰/空闲档 */
+export const MIGRATION_V40_AI_USAGE_PRICE_BAND: Migration = {
+    version: 40,
+    name: 'ai_usage_price_band',
+    up: db => {
+        db.exec(`ALTER TABLE ai_usage_event ADD COLUMN price_band TEXT`)
+    },
+}
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
     BASELINE_MIGRATION,
@@ -1371,6 +1405,8 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V36_UNDO_SCOPE,
     MIGRATION_V37_SNAPSHOT_TEXT_INDEX,
     MIGRATION_V38_SNAPSHOT_LIFETIME,
+    MIGRATION_V39_AI_USAGE,
+    MIGRATION_V40_AI_USAGE_PRICE_BAND,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

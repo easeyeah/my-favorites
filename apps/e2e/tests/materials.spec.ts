@@ -246,7 +246,7 @@ test('知识库导出（D158/D160）：zip 直下（唯一形态）+ 模块开�
     expect(zip.toString('latin1')).toContain('index.md')
 
     // 模块门控：设置 → 功能模块 → 关闭「知识库导出」→ 资料页入口消失（数据与资料页签不受影响）
-    await page.goto(`${BASE}/#settings/modules`)
+    await page.goto(`${BASE}/#capabilities/modules`)
     await page.waitForLoadState('domcontentloaded')
     const kbSwitch = page.getByRole('switch', { name: '知识库导出' })
     await expect(kbSwitch).toBeVisible({ timeout: 15_000 })
@@ -264,7 +264,7 @@ test('知识库导出（D158/D160）：zip 直下（唯一形态）+ 模块开�
     await expect(row(page, '一篇深度文章')).toBeVisible({ timeout: 15_000 }) // 资料页本体不受插件开关影响
 
     // 恢复默认开（同文件其他用例与重跑稳定性）
-    await page.goto(`${BASE}/#settings/modules`)
+    await page.goto(`${BASE}/#capabilities/modules`)
     await page.waitForLoadState('domcontentloaded')
     await page.getByRole('switch', { name: '知识库导出' }).click()
     await expect(page.getByRole('switch', { name: '知识库导出' })).toHaveAttribute('aria-checked', 'true')

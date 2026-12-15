@@ -22,7 +22,7 @@
 | 类型 | 位置 | 代码锚点 |
 |---|---|---|
 | 事件派发 | `dispatchWebhooks(store, event, data)`（fire-and-forget） | `apps/server/src/services/hooks.ts` |
-| Hook 管理 | 管理台 `#settings/webhooks`「集成与自动化」分区；API `GET/POST/DELETE /settings/webhooks`、`POST /settings/webhooks/:id/test` | `routes/settings.ts`、`apps/web/src/pages/settings.tsx` `WebhooksCard` |
+| Hook 管理 | 管理台 `#capabilities/webhooks`「集成与自动化」（D191；旧 `#settings/webhooks` 跳转）；API `GET/POST/DELETE /settings/webhooks`、`POST /settings/webhooks/:id/test` | `routes/settings.ts`、`pages/capabilities.tsx` `WebhooksCard` |
 | 审计写入 | `store.audit(kind, detail, source)` / `registry.audit(...)`（认证类落主库） | `db/store.ts`、`db/registry.ts` |
 | 审计读取 | `GET /audit?page=&limit=`；管理台 `#settings/audit`「操作日志」分区 | `routes/audit.ts`、`settings.tsx` `AuditCard` |
 | 审计清理 | `startRetentionPrune`（启动 + 每日，逐用户库） | `jobs/scheduler.ts`、`db/store.ts` `pruneRetention` |

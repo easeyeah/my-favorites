@@ -694,7 +694,7 @@
                         </svg>
                         收藏夹双向同步
                     </h2>
-                    <p class="description">两边的增删改移与排序自动同步，首次开启会全量对齐。</p>
+                    <p class="description">增删改移双向同步，管理台按浏览器中的目录和书签顺序显示。首次开启会全量对齐。</p>
                     <div class="account-row">
                         <label class="toggle-label" for="sync-master">
                             <input type="checkbox" id="sync-master" />
@@ -709,6 +709,8 @@
                     </div>
                     <p class="msg" id="msg-sync" role="status"></p>
                     <div class="row" id="sync-guard-row" style="display: none">
+                        <span class="hint">从浏览器恢复时会重新创建已删除的书签，原备注和快照无法恢复。</span>
+                        <button id="sync-cancel-delete" class="small">取消删除并从保留侧恢复</button>
                         <button id="sync-confirm-delete" class="small">确认执行大批量删除</button>
                     </div>
                     <p class="hint" id="sync-status-line" style="margin-top: 10px"></p>

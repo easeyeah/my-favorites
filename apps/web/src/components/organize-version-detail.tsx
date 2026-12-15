@@ -3,6 +3,7 @@
  * 摘要已在列表批量下发；完整分页按需加载。切换版本 / 关窗 / 私密显隐丢弃过时响应。
  * 返工：关闭私密显示时立即清空敏感详情；撤销按钮跟服务端 canRevert，不单看 reverted。
  */
+import { versionFolderLabel } from '@/lib/organize-version-copy'
 import { usePrivateVisible } from '@/lib/use-private-visible'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Loader2, RotateCcw } from 'lucide-react'
@@ -266,8 +267,8 @@ export function VersionFeedPreview({
                     {(sample.fromLabel || sample.toLabel) && (
                         <p className="truncate">
                             {sample.fromLabel && sample.toLabel
-                                ? `${sample.fromLabel} → ${sample.toLabel}`
-                                : (sample.toLabel ?? sample.fromLabel)}
+                                ? `${versionFolderLabel(sample.fromLabel)} → ${versionFolderLabel(sample.toLabel)}`
+                                : versionFolderLabel(sample.toLabel ?? sample.fromLabel ?? '')}
                         </p>
                     )}
                     {(sample.reason || sample.reasonMissing) && (

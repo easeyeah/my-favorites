@@ -51,7 +51,8 @@ test('管理台收纳盒节点：图标恰好一个，不出现「📥 📥 收�
     await expect(node).toBeVisible({ timeout: 15_000 })
     const text = (await node.textContent()) ?? ''
     const emojiCount = (text.match(/\u{1F4E5}/gu) ?? []).length
-    expect(emojiCount).toBe(1)
+    expect(emojiCount).toBe(0)
+    await expect(node.locator('svg.lucide-inbox')).toHaveCount(1)
     expect(text.replace(/\s|\d/g, '')).toContain('收纳盒')
     await page.close()
 })

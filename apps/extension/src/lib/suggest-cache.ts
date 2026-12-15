@@ -27,6 +27,11 @@ export function suggestKey(url: string, title: string): string {
     return `${url}\n${title.trim().slice(0, 200)}`
 }
 
+// 空结果（含旧版本已存的空记录）不参与命中或失败回退。
+function usable(data: SuggestDto) {
+    return Boolean(data.folderId || data.candidates?.length || data.newCategorySuggestions?.length || data.llmCategorySuggestion)
+}
+
 export function createSuggestCache(deps: SuggestCacheDeps): (url: string, title: string) => Promise<SuggestDto> {
     const now = deps.now ?? Date.now
     const timeoutMs = deps.timeoutMs ?? SUGGEST_REQUEST_TIMEOUT_MS
@@ -35,7 +40,8 @@ export function createSuggestCache(deps: SuggestCacheDeps): (url: string, title:
     return async function getSuggest(url: string, title: string): Promise<SuggestDto> {
         const key = suggestKey(url, title)
         const cache = await deps.load()
-        const hit = cache[key]
+        const entry = cache[key]
+        const hit = entry && usable(entry.data) ? entry : undefined
         const stale = hit?.data
         if (hit && now() - hit.at <= SUGGEST_TTL_MS) return hit.data
 
@@ -47,6 +53,7 @@ export function createSuggestCache(deps: SuggestCacheDeps): (url: string, title:
             const timeout = setTimeout(() => controller.abort('popup_suggest_timeout'), timeoutMs)
             try {
                 const data = await deps.request(url, title, controller.signal)
+                if (!usable(data)) return data
                 const next = await deps.load()
                 next[key] = { at: now(), data }
                 const keys = Object.keys(next).sort((a, b) => (next[b]?.at ?? 0) - (next[a]?.at ?? 0))

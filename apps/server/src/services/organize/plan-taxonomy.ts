@@ -1,3 +1,4 @@
+import { supportsPurpose } from '../pipeline/purpose-match'
 import { type Store } from '../../db/store'
 import { ORGANIZE_CATEGORY_COUNT_DEFAULT, ORGANIZE_CATEGORY_COUNT_MIN, ORGANIZE_CATEGORY_COUNT_MAX, TAXONOMY_MIN_CATEGORY_ITEMS, TAXONOMY_VERSION, TAXONOMY_FALLBACK_MIN_OVERLAP, MIN_NEW_FOLDER_ITEMS_FRESH, MAX_TOPIC_SAMPLE, type PlanHost, type SubAgg, type TopicAgg, type TaxonomyMeta } from './plan-contract'
 import { TOPIC_CATEGORY_HINT } from './plan-data'
@@ -73,7 +74,9 @@ export function applyTaxonomy(
         const seen = new Set<string>()
         while (mergeTo.has(cur) && !seen.has(cur)) {
             seen.add(cur)
-            cur = mergeTo.get(cur)!
+            const next = mergeTo.get(cur)!
+            if (!supportsPurpose({ label: topic }, next)) break
+            cur = next
         }
         return cur
     }
@@ -95,7 +98,7 @@ export function applyTaxonomy(
     const catTopics = new Map<string, string[]>()
     const catDesc = new Map<string, string>()
     const assign = (cat: string, topic: string): void => {
-        if (assigned.has(topic)) return
+        if (assigned.has(topic) || !supportsPurpose({ label: topic }, cat)) return
         assigned.set(topic, cat)
         catTopics.set(cat, [...(catTopics.get(cat) ?? []), topic])
     }

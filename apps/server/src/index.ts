@@ -31,10 +31,13 @@ import {
 } from './jobs/scheduler'
 import { LinkCheckTaskService } from './services/maintenance/links-task'
 import { backfillMaterials, sweepOrphanCovers, makeCoverExistsAnywhere } from './services/materials/materials'
-import { LlmClient, llmFromEnv } from '@mf/ai/llm-client'
+import { LlmClient, llmFromEnv, type LlmPurpose } from '@mf/ai/llm-client'
 import { EmbedProtoService, createEmbedFn, embedConfigFromEnv } from './services/embedding/embed-proto'
+import { initAiPricing } from './services/ai-pricing'
+import { recordLlmUsageEvent } from './services/ai-usage'
 
 const dataDir = process.env.DATA_DIR ?? path.join(process.cwd(), 'data')
+initAiPricing(dataDir)
 
 // D68 统一装配：一切部署同一套——用户名登录 + 多用户隔离（owner 'self' 恒主库，
 // 其余用户各自 SQLite 文件）；DEPLOY_MODE 分叉退役（env 仍被接受但不再改变行为）。
@@ -50,6 +53,16 @@ userDbs.startReaper() // D67：闲置用户库连接回收（打开句柄数 ≈
 // LLM 解析顺序（技术方案 §6.1）：供应商配置（BYOK）→ 环境变量 → null。
 // enabledProviderConfigs 经请求上下文解析——云端取当前用户的 BYOK，自建主库不变。
 const envLlm = llmFromEnv()
+/** D192：带用量回调的客户端（purpose 写入报表） */
+const clientFor = (purpose: LlmPurpose, baseUrl: string, apiKey: string | null, model: string) =>
+    new LlmClient({
+        baseUrl,
+        apiKey,
+        model,
+        purpose,
+        onUsage: e => recordLlmUsageEvent(store, e),
+    })
+
 const llmFor: LlmFor = purpose => {
     // D127：AI 模块关闭时全线返回 null，调用方自然降级规则引擎（归位/摘要/分类/整理均同源）。
     const modules = store.getPref('modules') as { ai?: boolean } | null
@@ -57,23 +70,38 @@ const llmFor: LlmFor = purpose => {
     for (const c of store.enabledProviderConfigs()) {
         const model = c.purpose_models[purpose]
         if (model) {
-            return new LlmClient({ baseUrl: c.base_url, apiKey: c.api_key, model })
+            return clientFor(purpose, c.base_url, c.api_key, model)
         }
     }
     if (purpose === 'embedding') {
         const model = process.env.LLM_EMBEDDING_MODEL
         if (!model || !envLlm) return null
-        return new LlmClient({
-            baseUrl: envLlm.baseUrl,
-            apiKey: process.env.LLM_API_KEY ?? null,
-            model,
-        })
+        return clientFor('embedding', envLlm.baseUrl, process.env.LLM_API_KEY ?? null, model)
     }
-    return envLlm
+    if (!envLlm) return null
+    return clientFor(purpose, envLlm.baseUrl, process.env.LLM_API_KEY ?? null, envLlm.model)
 }
 
 const embedCfg = embedConfigFromEnv() // D97：独立 EMBED_BASE_URL/MODEL/KEY；未配置整层静默跳过
-const embedProto = new EmbedProtoService(store, embedCfg ? createEmbedFn(embedCfg) : null, embedCfg?.model ?? '')
+const embedProto = new EmbedProtoService(
+    store,
+    embedCfg
+        ? createEmbedFn(embedCfg, {
+              onUsage: e =>
+                  recordLlmUsageEvent(store, {
+                      model: e.model,
+                      kind: 'embeddings',
+                      purpose: 'embedding',
+                      promptTokens: e.promptTokens,
+                      completionTokens: e.completionTokens,
+                      totalTokens: e.totalTokens,
+                      usageMissing: e.usageMissing,
+                      baseUrl: embedCfg.baseUrl,
+                  }),
+          })
+        : null,
+    embedCfg?.model ?? '',
+)
 
 const pipeline = new Pipeline(store, llmFor, {
     syncAi: process.env.MF_SYNC_AI === '1',

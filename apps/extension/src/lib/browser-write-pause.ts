@@ -6,7 +6,7 @@ import { getConfig, saveConfig, type ExtensionConfig } from './api'
 import {
     SNAPSHOT_KEY, BOOKMARK_MAP_KEY, FOLDER_MAP_KEY, INFO_KEY, RETRY_QUEUE_KEY,
     PENDING_DELETES_KEY, PENDING_BROWSER_DELETES_KEY, LEGACY_RECOVER_PENDING_KEY,
-    REVISIONS_KEY, GENERATION_KEY, OUTBOX_KEY, REJECTED_KEY,
+    REVISIONS_KEY, GENERATION_KEY, ORDER_HASH_KEY, OUTBOX_KEY, REJECTED_KEY,
 } from './sync-storage'
 
 export type ConnectionIdentity = Pick<ExtensionConfig, 'serverUrl' | 'token'>
@@ -168,7 +168,7 @@ export function releaseBrowserWritePause(
         const reset = committed ? {
             [SNAPSHOT_KEY]: null,
             [BOOKMARK_MAP_KEY]: {}, [FOLDER_MAP_KEY]: {}, [REVISIONS_KEY]: {},
-            [GENERATION_KEY]: null, [OUTBOX_KEY]: [], [REJECTED_KEY]: {},
+            [GENERATION_KEY]: null, [ORDER_HASH_KEY]: null, [OUTBOX_KEY]: [], [REJECTED_KEY]: {},
             [RETRY_QUEUE_KEY]: [], [PENDING_DELETES_KEY]: null,
             [PENDING_BROWSER_DELETES_KEY]: null, [LEGACY_RECOVER_PENDING_KEY]: null,
             [INFO_KEY]: null, syncCursor: 0, mfSyncLastError: null,

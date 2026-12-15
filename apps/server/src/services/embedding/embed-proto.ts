@@ -12,6 +12,7 @@
  *  - 消费：margin（top1−top2）≥ 阈值直出（可撤销），top-3 候选注入 LLM prompt 缩圈。
  */
 import { checkPrivacy, type PrivacyRules } from '@mf/shared'
+import { parseUsageBlock } from '@mf/ai/llm-client'
 import { sha256Text } from '../../security/hash'
 import { currentUserId, runAsUser } from '../../db/tenancy'
 import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
@@ -38,7 +39,15 @@ export function embedConfigFromEnv(): EmbedConfig | null {
 /** 批量嵌入（OpenAI 兼容 /embeddings；data 按 index 对齐） */
 export type EmbedFn = (inputs: string[]) => Promise<number[][]>
 
-export function createEmbedFn(cfg: EmbedConfig): EmbedFn {
+export type EmbedUsageHook = (e: {
+    model: string
+    promptTokens: number
+    completionTokens: number
+    totalTokens: number
+    usageMissing: boolean
+}) => void
+
+export function createEmbedFn(cfg: EmbedConfig, opts?: { onUsage?: EmbedUsageHook }): EmbedFn {
     return async (inputs: string[]): Promise<number[][]> => {
         let res: Response
         try {
@@ -57,6 +66,7 @@ export function createEmbedFn(cfg: EmbedConfig): EmbedFn {
         if (!res.ok) throw new Error(`embed_HTTP_${res.status}`)
         const body = (await res.json().catch(() => null)) as {
             data?: Array<{ index?: number; embedding?: number[] }>
+            usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
         } | null
         const data = body?.data ?? []
         if (data.length !== inputs.length) throw new Error(`embed_count_${data.length}_${inputs.length}`)
@@ -66,6 +76,21 @@ export function createEmbedFn(cfg: EmbedConfig): EmbedFn {
             const vec = row?.embedding
             if (!Array.isArray(vec) || vec.length === 0) throw new Error(`embed_empty_${i}`)
             out.push(vec)
+        }
+        // D192：批量一次记一条（usage 为整批 token）
+        if (opts?.onUsage) {
+            const parsed = parseUsageBlock(body?.usage)
+            try {
+                opts.onUsage({
+                    model: cfg.model,
+                    promptTokens: parsed.promptTokens,
+                    completionTokens: parsed.completionTokens,
+                    totalTokens: parsed.totalTokens,
+                    usageMissing: parsed.usageMissing,
+                })
+            } catch {
+                // 用量上报失败不影响嵌入主路径
+            }
         }
         return out
     }

@@ -10,7 +10,7 @@ import { planWithAi } from './plan-ai'
  */
 export const PLAN_BATCH = 60
 /** D121 主题结论缓存版本：归纳提示词/主题语义变化时 +1，旧缓存自然失效 */
-export const TOPIC_CACHE_VERSION = 1
+export const TOPIC_CACHE_VERSION = 2
 /** D125 整理大类体系：顶层大类数量（用户可在预览里调；prefs 存默认 8） */
 export const ORGANIZE_CATEGORY_COUNT_DEFAULT = 8
 export const ORGANIZE_CATEGORY_COUNT_MIN = 5
@@ -186,6 +186,7 @@ export interface RawVerdict {
 }
 
 export interface TopicResult {
+    evidence?: string
     index?: number
     use?: string
     topic?: string

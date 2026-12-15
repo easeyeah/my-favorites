@@ -1,8 +1,12 @@
 /** D137④：Pipeline suggest 域方法组（partial-class，this: Pipeline；D130 store 模式） */
-import { AUTO_MOVE_CONFIDENCE, canonicalizeUrl, checkPrivacy, classifyByRules, isPrivacyDomain, matchCategoryFolderGlobally, matchDomainLoose, matchFolderByCodePrefix, normalizeFolderName, rulePathOf, splitCategoryPath, stripFolderCodePrefix, type PrivacyRules } from '@mf/shared'
+import { supportsPurpose } from './purpose-match'
+import { AUTO_MOVE_CONFIDENCE, canonicalizeUrl, checkPrivacy, classifyByRules, isPrivacyDomain, matchCategoryFolderGlobally, matchDomainLoose, matchFolderByCodePrefix, normalizeFolderName, rulePathOf, splitCategoryPath, type PrivacyRules } from '@mf/shared'
 import { crawlBudget, guardedFetch, fetchGuardConfigFromEnv } from '../../security/fetch-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
 import { extractPageSnippet } from './crawl'
+import { PURPOSE_REUSE_MIN, readPurpose, localPurposeFallback, isCatchAllFolderName, BLIND_PURPOSE_INSTRUCTIONS, BLIND_PURPOSE_SCHEMA } from './purpose'
+import { matchPurposeFolders, suggestionFolders, SUGGEST_TOTAL_MS } from './suggest-folders'
+export { isCatchAllFolderName } from './purpose'
 import { CLASSIFY_PRINCIPLE, userRulesNote } from './classify-prompt'
 import type { FolderRow } from '../../db/store'
 import type { SuggestResult, Pipeline } from '../pipeline'
@@ -10,12 +14,6 @@ import type { SuggestResult, Pipeline } from '../pipeline'
 /** D142 A：兜底目录置信上限（常数即决策 D102④）——「其他/待整理/未分类/杂项/未归类」是兜底不是分类。
  *  实测 qwmkv.com 被 LLM 塞「其他 90%」：prompt 约束之外必须代码强制 cap（D98 教训：原则要代码强制）。 */
 export const CATCH_ALL_CONFIDENCE_CAP = 0.5
-const CATCH_ALL_FOLDER_NAMES = new Set(['其他', '待整理', '未分类', '杂项', '未归类'])
-/** 兜底目录判定：剥编号前缀后精确匹配（「L 待整理」也是兜底；「其他资源」这类实义名不误伤） */
-export function isCatchAllFolderName(name: string): boolean {
-    return CATCH_ALL_FOLDER_NAMES.has(stripFolderCodePrefix(name).trim())
-}
-
 /** D142 C：suggest 内容增强的正文摘录长度（喂模型的前 N 字；crawlOne 取证仍 20k） */
 export const SUGGEST_SNIPPET_CHARS = 1200
 /** D142 C：suggest LLM 调用预算——popup 12s 超时内留余量（此前缺省 30s 会超窗） */
@@ -39,6 +37,7 @@ async function fetchClassifySnippet(
     try {
         const guardConfig = p.opts.guardConfig ?? fetchGuardConfigFromEnv()
         const budget = crawlBudget('suggest')
+        const deadline = performance.now() + budget.totalTimeoutMs
         const res = p.opts.crawlFetcher
             ? await p.opts.crawlFetcher(url, guardConfig)
             : await guardedFetch(
@@ -51,13 +50,40 @@ async function fetchClassifySnippet(
             res.dispose()
             return null
         }
-        const html = (await res.readBody(budget.maxBytes)).toString('utf8')
+        // 只需摘要。截断时去掉未闭合脚本、样式和标签，避免把代码作为正文。
+        const timer = setTimeout(() => res.dispose(), Math.max(0, deadline - performance.now()))
+        const body = await res.readBody(budget.maxBytes, 'prefix').finally(() => clearTimeout(timer))
+        const html = body.toString('utf8')
+            .replace(/<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
+            .replace(/<[^>]*$/, '')
+            .replace(/<\/?(?:a|img)\b[^>]*>/gi, ' ')
         return extractPageSnippet(html, SUGGEST_SNIPPET_CHARS, url)
     } catch (err) {
         // D62③失败可观测：降级不报错，但原因进日志（suggest 是增强，失败不阻塞建议本身）
         console.warn('[suggest] snippet fetch failed (degraded to metadata):', String(err).slice(0, 120))
         return null
     }
+}
+
+// 每段容纳一两句说明，避免整页作为一个可随意引用的证据。
+export const SUGGEST_PASSAGE_CHARS = 180
+export function suggestionEvidence(title: string, snippet: Awaited<ReturnType<typeof fetchClassifySnippet>>) {
+    const passages: string[] = []
+    const lines: string[] = []
+    function add(field: string, value?: string | null) {
+        const text = value?.replace(/\s+/g, ' ').trim() ?? ''
+        for (let offset = 0; offset < text.length; offset += SUGGEST_PASSAGE_CHARS) {
+            const part = text.slice(offset, offset + SUGGEST_PASSAGE_CHARS).trim()
+            if (part.length < 2) continue
+            passages.push(part)
+            lines.push(`[${passages.length}] ${field}: ${part}`)
+        }
+    }
+    add('TITLE', title)
+    add('页面标题', snippet?.title)
+    add('页面描述', snippet?.description?.slice(0, SUGGEST_SNIPPET_CHARS))
+    add('正文摘录', snippet?.text)
+    return { passages, lines }
 }
 
 export const suggestMethods = {
@@ -166,15 +192,32 @@ export const suggestMethods = {
         const ruleSegments = rulePathOf(rule)
         const ruleCategory = ruleSegments.join('/')
 
+        // 明示用途只对本页有效，不读写域名偏好，也不拿被收录资源的主题补齐候选。
+        if (rule.source === 'keyword' && rule.confidence >= AUTO_MOVE_CONFIDENCE) {
+            const folder = this.resolveCategoryFolder(ruleCategory)
+            const folderPath = folder ? this.store.folderPath(folder.id) : []
+            return {
+                category: folder ? folderPath.join('/') : ruleCategory,
+                confidence: rule.confidence,
+                source: rule.source,
+                folderId: folder?.id ?? null,
+                folderPath,
+                privacy,
+                candidates: folder ? this.popupCandidates(ruleCategory, folder.id, '', rule.confidence) : [],
+                newCategorySuggestions: folder ? [] : [ruleCategory],
+                llmCategorySuggestion: null,
+            }
+        }
+
         // ① domain_cache（D99/D153：缓存只做加速，不压过域名规则表——规则表是类目语义的权威）
         const cached = this.store.lookupDomain(parsed.registrableDomain)
-        if (cached) {
+        if (cached && rule.source === 'domain_map') {
             const cachedFolder = this.resolveCategoryFolder(cached)
-            const ruleFolder = rule.source === 'domain_map' ? this.resolveCategoryFolder(ruleCategory) : undefined
+            const ruleFolder = this.resolveCategoryFolder(ruleCategory)
             // 缓存仍有效 = 能落到现有目录，且（有规则映射时）与规则指向同一目录。
             // 规则修订后旧缓存（如 juejin.cn=阅读）即使目录还在也必须让位；目录已删/改名则清行，
             // 避免 0.9 的幽灵偏好（D153：缓存是加速器，不是语义来源）。
-            if (cachedFolder && (!ruleFolder || ruleFolder.id === cachedFolder.id)) {
+            if (cachedFolder && ruleFolder?.id === cachedFolder.id) {
                 const resultConfidence = 0.9
                 const cachedPath = this.store.folderPath(cachedFolder.id)
                 // D155：缓存落点只到领域（如「开发」）而规则声明的站点类型子目录尚无 → 不算有效命中，
@@ -196,8 +239,7 @@ export const suggestMethods = {
             }
             // 缓存相对规则已失效（指向另一目录，或只到领域而规则要求更深的站点类型）：
             // 清掉这行，避免下次继续拿 0.9 的旧落点/泛目录压过规则（D153/D155）
-            if (cachedFolder && rule.source === 'domain_map') this.store.forgetDomain(parsed.registrableDomain)
-            if (!cachedFolder) this.store.forgetDomain(parsed.registrableDomain)
+            this.store.forgetDomain(parsed.registrableDomain)
         }
 
         // ② 规则引擎（D99：落点与偏好都记用户目录词汇——本地已有目录优先，
@@ -262,35 +304,37 @@ export const suggestMethods = {
     },
 
     /**
-     * popup 自动建议：先走本地规则；规则不足时回退一次 LLM 识别。
+     * popup 自动建议：先走本地规则；规则不足时先识别用途，再按需调用同一模型匹配已有目录。
      * 仅用于给出候选目录，不落库、不改偏好。
      */
     async suggestWithLlmFallback(this: Pipeline, url: string, title: string): Promise<SuggestResult> {
         const base = this.suggest(url, title)
+        function explain(result: SuggestResult, reason: NonNullable<SuggestResult['emptyReason']>) {
+            if (result.folderId || result.candidates.length || result.newCategorySuggestions.length || result.llmCategorySuggestion) return result
+            console.info('[suggest] empty', reason)
+            return { ...result, emptyReason: reason }
+        }
         if (base.privacy) return base
         if (base.folderId && base.confidence >= 0.85) return base
         // D155：域名规则命中即权威快路径——即便站点类型子目录尚未存在（folderId=null，只给新建建议），
         // 也不回退 LLM（否则每次都要抓页面+调模型，慢且会给出与规则不一致的答案）
-        if (base.source === 'domain_map' && base.confidence >= 0.85) return base
+        if ((base.source === 'domain_map' || base.source === 'keyword') && base.confidence >= AUTO_MOVE_CONFIDENCE) return base
 
         const llm = this.llmFor('organize')
-        if (!llm) return base
+        if (!llm) return explain(base, 'unconfigured')
 
         // D142/D127：敏感内容不送模型（与整理出网闸同一实现）；隐私域已被 base.privacy 拦截
         const canonical = canonicalizeUrl(url)?.canonical ?? url
-        if (bookmarkGate(this.store)({ is_private: 0, url_canonical: canonical, url_raw: url, title })) return base
+        if (bookmarkGate(this.store)({ is_private: 0, url_canonical: canonical, url_raw: url, title })) return explain(base, 'restricted')
 
         // D142 C：陌生域名/低置信 → 抓页面内容 snippet 喂模型（已知域名高置信快路径不抓）
+        const deadline = performance.now() + SUGGEST_TOTAL_MS
         const snippet = await fetchClassifySnippet(this, url, title)
+        if (!this.serverDecide('call_model', url).allowed) return explain(base, 'restricted')
 
-        const folders = this.store.listFolders().filter(f => f.is_system_inbox !== 1 && f.name !== '私人收藏')
-
-        const folderLines = folders.length
-            ? folders
-                  .slice(0, 200)
-                  .map(f => this.store.folderPath(f.id).join('/'))
-                  .join('\n')
-            : '(暂无现有目录，可给出建议新目录)'
+        const timeoutMs = Math.min(SUGGEST_LLM_TIMEOUT_MS, Math.floor(deadline - performance.now()))
+        if (timeoutMs <= 0) return explain(base, 'model_failed')
+        const { passages, lines } = suggestionEvidence(title, snippet)
         const host = (() => {
             try {
                 return new URL(url).hostname
@@ -298,15 +342,9 @@ export const suggestMethods = {
                 return ''
             }
         })()
-        // D157：给 freeSuggestion.primary 提供用户的顶级领域词汇参考——primary 语义一致时优先
-        // 用同义词，模型输出才能锚定回本地层级（「开发技术」→「开发」）
-        const domainNames = folders
-            .filter(f => f.parent_id === null)
-            .slice(0, 40)
-            .map(f => f.name)
-            .join('、')
         try {
             const out = await llm.chatJson<{
+                purpose?: unknown
                 candidates?: Array<{ category?: string; confidence?: number }>
                 freeSuggestion?: {
                     primary?: string
@@ -319,41 +357,60 @@ export const suggestMethods = {
                     {
                         role: 'system',
                         content:
-                            '你是书签分类助手。只返回 JSON，格式：' +
-                            '{"candidates":[{"category":"目录名","confidence":0.0-1.0}],' +
-                            '"freeSuggestion":{"primary":"一级类目","subcategory":"二级类目","tags":["标签"],"confidence":0.0-1.0}}。' +
-                            '要求：' +
-                            '1) candidates 优先从给定目录中选择，若都不合适可给出建议新目录名，最多 3 个；' +
-                            '2) freeSuggestion 只按 URL/HOST/TITLE 与页面内容语义分类，不受本地目录名影响；' +
-                            '3) 一级类目使用简洁中文（如：影音影视、开发技术、电商商业、设计创意、学习教育、生活娱乐、新闻资讯、社交社区、工具软件、金融理财、游戏动漫、其他）；' +
-                            '4) subcategory 用 2-8 字的「内容领域」短语（如：云通信、图床、短链接、组件库），不要带形式/载体词（API、SDK、平台、网站、官网、服务商等），不要与 primary 相同或仅为其别名，不要编造和页面无关领域；' +
-                            '5) tags 最多 4 个短标签；' +
-                            '6) 「其他/待整理/未分类/杂项」等兜底目录不是分类：置信不得超过 0.5；' +
-                            '拿不准时压低置信或只给 freeSuggestion/新目录建议，不要把兜底目录当高置信首选；' +
-                            '7) 提供了页面标题/描述/正文摘录时，以页面内容为主要分类依据，不要仅凭域名或站名猜测；' +
-                            '8) ' +
-                            CLASSIFY_PRINCIPLE +
+                            '你是书签分类助手。' +
+                            CLASSIFY_PRINCIPLE + BLIND_PURPOSE_INSTRUCTIONS +
+                            `只返回 JSON：{${BLIND_PURPOSE_SCHEMA}}。` +
                             userRulesNote(this.store.getOrganizeRules()),
                     },
                     {
                         role: 'user',
                         content:
-                            `URL: ${url}\nHOST: ${host}\nTITLE: ${title || '(empty)'}\n` +
-                            (snippet
-                                ? [
-                                      snippet.title ? `页面标题: ${snippet.title}` : '',
-                                      snippet.description ? `页面描述: ${snippet.description}` : '',
-                                      snippet.text ? `正文摘录: ${snippet.text}` : '',
-                                  ]
-                                      .filter(Boolean)
-                                      .join('\n') + '\n'
-                                : '') +
-                            `可选目录（每行一个）:\n${folderLines}` +
-                            (domainNames ? `\n用户顶级领域参考（freeSuggestion.primary 语义一致时优先选这些）: ${domainNames}` : ''),
+                            `URL: ${url}\nHOST: ${host}\n` + lines.join('\n'),
                     },
                 ],
-                { temperature: 0.1, timeoutMs: SUGGEST_LLM_TIMEOUT_MS },
+                { temperature: 0.1, timeoutMs },
             )
+            const answer = out?.purpose
+            const numbered = !!answer && typeof answer === 'object' && 'evidenceId' in answer
+            const id = numbered ? answer.evidenceId : undefined
+            const passage = typeof id === 'number' && Number.isSafeInteger(id) ? passages[id - 1] : undefined
+            const purpose = numbered
+                ? readPurpose({ ...answer, evidence: passage }, passages)
+                : readPurpose(answer, [title, snippet?.title, snippet?.description, snippet?.text])
+            if (purpose !== undefined) {
+                const empty: SuggestResult = {
+                    ...base, source: 'none', category: '未分类', confidence: 0, folderId: null,
+                    folderPath: [], candidates: [], newCategorySuggestions: [], llmCategorySuggestion: null,
+                }
+                if (!purpose) {
+                    const unsure = answer && typeof answer === 'object' && 'confidence' in answer &&
+                        typeof answer.confidence === 'number' && answer.confidence < PURPOSE_REUSE_MIN
+                    return explain(empty, unsure ? 'uncertain' : 'invalid_evidence')
+                }
+                const folders = suggestionFolders(this)
+                const local = localPurposeFallback(purpose, folders.map(f => f.name))
+                const folder = local?.existing ? folders.find(f => f.name === local.category) : undefined
+                const proposedParent = normalizeFolderName(purpose.parent) !== normalizeFolderName(purpose.label)
+                    ? matchDomainLoose(folders, purpose.parent) : undefined
+                const parent = proposedParent && supportsPurpose(purpose, proposedParent.name) ? proposedParent : undefined
+                const category = !folder && parent ? `${parent.name}/${purpose.label}` : purpose.label
+                const path = folder ? this.store.folderPath(folder.id) : []
+                const fallback: SuggestResult = !local ? empty : {
+                    ...empty, category: folder ? path.join('/') : category,
+                    confidence: purpose.confidence, source: 'llm', folderId: folder?.id ?? null, folderPath: path,
+                    candidates: folder ? [{
+                        folderId: folder.id, name: folder.name, path, confidence: purpose.confidence,
+                        source: 'llm', reason: `页面用途「${purpose.label}」 · ${purpose.evidence}`,
+                    }] : [],
+                    newCategorySuggestions: folder ? [] : [category],
+                }
+                // 只有唯一同名可免语义映射。歧义、低于新建门槛、别名等仍让模型看到实际目录。
+                if (folder && normalizeFolderName(folder.name) === normalizeFolderName(purpose.label)) return fallback
+                const mapped = await matchPurposeFolders(this, llm, folders, purpose, { url, title }, deadline, fallback)
+                return explain(mapped, mapped.emptyReason ?? 'no_match')
+            }
+            const folders = this.store.listFolders().filter(f => f.is_system_inbox !== 1 && f.name !== '私人收藏')
+            // 旧模型协议（candidates / freeSuggestion）
             const raw = Array.isArray(out?.candidates) ? out.candidates : []
             const firstRaw = raw.find(c => String(c?.category ?? '').trim().length > 0)
             const freePrimary = String(out?.freeSuggestion?.primary ?? '')
@@ -504,7 +561,7 @@ export const suggestMethods = {
                 }
             }
             if (mapped.length === 0) {
-                if (newCategorySuggestions.length === 0) return base
+                if (newCategorySuggestions.length === 0) return explain(base, 'no_match')
                 return { ...base, newCategorySuggestions, llmCategorySuggestion, ...(similar ? { similarExisting: similar } : {}) }
             }
             const top = mapped[0]!
@@ -523,7 +580,7 @@ export const suggestMethods = {
             }
         } catch (err) {
             console.warn('[suggest] llm fallback failed:', String(err).slice(0, 120))
-            return base
+            return explain(base, 'model_failed')
         }
     },
 }

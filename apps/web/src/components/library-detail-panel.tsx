@@ -242,7 +242,7 @@ export function LibraryDetailPanel({
                                         detail.description
                                     }
                                 >
-                                    ✎ {detail.description}
+                                    <Pencil aria-hidden size={14} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> {detail.description}
                                 </span>
                             )}
                             <button

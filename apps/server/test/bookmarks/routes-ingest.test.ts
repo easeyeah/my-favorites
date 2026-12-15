@@ -193,6 +193,30 @@ describe('Netscape HTML 导入与导出（F1.1 通道2 / F1.6）', () => {
         expect(body.imported).toBe(1)
     })
 
+    it('HTML 导入分拆无效与重复：skipped_invalid 不并入 skipped_duplicate', async () => {
+        env = makeEnv()
+        const html = [
+            '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+            '<DL><p>',
+            '<DT><A HREF="https://ok.example/a">好的</A>',
+            '<DT><A HREF="not-a-url">坏的</A>',
+            '<DT><A HREF="https://ok.example/a">重复</A>',
+            '</DL><p>',
+        ].join('\n')
+        const res = await env.app.request('/api/v1/bookmarks/ingest/html', {
+            method: 'POST',
+            headers: { 'content-type': 'text/html' },
+            body: html,
+        })
+        const body = (await res.json()) as {
+            imported: number
+            skipped_duplicate: number
+            skipped_invalid: number
+            total: number
+        }
+        expect(body).toMatchObject({ imported: 1, skipped_duplicate: 1, skipped_invalid: 1, total: 3 })
+    })
+
     it('JSON/HTML 导出可迁移', async () => {
         env = makeEnv()
         await env.app.request('/api/v1/bookmarks/ingest', {
@@ -269,5 +293,102 @@ describe('书签 CRUD（F1.3）', () => {
             body: JSON.stringify({ url: 'javascript:alert(1)', title: 'x' }),
         })
         expect(res.status).toBe(400)
+        const body = (await res.json()) as { error?: string; hint?: string }
+        expect(body.error).toBe('invalid_url')
+        expect(body.hint).toMatch(/http/)
     })
+
+    it('返工 E1：重复收藏对隐藏私密不回传真实标题/ID；获准可见与已转资料兼容', async () => {
+        env = makeEnv()
+        const secretTitle = '私密银行流水-E1-SECRET'
+        const created = (await (
+            await env.app.request('/api/v1/bookmarks', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    url: 'https://e1-private.example/ledger',
+                    title: secretTitle,
+                }),
+            })
+        ).json()) as { id: string }
+        expect(created.id).toBeTruthy()
+        await env.app.request(`/api/v1/bookmarks/${created.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ isPrivate: true }),
+        })
+
+        const hidden = await env.app.request('/api/v1/bookmarks', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ url: 'https://e1-private.example/ledger', title: '尝试重复' }),
+        })
+        expect(hidden.status).toBe(200)
+        const hiddenBody = (await hidden.json()) as Record<string, unknown>
+        expect(hiddenBody.duplicate).toBe(true)
+        expect(hiddenBody.private).toBe(true)
+        expect(hiddenBody.id).toBe('')
+        expect(JSON.stringify(hiddenBody)).not.toContain(secretTitle)
+        expect(JSON.stringify(hiddenBody)).not.toContain(created.id)
+
+        const visible = (await (
+            await env.app.request('/api/v1/bookmarks', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'X-MF-Private': '1' },
+                body: JSON.stringify({ url: 'https://e1-private.example/ledger', title: '可见重复' }),
+            })
+        ).json()) as { id: string; duplicate: boolean; title: string; private?: boolean }
+        expect(visible.duplicate).toBe(true)
+        expect(visible.id).toBe(created.id)
+        expect(visible.title).toBe(secretTitle)
+        expect(visible.private).toBeUndefined()
+
+        // 未创建第二条（/bookmarks 契约为数组）
+        const list = (await (
+            await env.app.request('/api/v1/bookmarks?limit=100', { headers: { 'X-MF-Private': '1' } })
+        ).json()) as { url_raw: string }[]
+        expect(list.filter(b => b.url_raw.includes('e1-private.example/ledger')).length).toBe(1)
+
+        // 已转资料 + 私密：隐藏态仍不回传真实标题/ID
+        env.store.db
+            .prepare('UPDATE bookmarks SET materialized_at = ? WHERE id = ?')
+            .run(new Date().toISOString(), created.id)
+        const matHidden = (await (
+            await env.app.request('/api/v1/bookmarks', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ url: 'https://e1-private.example/ledger', title: '资料重复' }),
+            })
+        ).json()) as Record<string, unknown>
+        expect(matHidden.duplicate).toBe(true)
+        expect(matHidden.private).toBe(true)
+        expect(matHidden.materialized).toBe(true)
+        expect(matHidden.id).toBe('')
+        expect(JSON.stringify(matHidden)).not.toContain(secretTitle)
+        expect(matHidden.title).toBe('已在资料库')
+    })
+})
+
+it.each(['remove', 'keep'])('指定目录收藏媒体时响应与 D101 落库状态一致（%s）', async policy => {
+    env = makeEnv()
+    env.store.setPref('material_bookmark_policy', policy)
+    const folder = env.store.createFolder('学习专注', null, 'user', false)
+    const res = await env.app.request('/api/v1/bookmarks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+            url: 'https://www.youtube.com/watch?v=study-lofi',
+            title: '学习时听的 Lo-Fi 直播',
+            folderId: folder.id,
+            userChoice: true,
+        }),
+    })
+    expect(res.status).toBe(201)
+    const body = (await res.json()) as { id: string; folder_id: string; materialized?: boolean }
+    const saved = env.store.getBookmark(body.id)!
+    expect(env.store.getActiveMaterialByBookmark(body.id)).toBeTruthy()
+    expect(!!saved.materialized_at).toBe(policy === 'remove')
+    expect(body.folder_id).toBe(saved.folder_id)
+    expect(!!body.materialized).toBe(!!saved.materialized_at)
+    if (policy === 'keep') expect(saved.folder_id).toBe(folder.id)
 })

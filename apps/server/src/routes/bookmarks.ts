@@ -48,7 +48,11 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         const raw = c.req.query('url')
         if (!raw) return c.json({ error: 'url_required' }, 400)
         const canon = canonicalizeUrl(raw)
-        if (!canon) return c.json({ error: 'invalid_url' }, 400)
+        if (!canon)
+            return c.json(
+                { error: 'invalid_url', hint: '请使用以 http:// 或 https:// 开头的完整网址，修改后可直接重试' },
+                400,
+            )
         const bm = store.findByCanonical(canon.canonical)
         if (!bm) return c.json({ found: false })
         if (bm.is_private && !privateVisible(c)) return c.json({ found: false })
@@ -148,7 +152,7 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         const rawOffset = Number(c.req.query('offset'))
         const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0
         return c.json({
-            items: store.listBookmarks({ ...filter, limit, offset }),
+            items: store.listBookmarks({ ...filter, browserOrder: true, limit, offset }),
             total: store.countBookmarksPage(filter),
         })
     })
@@ -183,11 +187,31 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         }
         if (!body.url) return c.json({ error: 'url_required' }, 400)
         const canon = canonicalizeUrl(body.url)
-        if (!canon) return c.json({ error: 'invalid_url' }, 400)
+        if (!canon) {
+            return c.json(
+                { error: 'invalid_url', hint: '请使用以 http:// 或 https:// 开头的完整网址，修改后可直接重试' },
+                400,
+            )
+        }
         const existing = store.findByCanonical(canon.canonical)
         if (existing) {
+            const materialized = Boolean(existing.materialized_at)
+            // 返工 E1：与 by-url 同口径——无私密可见权时不得回传隐藏标题/ID/路径
+            if (existing.is_private && !privateVisible(c)) {
+                return c.json(
+                    {
+                        duplicate: true,
+                        private: true,
+                        materialized,
+                        // 占位字段兼容旧客户端读 title，不得为真实私密标题
+                        title: materialized ? '已在资料库' : '已收藏（私密）',
+                        id: '',
+                    },
+                    200,
+                )
+            }
             // D91：命中已转资料的隐藏行 → 告诉收藏方「已在资料库」，不复活书签
-            return c.json({ ...existing, duplicate: true, materialized: Boolean(existing.materialized_at) }, 200)
+            return c.json({ ...existing, duplicate: true, materialized }, 200)
         }
         const suggest = pipeline.suggest(body.url, body.title ?? body.url)
         const folderIdForced = body.folderId && store.getFolder(body.folderId) ? body.folderId : undefined
@@ -213,7 +237,9 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         // D143 A2：创建后置动作收口 pipeline 单点（webhook + 媒体物化 + 无扩展捕获触发）——
         // 与 MCP bookmarks_add 共用，路由层不再内联任何后置逻辑。
         await pipeline.onBookmarkCreated(bm)
-        return c.json({ ...bm, suggest }, 201)
+        // D101 形态级资料可能已移至锚点。响应使用创建后置动作完成时的实际位置。
+        const saved = store.getBookmark(bm.id) ?? bm
+        return c.json({ ...saved, suggest, materialized: Boolean(saved.materialized_at) }, 201)
     })
 
     api.patch('/bookmarks/:id', async c => {
@@ -244,7 +270,14 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         if (body.folderId !== undefined && body.folderId !== bm.folder_id) store.clearInboxState(id)
         if (body.url !== undefined && body.url !== bm.url_raw) {
             const canon = canonicalizeUrl(body.url)
-            if (!canon) return c.json({ error: 'invalid_url' }, 400)
+            if (!canon)
+                return c.json(
+                    {
+                        error: 'invalid_url',
+                        hint: '请使用以 http:// 或 https:// 开头的完整网址，修改后可直接重试',
+                    },
+                    400,
+                )
             const dup = store.findByCanonical(canon.canonical)
             if (dup && dup.id !== id) return c.json({ error: 'duplicate_url', existing_id: dup.id }, 409)
             Object.assign(fields, {

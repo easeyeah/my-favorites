@@ -8,7 +8,7 @@
  *     单条失败持久化入重试队列——「应用成功或已入队」才推进游标。
  *  2. 推送（浏览器 → 库）：重新扫描浏览器树，对比**已确认基线**生成出站操作，先落盘再发送；
  *     成功回执才出队并推进基线，失败复用原 opId 重发（见 lib/sync-plan.ts 的操作契约）。
- *  3. 重存基线与游标；受影响目录按库顺序（置顶 → 新入库）就地重排。
+ *  3. 重存基线与游标；回报浏览器遍历顺序。
  *
  * 对齐与过期恢复统一为 doRebuild：先把本地意图按同一套操作契约落库，再取一致性快照
  * （实体 + 水位）把浏览器收敛到库态——基线与游标在同一水位边界上建立。
@@ -74,7 +74,7 @@ import {
 import {
     SNAPSHOT_KEY, BOOKMARK_MAP_KEY, FOLDER_MAP_KEY, INFO_KEY, RETRY_QUEUE_KEY,
     PENDING_DELETES_KEY, PENDING_BROWSER_DELETES_KEY, LEGACY_RECOVER_PENDING_KEY,
-    REVISIONS_KEY, GENERATION_KEY, OUTBOX_KEY, REJECTED_KEY,
+    REVISIONS_KEY, GENERATION_KEY, ORDER_HASH_KEY, OUTBOX_KEY, REJECTED_KEY,
     readObj, setStorage,
     readRetryQueue, writeRetryQueue, enqueueRetry,
     readPendingDeletes, writePendingDeletes, readBrowserPlan, writeBrowserPlan,
@@ -94,7 +94,6 @@ export interface SyncStats {
     deletedBrowser: number
     deletedLibrary: number
     pushedOk: number
-    resortedFolders: number
     /** 本轮按约定策略（库侧现值优先）处理的真实并发冲突数 */
     conflicts: number
 }
@@ -145,7 +144,6 @@ const zeroStats = (): SyncStats => ({
     deletedBrowser: 0,
     deletedLibrary: 0,
     pushedOk: 0,
-    resortedFolders: 0,
     conflicts: 0,
 })
 const newOpId = (): string => crypto.randomUUID()
@@ -397,7 +395,7 @@ async function ensureBrowserFolder(appFolderId: string, ctx: PlaceCtx, ancestors
     return bid
 }
 
-/** 库 → 浏览器方向单条放置：无节点则绑 / 建；有则对齐标题、URL 与所在目录（顺序由 resort 收尾） */
+/** 库 → 浏览器方向单条放置：无节点则绑 / 建；有则对齐标题、URL 与所在目录 */
 async function placeBookmark(b: LibBookmark, ctx: PlaceCtx): Promise<void> {
     if (ctx.folders.inboxFolderId && b.folder_id === ctx.folders.inboxFolderId) return // D51：收纳盒条目不放置
     if (!b.url_raw) return // D79：无 URL 不放置——search({url:""}) 会绑错随机书签
@@ -547,27 +545,22 @@ async function convergeInboxEntries(ctx: PlaceCtx): Promise<void> {
     }
 }
 
-/** 目录内按管理台顺序就地重排（分页循环，旧 limit=1000 截断） */
-async function resortFolder(appFolderId: string, bmMap: Record<string, string>, ctx: PlaceCtx): Promise<void> {
-    const target = await ensureBrowserFolder(appFolderId, ctx)
-    let idx = 0
-    for (let offset = 0; ; offset += 1000) {
-        const rows = await api<LibBookmark[]>(
-            `/bookmarks?folderId=${encodeURIComponent(appFolderId)}&limit=1000&offset=${offset}`,
-            {
-                headers: { 'x-mf-private': '1' },
-            },
-        )
-        for (const row of rows) {
-            const bid = bmMap[row.id]
-            if (!bid || ctx.protectedLeaves?.has(bid)) continue
-            const node = (await browser.bookmarks.get(bid).catch(() => []))[0]
-            if (!node?.url) continue
-            await browser.bookmarks.move(bid, { parentId: target, index: idx })
-            idx++
-        }
-        if (rows.length < 1000) break
-    }
+// D190 顺序是独立视图，不修改内容修订、目录身份或删除基线。只传已绑定 ID。
+async function publishBrowserOrder(
+    walk: Walked, bmMap: Record<string, string>, fMap: Record<string, string>, deviceId: string,
+): Promise<void> {
+    const generation = await readObj<string | null>(GENERATION_KEY, null)
+    if (!generation) return
+    const byBrowser = new Map(Object.entries(bmMap).map(([app, browser]) => [browser, app]))
+    const folders = [...new Set(walk.folderOrder.map(id => fMap[id]).filter((id): id is string => !!id))]
+    const bookmarks = walk.leafList.map(node => byBrowser.get(node.id)).filter((id): id is string => !!id)
+    const body = JSON.stringify({ generation, deviceId, folders, bookmarks })
+    // 避免空闲设备定时同步覆盖另一台刚调整的顺序。仅成功回执后记住摘要。
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))
+    const hash = Array.from(new Uint8Array(digest)).join('.')
+    if (hash === await readObj(ORDER_HASH_KEY, '')) return
+    await api('/sync/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+    await setStorage({ [ORDER_HASH_KEY]: hash })
 }
 
 // ---------- 库侧删除保险丝 ----------
@@ -588,7 +581,6 @@ interface PullCtx extends PlaceCtx {
     walk: Walked
     deleteEvents: Array<{ id: string; url: string }>
     folderDeletes: Array<{ id: string; name: string }>
-    touched: Set<string>
     /** 库侧修订缓存（appId → content_revision），出站操作 baseRevision 的绑定依据 */
     revisions: Record<string, number>
     /** 拉取前浏览器侧已有未提交修改的实体（app id）：本轮若库侧也改了它 = 真实并发冲突 */
@@ -637,7 +629,7 @@ async function retireMaterialBookmark(row: LibBookmark, pc: PullCtx): Promise<vo
 
 /** 单条 pull 事件应用。失败抛出 → 调用方持久化入重试队列（游标推进的前提是「已应用或已入队」） */
 async function applyPullEvent(it: PullItem, pc: PullCtx): Promise<void> {
-    const { folders, fMap, base, walk, bmMap, stats, deleteEvents, folderDeletes, touched } = pc
+    const { folders, fMap, base, walk, bmMap, stats, deleteEvents, folderDeletes } = pc
     if (it.entity === 'bookmark' && ['materialize', 'upsert', 'move'].includes(it.op)) {
         const row = (it.payload ?? {}) as LibBookmark
         const knownRevision = pc.revisions[it.entity_id]
@@ -723,7 +715,6 @@ async function applyPullEvent(it: PullItem, pc: PullCtx): Promise<void> {
             stats.conflicts++
             console.warn(`[sync] 并发冲突（库侧优先）：bookmark ${it.entity_id}`)
         }
-        touched.add(folderId)
         if (it.op === 'upsert') await placeBookmark(b, pc)
         else {
             const bid = bmMap[b.id]
@@ -1178,8 +1169,10 @@ async function doRebuild(mode: 'fresh' | 'recover'): Promise<SyncInfo> {
         {},
     )
     const serverBmIds = new Set(idn.identities.map(i => i.browser_bookmark_id))
+    const libPending = await readPendingDeletes()
+    const guardedIds = new Set(libPending.bookmarks.map(d => bmMap[d.id]))
     for (const i of idn.identities) {
-        if (i.app_exists) continue
+        if (i.app_exists || guardedIds.has(i.browser_bookmark_id)) continue
         if (pendingBm().has(i.browser_bookmark_id) || protectedLocal.leaves.has(i.browser_bookmark_id)) continue
         const node = (await browser.bookmarks.get(i.browser_bookmark_id).catch(() => []))[0]
         if (node?.url) {
@@ -1231,15 +1224,7 @@ async function doRebuild(mode: 'fresh' | 'recover'): Promise<SyncInfo> {
         })
     }
 
-    // ⑦ 全目录按库顺序重排（受保护 / 待处理目录不重排，避免按库路径重建重复目录）
-    ctx.walk = curWalk
-    for (const appFolderId of libFolders.pathById.keys()) {
-        if (libFolders.inboxFolderId === appFolderId || protectedFolderApps.has(appFolderId)) continue
-        const byIdentity = livingBrowserFolder(fMap, appFolderId, curWalk.snapshot)
-        if (byIdentity && pendingFd().has(byIdentity)) continue
-        await resortFolder(appFolderId, bmMap, ctx)
-        stats.resortedFolders++
-    }
+    // ⑦ 保留浏览器现有位置
     await mergeDuplicateInboxFolders()
     await pruneEmptyMirrorFolders().catch(() => 0)
 
@@ -1267,7 +1252,6 @@ async function doRebuild(mode: 'fresh' | 'recover'): Promise<SyncInfo> {
     const newRevisions: Record<string, number> = {}
     for (const b of S.bookmarks) if (typeof b.content_revision === 'number') newRevisions[b.id] = b.content_revision
 
-    const libPending = await readPendingDeletes()
     const libPendingCount = libPending.bookmarks.length + libPending.folders.length
     const planCount = browserPlan.leaves.length + browserPlan.folders.length
     const info: SyncInfo = {
@@ -1305,6 +1289,7 @@ async function doRebuild(mode: 'fresh' | 'recover'): Promise<SyncInfo> {
     console.log(
         `[rebuild] 完成 mode=${mode} watermark=${S.watermark} outbox=${outbox.length} plan=${planCount} state=${info.state} ${info.alignMs}ms`,
     )
+    await publishBrowserOrder(finalWalk, bmMap, fMap, deviceId)
     // catch-up：重建期间用户又动了树 → 补一轮 tick（幂等）；有待处理 / 被拒操作时不空转
     if (
         outbox.length === 0 &&
@@ -1361,8 +1346,7 @@ async function doTick(confirmDeletes: boolean): Promise<SyncInfo> {
             }
         }
         browserPlan = emptyBrowserDeletePlan()
-        await writeBrowserPlan(browserPlan)
-        await writeOutbox(outbox)
+        await browser.storage.local.set({ [PENDING_BROWSER_DELETES_KEY]: browserPlan, [OUTBOX_KEY]: outbox })
     }
 
     let walk = await walkBrowser()
@@ -1415,12 +1399,11 @@ async function doTick(confirmDeletes: boolean): Promise<SyncInfo> {
         walk,
         deleteEvents: [],
         folderDeletes: [],
-        touched: new Set<string>(),
         revisions,
         localEditApps,
         existence: snapshot,
     }
-    const { deleteEvents, folderDeletes, touched } = pc
+    const { deleteEvents, folderDeletes } = pc
     let cursor = syncCursor
     {
         const retryQ = await readRetryQueue()
@@ -1464,26 +1447,25 @@ async function doTick(confirmDeletes: boolean): Promise<SyncInfo> {
     }
     if (resetRequired) return doRebuild('recover')
 
-    // 库侧删除：挂起的（确认时并入本轮）；保险丝触发则持久化挂起
+    // 只执行用户已见的挂起批次。本轮拉取的新删除独立判断，不能沿用旧批次的确认。
     if (confirmDeletes) {
         const persisted = await readPendingDeletes()
-        deleteEvents.unshift(...persisted.bookmarks)
-        folderDeletes.unshift(...persisted.folders)
+        await execBookmarkDeletes(persisted.bookmarks, pc)
+        await execFolderDeletes(persisted.folders, pc)
         await writePendingDeletes({ bookmarks: [], folders: [], at: 0 })
     }
     const { deletedFolderIds } = computeDeletedSets(snapshot, walk.snapshot)
     const folderGuard =
-        !confirmDeletes &&
         deletedFolderIds.size > DELETE_GUARD_FOLDER_MIN &&
         deletedFolderIds.size > Object.keys(snapshot.folders).length * DELETE_GUARD_FOLDER_RATIO
+    const persisted = await readPendingDeletes()
     if (deleteEvents.length > 0 || folderDeletes.length > 0) {
-        const bookmarkGuard = !confirmDeletes && guardHit(deleteEvents.length, Object.keys(snapshot.leaves).length)
-        if (bookmarkGuard || folderGuard) {
+        const bookmarkGuard = guardHit(deleteEvents.length, Object.keys(snapshot.leaves).length)
+        if (bookmarkGuard || folderGuard || persisted.bookmarks.length || persisted.folders.length) {
             info.deleteGuard = bookmarkGuard
                 ? { side: 'library', count: deleteEvents.length + folderDeletes.length }
                 : { side: 'browser', count: deletedFolderIds.size }
             // 任一侧保险丝触发，库侧删除事件都必须持久化（游标已越过，不持久化即丢失）
-            const persisted = await readPendingDeletes()
             const seenB = new Set(persisted.bookmarks.map(d => d.id))
             const seenF = new Set(persisted.folders.map(d => d.id))
             for (const d of deleteEvents) if (!seenB.has(d.id)) persisted.bookmarks.push(d)
@@ -1499,8 +1481,9 @@ async function doTick(confirmDeletes: boolean): Promise<SyncInfo> {
     // 目录删除：保险丝挂起时已随上面持久化，未挂起才执行
     if (!info.deleteGuard) await execFolderDeletes(folderDeletes, pc)
     // 孤儿目录清扫：fMap 中映射的库目录已不存在且浏览器目录为空 → 移除（非空保守保留）
+    const guardedFolders = new Set(persisted.folders.map(d => d.id))
     for (const [browserId, appFolderId] of Object.entries(fMap)) {
-        if (ctx.protectedFolders?.has(browserId)) continue
+        if (ctx.protectedFolders?.has(browserId) || guardedFolders.has(appFolderId)) continue
         if (!folders.pathById.has(appFolderId)) {
             const node = (await browser.bookmarks.get(browserId).catch(() => []))[0]
             if (!node || node.url) continue
@@ -1606,11 +1589,7 @@ async function doTick(confirmDeletes: boolean): Promise<SyncInfo> {
         })
     await drainOutbox({ deviceId, outbox, base, bmMap, fMap, revisions, rejected, stats, folders, walk })
 
-    // ③ 受影响目录重排（库顺序权威）
-    for (const fid of touched) {
-        await resortFolder(fid, bmMap, ctx)
-        stats.resortedFolders++
-    }
+    // ③ 清理重复投递口
     await mergeDuplicateInboxFolders()
 
     // ④ 固化：游标与状态机。存在性基线已在开局按 D75 合并（旧基线 ∪ 开局 walk），
@@ -1657,6 +1636,7 @@ async function doTick(confirmDeletes: boolean): Promise<SyncInfo> {
         `[sync] tick: del=${deleteEvents.length} folderDel=${folderDeletes.length} outbox=${outbox.length} plan=${planCount} libPending=${libPendingCount} state=${info.state}`,
     )
     const after = await walkBrowser()
+    await publishBrowserOrder(after, bmMap, fMap, deviceId)
     // 中途有用户改动 → 补一轮；有待处理 / 被拒操作 / 挂起删除时不空转（它们由常规触发重试）
     if (outbox.length === 0 && rejectedCount === 0 && planCount === 0 && treesDiffer(base, after.snapshot))
         scheduleSyncTick(5_000)
@@ -1813,11 +1793,76 @@ export async function setFavoritesSync(on: boolean): Promise<SyncInfo> {
     }
 }
 
-export async function runSyncTick(opts: { confirmDeletes?: boolean } = {}): Promise<SyncInfo> {
+// 取消的是镜像删除。仅恢复挂起集合，不覆盖其它尚未上传的本地修改。
+// 先读取一致性快照，完成放置后再原子替换计划与映射。中断时保留未决计划。
+async function cancelGuardedDeletes(): Promise<SyncInfo> {
+    const plan = await readBrowserPlan()
+    const pending = await readPendingDeletes()
+    if (!plan.leaves.length && !plan.folders.length && !pending.bookmarks.length && !pending.folders.length)
+        return doTick(false)
+    const base = await readObj<Snapshot | null>(SNAPSHOT_KEY, null)
+    if (!base) throw new Error('缺少同步基线，请先重新对齐')
+    const bmMap = await readObj<Record<string, string>>(BOOKMARK_MAP_KEY, {})
+    const fMap = await readObj<Record<string, string>>(FOLDER_MAP_KEY, {})
+    const snapshot = await api<SyncSnapshot>('/sync/snapshot')
+    const folders = indexFolders(snapshot.folders)
+    const walk = await walkBrowser()
+    const ctx: PlaceCtx = { deviceId: await getDeviceId(), folders, walk, bmMap, fMap, base, stats: zeroStats() }
+    const restoreFolders = new Set(plan.folders.map(f => f.appFolderId))
+    const restoreBookmarks = new Set(plan.leaves.map(b => b.appId))
+    for (const f of plan.folders) {
+        if (!walk.snapshot.folders[f.browserFolderId]) pruneSubtree(base, f.browserFolderId)
+    }
+    for (const b of plan.leaves) {
+        if (!walk.snapshot.leaves[b.browserId]) delete base.leaves[b.browserId]
+    }
+    const children = new Map<string, string[]>()
+    for (const f of snapshot.folders) {
+        if (!f.parent_id) continue
+        const ids = children.get(f.parent_id) ?? []
+        ids.push(f.id)
+        children.set(f.parent_id, ids)
+    }
+    // Set 的遍历会包含迭代过程中新增的后代。
+    for (const parent of restoreFolders) {
+        for (const child of children.get(parent) ?? []) restoreFolders.add(child)
+        if (folders.pathById.has(parent)) await ensureBrowserFolder(parent, ctx)
+    }
+    for (const b of snapshot.bookmarks) {
+        if (!restoreBookmarks.has(b.id) && !restoreFolders.has(b.folder_id)) continue
+        if (!walk.snapshot.leaves[bmMap[b.id] ?? '']) await placeBookmark(b, ctx)
+    }
+    // 库侧已删除的映射仅解绑对应节点，交由普通 create 流程重新入库和去重。
+    const live = new Set(snapshot.bookmarks.map(b => b.id))
+    for (const { id } of pending.bookmarks) {
+        const bid = bmMap[id]
+        if (!bid || live.has(id)) continue
+        delete base.leaves[bid]
+        delete bmMap[id]
+    }
+    const deletedFolders = new Set(pending.folders.map(f => f.id))
+    for (const [bid, id] of Object.entries(fMap)) {
+        if (!deletedFolders.has(id) || folders.rows.has(id)) continue
+        delete fMap[bid]
+        delete base.folders[bid]
+    }
+    await browser.storage.local.set({
+        [SNAPSHOT_KEY]: base,
+        [BOOKMARK_MAP_KEY]: bmMap,
+        [FOLDER_MAP_KEY]: fMap,
+        [PENDING_DELETES_KEY]: { bookmarks: [], folders: [], at: 0 },
+        [PENDING_BROWSER_DELETES_KEY]: emptyBrowserDeletePlan(),
+    })
+    return doTick(false)
+}
+
+export async function runSyncTick(opts: { confirmDeletes?: boolean; cancelDeletes?: boolean } = {}): Promise<SyncInfo> {
     try {
         const { favoritesSync } = await getConfig()
         if (!favoritesSync) return { at: Date.now(), phase: 'tick', ok: false, error: 'sync_off' }
-        const info = await runExclusive(() => doTick(opts.confirmDeletes === true), 'tick')
+        // 显式决定不能被正在执行的定时同步吞掉。
+        if (opts.cancelDeletes || opts.confirmDeletes) while (running) await running
+        const info = await runExclusive(opts.cancelDeletes ? cancelGuardedDeletes : () => doTick(opts.confirmDeletes === true), 'tick')
         await setInfoWrapped(info)
         return info
     } catch (err) {

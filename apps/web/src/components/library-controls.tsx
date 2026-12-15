@@ -57,7 +57,7 @@ export function MobileChip({
     title,
 }: {
     active: boolean
-    label: string
+    label: React.ReactNode
     onClick: () => void
     disabled?: boolean
     title?: string

@@ -1,3 +1,4 @@
+import { supportsPurpose } from '../pipeline/purpose-match'
 import { PRIVATE_FOLDER_NAME, stripFolderCodePrefix } from '@mf/shared'
 import { MAX_MAPPING_FOLDERS, MIN_NEW_FOLDER_ITEMS, PLAN_MAP_TIMEOUT_MS, PlanError, type FolderNode, type PlanContext } from './plan-contract'
 import { nameTokens, relPathOf, folderNameOf } from './plan-helpers'
@@ -196,6 +197,10 @@ export async function mapFolders(ctx: PlanContext): Promise<void> {
         }
         for (const node of toMap) {
             const raw = mapped.get(node.key)
+            const compatible = (id: string) => {
+                const folder = pool.get(id)
+                return !!folder && supportsPurpose({ label: node.name }, folder.name)
+            }
             // 模型是否对这个 key 明确回答了「复用谁」——答了 null 也是回答，不能被同名兜底覆盖
             const answered = raw !== undefined && raw.reuseId !== undefined
             const picked = raw?.reuseId ? String(raw.reuseId) : null
@@ -205,7 +210,7 @@ export async function mapFolders(ctx: PlanContext): Promise<void> {
             const prefixHits = sameName.length === 0 ? (byPrefix.get(stripFolderCodePrefix(node.name)) ?? []) : []
             reuse.set(
                 node.key,
-                picked && pool.has(picked)
+                picked && compatible(picked)
                     ? picked
                     : !answered && sameName.length === 1
                       ? sameName[0]!
@@ -217,21 +222,21 @@ export async function mapFolders(ctx: PlanContext): Promise<void> {
             const fbId = typeof raw?.fallbackId === 'string' ? raw.fallbackId : ''
             if (library) {
                 // 明确答 top → 顶级；答 under 且父目录可用 → 建在它之下；其余（漏答 / 父目录无效 / 仍答 inside）→ 名称兜底
-                const pid = typeof raw?.parentId === 'string' && pool.has(raw.parentId) ? raw.parentId : null
+                const pid = typeof raw?.parentId === 'string' && compatible(raw.parentId) ? raw.parentId : null
                 const parent =
                     raw?.place === 'under' && pid ? pid : raw?.place === 'top' ? null : heuristicParent(node.name)
-                if (parent) {
+                if (parent && compatible(parent)) {
                     placement.set(node.key, 'under')
                     underParent.set(node.key, parent)
                 } else placement.set(node.key, 'top')
-                fallback.set(node.key, fbId && pool.has(fbId) ? fbId : null)
+                fallback.set(node.key, fbId && compatible(fbId) ? fbId : null)
             } else {
                 placement.set(
                     node.key,
                     raw?.place === 'top' || raw?.place === 'inside' ? raw.place : fallbackPlace(node.name),
                 )
                 // D95：与来源无关的主题若同类太少不值得建目录，改归模型指定的最接近大类——不能指回来源目录自己或它的子树（那等于没挪）
-                fallback.set(node.key, fbId && pool.has(fbId) && !subtree.has(fbId) ? fbId : null)
+                fallback.set(node.key, fbId && compatible(fbId) && !subtree.has(fbId) ? fbId : null)
             }
         }
     }

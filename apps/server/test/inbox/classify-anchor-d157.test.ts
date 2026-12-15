@@ -75,9 +75,9 @@ describe('D157 LLM 语义建议锚定本地层级', () => {
         // 已有的近似目录降为备选（不冒充首选落点）
         expect(r.candidates.some(c => c.name === 'API接口服务')).toBe(true)
         expect(r.llmCategorySuggestion).toBeNull() // 综合建议已承载语义，原始自由建议不重复展示
-        // prompt 带了用户的顶级领域词汇参考
-        expect(captured[0]!.messages[1]!.content).toContain('用户顶级领域参考')
-        expect(captured[0]!.messages[1]!.content).toContain('开发')
+        // D179：语义锚定在本地完成，目录词汇不进入页面用途判断。
+        expect(captured[0]!.messages[1]!.content).not.toContain('用户顶级领域参考')
+        expect(captured[0]!.messages[1]!.content).not.toContain('API接口服务')
     })
 
     it('锚定子目录已存在（开发/云通信）→ 直接落子目录且为首选候选', async () => {

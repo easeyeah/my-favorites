@@ -487,6 +487,13 @@ export const foldersMethods = {
         totalCount: number
     }> {
         const folders = this.listFolders()
+        // 仅管理树跟随收藏夹，未映射目录稳定保留 D111 自然序。
+        const order = this.db.prepare(`
+            SELECT value AS id, key AS pos FROM json_each(
+                (SELECT value FROM sync_meta WHERE key = 'browser_order'), '$.folders')
+        `).all() as { id: string; pos: number }[]
+        const ranks = new Map(order.map(row => [row.id, row.pos]))
+        folders.sort((a, b) => (ranks.get(a.id) ?? order.length) - (ranks.get(b.id) ?? order.length))
         const counts = new Map<string, number>()
         const rows = this.db
             .prepare(

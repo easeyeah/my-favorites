@@ -38,6 +38,7 @@ const PAGES: Array<{ tab: TabKey; label: string; icon: typeof House }> = [
     { tab: 'bookmarks', label: '书签库 / 收纳盒', icon: BookMarked },
     { tab: 'materials', label: '资料', icon: FileText },
     { tab: 'nav', label: '导航站', icon: Globe },
+    { tab: 'capabilities', label: '能力', icon: Sparkles },
     { tab: 'settings', label: '设置', icon: Settings },
 ]
 

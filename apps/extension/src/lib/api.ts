@@ -226,14 +226,14 @@ export async function sendEvent(name: EventName, props?: Record<string, unknown>
     }
 }
 
-export async function api<T>(pathname: string, init?: RequestInit & { idempotencyKey?: string }): Promise<T> {
-    const { serverUrl } = await getConfig()
+export async function api<T>(pathname: string, init?: RequestInit & { idempotencyKey?: string }, stillCurrent?: () => boolean): Promise<T> {
+    const { serverUrl, token } = await getConfig()
+    if (stillCurrent && !stillCurrent()) throw new Error('request_superseded')
     const headers: Record<string, string> = {
         'content-type': 'application/json',
         ...(init?.headers as Record<string, string> | undefined),
     }
     if (init?.idempotencyKey) headers['Idempotency-Key'] = init.idempotencyKey
-    const { token } = await getConfig()
     if (token) headers['Authorization'] = `Bearer ${token}`
     const res = await fetch(`${serverUrl}/api/v1${pathname}`, { ...init, headers })
     if (!res.ok) {
@@ -269,6 +269,7 @@ export interface BookmarkDto {
     duplicate?: boolean
 }
 export interface SuggestDto {
+    emptyReason?: 'unconfigured' | 'restricted' | 'invalid_evidence' | 'uncertain' | 'no_match' | 'model_failed'
     category: string
     confidence: number
     source: 'domain_cache' | 'domain_map' | 'keyword' | 'llm' | 'none'

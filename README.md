@@ -68,8 +68,10 @@ pnpm --filter @mf/e2e test                           # Playwright（加载未打
 
 ## 文档
 
+[文档地图](docs/README.md) · [当前任务](docs/开发任务/README.md) · [待解决问题](docs/开发任务/待解决问题.md)
+
 - [docs/产品.md](docs/产品.md) — 功能现状与路线图（代码反向同步的活文档）
 - [docs/技术方案.md](docs/技术方案.md) — 架构、数据模型、API 全量清单、安全、部署
-- [docs/决策记录.md](docs/决策记录.md) — D1–D48 决策日志
-- [AGENTS.md](AGENTS.md) — AI 会话工作规则（红线 / UI 规范 / 当前进度）
+- [docs/决策记录.md](docs/决策记录.md) — 项目决策日志
+- [AGENTS.md](AGENTS.md) — AI 会话工作规则（红线 / UI 规范 / 任务交接）
 - [docs/归档/](docs/归档/README.md) — 历史版本文档（只读考古）

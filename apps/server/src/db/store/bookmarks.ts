@@ -5,6 +5,7 @@ import type { Store } from '../store'
 
 /** D135：列表过滤口径单点——listBookmarks 与 countBookmarksPage 共用，分页 total 与 items 永远同口径 */
 export interface BookmarkListFilter {
+    browserOrder?: boolean
     folderId?: string
     /** D89：子树范围（IN 查询，目录级整理/资料扫描用；与 folderId 互斥选择） */
     folderIds?: string[]
@@ -320,10 +321,18 @@ export const bookmarksMethods = {
         const offset = filter?.offset ?? 0
         // D104：limit="all" 不拼 LIMIT/OFFSET——全库操作（整理/查重/合并）不允许静默窗口
         const page = filter?.limit === 'all' ? '' : ` LIMIT ${limit} OFFSET ${offset}`
+        // D190 排序在 LIMIT 前完成。物化一次供 SQLite 建临时索引，避免逐行扫描 JSON。
+        const ordered = filter?.browserOrder
+        const prefix = ordered ? `WITH ranks AS MATERIALIZED (
+            SELECT value AS app_id, key AS pos FROM json_each(
+                (SELECT value FROM sync_meta WHERE key = 'browser_order'), '$.bookmarks')
+        ) ` : ''
+        const rankJoin = ordered ? 'LEFT JOIN ranks ON ranks.app_id = b.id' : ''
+        const rankOrder = ordered ? 'ranks.pos IS NULL, ranks.pos, ' : ''
         const sql = joined
-            ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE} ORDER BY ${wantInvalid ? "(b.status = 'dead') DESC, " : ''}b.pinned DESC, b.added_at DESC, b.id${page}`
-            : `SELECT * FROM bookmarks ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL ORDER BY pinned DESC, added_at DESC, id${page}`
-        return this.db.prepare(sql).all(...args) as unknown as BookmarkRow[]
+            ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${rankJoin} ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE} ORDER BY ${rankOrder}${wantInvalid ? "(b.status = 'dead') DESC, " : ''}b.pinned DESC, b.added_at DESC, b.id${page}`
+            : `SELECT b.* FROM bookmarks b ${rankJoin} ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL ORDER BY ${rankOrder}pinned DESC, added_at DESC, id${page}`
+        return this.db.prepare(prefix + sql).all(...args) as unknown as BookmarkRow[]
     },
 
     /** D135：与 listBookmarks 同一过滤构建器的 COUNT——页码分页的 total 不再全表取回 JS 数 */

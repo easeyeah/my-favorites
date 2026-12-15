@@ -1,3 +1,4 @@
+import type { IconName } from '@mf/shared'
 /**
  * 新标签页小组件注册表（D41 · docs/归档/新标签页小组件方案-v0.3.md）
  *
@@ -7,8 +8,8 @@
  */
 export type WidgetId = 'ip' | 'weather' | 'almanac'
 
-export const WIDGET_REGISTRY: ReadonlyArray<{ id: WidgetId; label: string; icon: string }> = [
-    { id: 'ip', label: '公网 IP', icon: '🌐' },
-    { id: 'weather', label: '天气', icon: '⛅' },
-    { id: 'almanac', label: '黄历', icon: '📅' },
+export const WIDGET_REGISTRY: ReadonlyArray<{ id: WidgetId; label: string; icon: IconName }> = [
+    { id: 'ip', label: '公网 IP', icon: 'globe' },
+    { id: 'weather', label: '天气', icon: 'cloud' },
+    { id: 'almanac', label: '黄历', icon: 'calendar' },
 ]

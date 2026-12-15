@@ -3,6 +3,7 @@
  * 与 popup 共享 src/lib/api 的 storage 配置。
  * 服务与账号、浏览器同步与投递口留在本机；通知与隐私策略统一由管理台设置。
  */
+import { iconPaths } from '@mf/shared'
 import { browser } from 'wxt/browser'
 import { getConfig, loginAccount, OFFICIAL_CLOUD_URL, registerAccount, saveConfig } from '../../src/lib/api'
 import { importItems, newImportKey, type ImportStat } from '../../src/lib/ingest'
@@ -25,6 +26,19 @@ const $ = (id: string) => document.getElementById(id) as HTMLInputElement
 
 const msg = (el: HTMLElement, text: string, ok = true) => {
     el.textContent = text
+    if (text) {
+        const ns = 'http://www.w3.org/2000/svg'
+        const svg = document.createElementNS(ns, 'svg')
+        const path = document.createElementNS(ns, 'path')
+        path.setAttribute('d', ok ? iconPaths.done : iconPaths.alert)
+        svg.append(path)
+        for (const [attr, value] of Object.entries({
+            viewBox: '0 0 24 24', width: '15', height: '15', fill: 'none', stroke: 'currentColor',
+            'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+        })) svg.setAttribute(attr, value)
+        svg.style.verticalAlign = '-.18em'
+        el.prepend(svg, ' ')
+    }
     el.classList.toggle('ok', ok)
     el.classList.toggle('err', !ok)
 }
@@ -199,7 +213,7 @@ async function refreshInboxPending(): Promise<void> {
                     res.lastError?.includes('401') || res.lastError?.includes('unauthorized')
                         ? '未登录或令牌失效'
                         : (res.lastError ?? '未知原因')
-                el.textContent = `⚠ ${res.pending} 条待同步（${why}）——登录后 1 分钟内自动恢复`
+                el.textContent = `${res.pending} 条待同步（${why}）——登录后 1 分钟内自动恢复`
             } else {
                 el.style.display = 'none'
             }
@@ -250,7 +264,7 @@ $('add-save').addEventListener('click', async () => {
         }
     }
     if (!mode) {
-        msg(el, `❌ 无法连接：${lastErr}（确认服务端已启动、地址正确）`, false)
+        msg(el, `无法连接：${lastErr}（确认服务端已启动、地址正确）`, false)
         return
     }
     const label = ($('add-label') as HTMLInputElement).value.trim() || hostOf(finalUrl)
@@ -315,7 +329,7 @@ $('test').addEventListener('click', async () => {
             const res = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(4000) })
             const body = (await res.json()) as { ok: boolean }
             if (body.ok) {
-                msg(el, base === raw ? `✅ 连接成功：${base}` : `✅ 连接成功（${base} 可达）`)
+                msg(el, base === raw ? `连接成功：${base}` : `连接成功（${base} 可达）`)
                 void refreshServerOverview()
                 await paintConnStatus()
                 return
@@ -329,7 +343,7 @@ $('test').addEventListener('click', async () => {
         lastErr.includes('Failed to fetch') || lastErr.includes('NetworkError')
             ? '网络层失败。排查：① Docker 服务端是否启动 ② 系统代理请将本地地址加入直连 ③ 换 127.0.0.1:端口 试试'
             : `服务端异常：${lastErr}`
-    msg(el, `❌ ${hint}`, false)
+    msg(el, `${hint}`, false)
 })
 
 // D70 切换账号：撤销当前令牌（服务端）+ 清本机记忆 → 回到登录表单
@@ -412,7 +426,7 @@ $('cloud-login').addEventListener('click', async () => {
         void refreshServerOverview()
         await paintConnStatus()
     } catch (e) {
-        msg(el, `❌ ${cloudErrText(e)}`, false)
+        msg(el, `${cloudErrText(e)}`, false)
     }
 })
 
@@ -443,7 +457,7 @@ $('cloud-register-btn').addEventListener('click', async () => {
         void refreshServerOverview()
         await paintConnStatus()
     } catch (e) {
-        msg(el, `❌ ${cloudErrText(e)}`, false)
+        msg(el, `${cloudErrText(e)}`, false)
     }
 })
 
@@ -474,14 +488,14 @@ let syncActionInFlight = false // 开关/立即同步进行中：禁止状态刷
 
 /** 单次同步结果的一句话结论（各处提示共用，避免「无论成败都说成功」） */
 function syncOutcomeText(info: SyncInfoView | undefined): string {
-    if (!info) return '✅ 同步完成'
-    if (info.state === 'pending_confirm') return `⏸ 同步完成，${info.pendingDeleteCount ?? 0} 条删除等待你确认`
+    if (!info) return '同步完成'
+    if (info.state === 'pending_confirm') return `同步完成，${info.pendingDeleteCount ?? 0} 条删除等待你确认`
     if (info.state === 'retrying') {
         const n = (info.retryCount ?? 0) + (info.outboxCount ?? 0)
-        return `🔄 同步完成，${n} 条变更尚未送达（将自动重试${info.error ? `：${info.error.slice(0, 60)}` : ''}）`
+        return `同步完成，${n} 条变更尚未送达（将自动重试${info.error ? `：${info.error.slice(0, 60)}` : ''}）`
     }
-    if (info.state === 'error') return `❌ ${info.error ?? '同步失败'}`
-    return '✅ 同步完成'
+    if (info.state === 'error') return `${info.error ?? '同步失败'}`
+    return '同步完成'
 }
 
 function paintSyncStatus(info: SyncInfoView | undefined, on: boolean): void {
@@ -494,15 +508,15 @@ function paintSyncStatus(info: SyncInfoView | undefined, on: boolean): void {
     if (info?.at) parts.push(`上次同步 ${new Date(info.at).toLocaleString()}`)
     // 状态机如实呈现：待确认 / 重试中 / 被拒绝 / 失败，都不停留在「成功」假象上
     if (info?.state === 'pending_confirm') {
-        parts.push(`⏸ ${info.pendingDeleteCount ?? 0} 条删除待确认`)
+        parts.push(`${info.pendingDeleteCount ?? 0} 条删除待确认`)
     } else if (info?.state === 'retrying') {
         const n = (info.retryCount ?? 0) + (info.outboxCount ?? 0)
-        parts.push(`🔄 ${n} 条变更待重试${info.error ? `（${info.error.slice(0, 60)}）` : ''}`)
+        parts.push(`${n} 条变更待重试${info.error ? `（${info.error.slice(0, 60)}）` : ''}`)
     } else if (info?.state === 'error' || (info && !info.ok && info.error !== 'sync_off')) {
-        parts.push(`❌ ${info.error ?? '同步失败'}（被拒绝的操作不会自动重试，请检查后重新修改）`)
+        parts.push(`${info.error ?? '同步失败'}（被拒绝的操作不会自动重试，请检查后重新修改）`)
     }
-    if ((info?.rejectedCount ?? 0) > 0 && info?.state !== 'error') parts.push(`⛔ ${info!.rejectedCount} 条操作被拒绝`)
-    if ((info?.conflicts ?? 0) > 0) parts.push(`⚠ ${info!.conflicts} 处并发修改以管理台为准`)
+    if ((info?.rejectedCount ?? 0) > 0 && info?.state !== 'error') parts.push(`${info!.rejectedCount} 条操作被拒绝`)
+    if ((info?.conflicts ?? 0) > 0) parts.push(`${info!.conflicts} 处并发修改以管理台为准`)
     const s = info?.stats ?? {}
     const detail = [
         s.pulledApplied ? `库→浏览器 ${s.pulledApplied}` : '',
@@ -518,9 +532,8 @@ function paintSyncStatus(info: SyncInfoView | undefined, on: boolean): void {
     syncStatusLine.textContent = parts.length > 0 ? parts.join(' ｜ ') : '同步已开启，等待首次收敛…'
     if (info?.deleteGuard || info?.state === 'pending_confirm') {
         guardRow.style.display = 'flex'
-        const count = info?.deleteGuard?.count ?? info?.pendingDeleteCount ?? 0
-        const side = info?.deleteGuard?.side === 'browser' ? '浏览器侧' : '库侧'
-        msg($('msg-sync'), `⚠️ 检测到 ${count} 条${side}批量删除，已暂停以防误删。确认无误后点下方按钮放行。`, false)
+        const count = info?.pendingDeleteCount ?? info?.deleteGuard?.count ?? 0
+        msg($('msg-sync'), `已暂停 ${count} 条待同步的删除操作。可取消并恢复，或确认执行全部待确认删除。`, false)
     } else {
         guardRow.style.display = 'none'
     }
@@ -553,7 +566,7 @@ syncMaster.addEventListener('change', async () => {
         (res: { info?: SyncInfoView; error?: string } | undefined) => {
             if (generation !== importAccountGeneration) return
             if (!res || res.error) {
-                msg($('msg-sync'), `❌ ${res?.error ?? '同步服务不可达（先测试连接）'}`, false)
+                msg($('msg-sync'), `${res?.error ?? '同步服务不可达（先测试连接）'}`, false)
                 syncActionInFlight = false
                 void refreshSyncStatus()
                 return
@@ -563,8 +576,8 @@ syncMaster.addEventListener('change', async () => {
             const onText =
                 res.info?.state === 'retrying' || res.info?.state === 'pending_confirm' || res.info?.state === 'error'
                     ? `已开启，${syncOutcomeText(res.info)}`
-                    : '✅ 已开启并完成全量对齐，同步完成'
-            msg($('msg-sync'), on ? onText : '✅ 已关闭同步（浏览器现有书签保留）')
+                    : '已开启并完成全量对齐，同步完成'
+            msg($('msg-sync'), on ? onText : '已关闭同步（浏览器现有书签保留）')
             setTimeout(() => { if (generation === importAccountGeneration) $('msg-sync').textContent = '' }, on ? 8000 : 3000)
             syncActionInFlight = false
             void refreshSyncStatus()
@@ -583,7 +596,7 @@ $('sync-now').addEventListener('click', () => {
         (res: { info?: SyncInfoView; error?: string } | undefined) => {
             if (generation !== importAccountGeneration) return
             if (!res || res.error) {
-                msg($('msg-sync'), `❌ ${res?.error ?? '同步服务不可达'}`, false)
+                msg($('msg-sync'), `${res?.error ?? '同步服务不可达'}`, false)
                 syncActionInFlight = false
                 void refreshSyncStatus()
                 return
@@ -594,6 +607,31 @@ $('sync-now').addEventListener('click', () => {
             void refreshSyncStatus()
         },
     )
+})
+
+$('sync-cancel-delete').addEventListener('click', async () => {
+    if (syncActionInFlight || browserImportWritesBlocked()) return
+    const generation = importAccountGeneration
+    syncActionInFlight = true
+    updateImportControls()
+    msg($('msg-sync'), '正在从保留侧恢复…')
+    try {
+        const res = (await browser.runtime.sendMessage({ type: 'sync-now', cancelDeletes: true })) as {
+            info?: SyncInfoView
+            error?: string
+        }
+        if (generation !== importAccountGeneration) return
+        if (!res?.info || res.error) throw new Error(res?.error ?? '同步服务不可达')
+        msg($('msg-sync'), res.info.state === 'ok' ? '已取消批量删除并恢复同步' : syncOutcomeText(res.info))
+    } catch (err) {
+        if (generation === importAccountGeneration) msg($('msg-sync'), '恢复失败，请重试。' + String(err), false)
+    } finally {
+        if (generation === importAccountGeneration) {
+            syncActionInFlight = false
+            updateImportControls()
+            void refreshSyncStatus()
+        }
+    }
 })
 
 $('sync-confirm-delete').addEventListener('click', () => {
@@ -609,18 +647,18 @@ $('sync-confirm-delete').addEventListener('click', () => {
             if (generation !== importAccountGeneration) return
             syncActionInFlight = false
             if (!res || res.error) {
-                msg($('msg-sync'), `❌ ${res?.error ?? '同步服务不可达，删除未执行'}`, false)
+                msg($('msg-sync'), `${res?.error ?? '同步服务不可达，删除未执行'}`, false)
             } else {
                 const info = res.info
                 if (info?.state === 'retrying')
                     msg(
                         $('msg-sync'),
-                        `🔄 已按确认范围提交删除，${(info.retryCount ?? 0) + (info.outboxCount ?? 0)} 条尚未完成（将自动重试）`,
+                        `已按确认范围提交删除，${(info.retryCount ?? 0) + (info.outboxCount ?? 0)} 条尚未完成（将自动重试）`,
                     )
                 else if (info?.state === 'pending_confirm')
-                    msg($('msg-sync'), `⏸ 已执行确认的删除，仍有 ${info.pendingDeleteCount ?? 0} 条待确认`)
-                else if (info?.state === 'error') msg($('msg-sync'), `❌ ${info.error ?? '部分删除未完成'}`, false)
-                else msg($('msg-sync'), '✅ 已按确认范围删除并完成同步')
+                    msg($('msg-sync'), `已执行确认的删除，仍有 ${info.pendingDeleteCount ?? 0} 条待确认`)
+                else if (info?.state === 'error') msg($('msg-sync'), `${info.error ?? '部分删除未完成'}`, false)
+                else msg($('msg-sync'), '已按确认范围删除并完成同步')
             }
             setTimeout(() => { if (generation === importAccountGeneration) $('msg-sync').textContent = '' }, 6000)
             void refreshSyncStatus()
@@ -677,7 +715,7 @@ function updateImportControls(): void {
     $('reimport-run').disabled = blocked || missingReading || fullReading
     // 有活动任务时此按钮仍能打开详情，但不能开始另一轮。
     $('browser-reimport-run').disabled = missingBusy || missingReading || fullReading
-    for (const id of ['sync-master', 'sync-now', 'sync-confirm-delete', 'inbox', 'sweep', 'inbox-parent'])
+    for (const id of ['sync-master', 'sync-now', 'sync-confirm-delete', 'sync-cancel-delete', 'inbox', 'sweep', 'inbox-parent'])
         $(id).disabled = blocked || syncActionInFlight
     for (const id of ['server-select', 'server-remove', 'acct-switch', 'cloud-login', 'cloud-register-btn', 'add-save'])
         $(id).disabled = browserImportIdentityBusy()
@@ -1156,7 +1194,7 @@ $('browser-reimport-download').addEventListener('click', async () => {
 $('inbox').addEventListener('click', async () => {
     const el = $('msg-inbox')
     await browser.runtime.sendMessage({ type: 'setup-inbox' }, () => {
-        msg(el, '✅ 收纳盒已创建（书签栏可见「📥 收纳盒」）')
+        msg(el, '收纳盒已创建（书签栏可见「收纳盒」）')
     })
 })
 
@@ -1172,7 +1210,7 @@ void loadInboxParent()
 parentSel.addEventListener('change', async () => {
     await browser.storage.local.set({ inboxParent: parentSel.value })
     await browser.runtime.sendMessage({ type: 'setup-inbox' }, () => {
-        msg($('msg-inbox'), parentSel.value === '2' ? '✅ 已移到「其他书签」下' : '✅ 已移到书签栏')
+        msg($('msg-inbox'), parentSel.value === '2' ? '已移到「其他书签」下' : '已移到书签栏')
     })
 })
 
@@ -1180,7 +1218,7 @@ $('sweep').addEventListener('click', async () => {
     const el = $('msg-inbox')
     msg(el, '清扫中…')
     await browser.runtime.sendMessage({ type: 'sweep-inbox' }, (res: { moved?: number } | undefined) => {
-        msg(el, `✅ 已归位 ${res?.moved ?? 0} 条（可在 popup「收纳盒」查看/撤销）`)
+        msg(el, `已归位 ${res?.moved ?? 0} 条（可在 popup「收纳盒」查看/撤销）`)
     })
 })
 

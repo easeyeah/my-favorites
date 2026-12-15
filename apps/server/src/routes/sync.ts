@@ -3,12 +3,30 @@
  * 一致性快照（固定水位）、浏览器侧 diff 落库（/sync/apply，幂等）。
  * D137⑤-3：legacy /sync/push 直推端点已撤（零生产调用方，D81 起端侧统一走 /sync/apply）。
  */
+import { currentUserId } from '../db/tenancy'
 import type { Hono } from 'hono'
 import { applySyncMutations } from '../services/sync-apply'
 import type { RouteContext } from './context'
 
 export function mountSync(api: Hono, ctx: RouteContext): void {
     const { store } = ctx
+
+    api.post('/sync/order', async c => {
+        const body = await c.req.json().catch(() => null)
+        const validIds = (ids: unknown): ids is string[] =>
+            Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.length > 0) && new Set(ids).size === ids.length
+        if (!validIds(body?.folders) || !validIds(body?.bookmarks) || typeof body.deviceId !== 'string')
+            return c.json({ error: 'invalid_order', hint: '请检查目录和书签 ID 是否重复或缺失' }, 400)
+        if (store.getPref('sync_paused') === true)
+            return c.json({ error: 'sync_paused', hint: '请先在管理台恢复同步' }, 409)
+        if (body.generation !== store.syncGeneration())
+            return c.json({ error: 'reset_required', hint: '书签库已更换，请重新同步' }, 409)
+        const changed = store.saveBrowserOrder(body.folders, body.bookmarks)
+        if (changed) ctx.hub.publish({
+            entity: 'browser_order', entity_id: '', op: 'change', device: body.deviceId, user: currentUserId(),
+        })
+        return c.json({ changed })
+    })
 
     // ---------- F1.7 多端同步（变更日志 + 游标） ----------
     api.get('/sync/pull', c => {

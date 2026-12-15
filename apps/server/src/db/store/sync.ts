@@ -363,6 +363,15 @@ export const syncMethods = {
         return row.m ?? null
     },
 
+    // D190 只存应用 ID 的遍历顺序。单条替换，避免两类顺序来自不同设备。
+    saveBrowserOrder(this: Store, folders: string[], bookmarks: string[]): boolean {
+        const result = this.db.prepare(`
+            INSERT INTO sync_meta(key, value) VALUES ('browser_order', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value
+        `).run(JSON.stringify({ folders, bookmarks }))
+        return result.changes !== 0
+    },
+
     /** 库代际标识（迁移 v15 生成）：DB 恢复/替换后与设备存储的代际不符 → reset_required */
     syncGeneration(this: Store): string {
         const row = this.db.prepare("SELECT value FROM sync_meta WHERE key = 'generation'").get() as

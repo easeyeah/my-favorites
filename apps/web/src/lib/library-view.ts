@@ -11,7 +11,7 @@ export const dedupeById = (rows: Bookmark[]): Bookmark[] => {
     return rows.filter(row => (seen.has(row.id) ? false : (seen.add(row.id), true)))
 }
 
-export const inboxLabel = (name: string): string => `📥 ${name.replace(/^(?:\u{1F4E5}\s*)+/u, '')}`
+export const inboxLabel = (name: string): string => name.replace(/^(?:\u{1F4E5}\s*)+/u, '')
 
 export const folderPathOf = (tree: FolderTreeNode[], id: string): string => {
     const byId = new Map(tree.map(folder => [folder.id, folder]))

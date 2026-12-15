@@ -3,7 +3,7 @@
  * 留空用户名仍可使用旧单管理员密码登录；注册入口仅由实例的 registrationOpen 决定。
  */
 import { useEffect, useState } from 'react'
-import { AlertCircle, KeyRound, ShieldCheck, UserRound } from 'lucide-react'
+import { MonitorPlay, AlertCircle, KeyRound, ShieldCheck, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
     Dialog,
@@ -275,7 +275,7 @@ export function LoginPage({
                                 className="accent-[var(--primary)]"
                             />
                             <span className="text-muted-foreground">
-                                🎬 演示模式：浏览虚构样例数据，不连服务端、不动真实库
+                                <MonitorPlay aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 演示模式：浏览虚构样例数据，不连服务端、不动真实库
                             </span>
                         </label>
 
@@ -322,7 +322,7 @@ export function LoginPage({
 
                     {mock && (
                         <p className="text-muted-foreground mt-3 rounded-lg bg-muted px-3 py-2 text-center text-[11px]">
-                            🎬 演示模式：任意密码即可进入，数据仅存于浏览器内存
+                            <MonitorPlay aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 演示模式：任意密码即可进入，数据仅存于浏览器内存
                         </p>
                     )}
 

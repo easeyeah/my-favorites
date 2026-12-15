@@ -651,7 +651,7 @@ function TaskDetail({
                         cfg={cfg}
                         taskId={taskId}
                         task={task}
-                        onOpenSettings={() => go('settings', undefined, 'ai')}
+                        onOpenSettings={() => go('capabilities', undefined, 'ai')}
                     />
                 ) : (
                     <>

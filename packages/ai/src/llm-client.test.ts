@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { isLlmContentModeration, LlmClient, LlmUnavailableError } from './llm-client'
+import { isLlmContentModeration, LlmClient, LlmUnavailableError, parseUsageBlock } from './llm-client'
 import http from 'node:http'
 
 // 本地起一个最小 mock（与 docker/llm-mock.mjs 契约一致），测客户端而非网络
@@ -60,7 +60,12 @@ beforeAll(async () => {
                         ? '```json\n{"category":"开发"}\n```' // 模拟真实 LLM 的 markdown 包裹
                         : 'plain text'
                 res.writeHead(200, { 'content-type': 'application/json' })
-                res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }))
+                res.end(
+                    JSON.stringify({
+                        choices: [{ message: { role: 'assistant', content } }],
+                        usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9 },
+                    }),
+                )
                 return
             }
             res.writeHead(404).end()
@@ -83,6 +88,34 @@ describe('LlmClient', () => {
     it('chat 返回补全内容', async () => {
         const out = await client.chat([{ role: 'user', content: 'hello' }])
         expect(out).toBe('plain text')
+    })
+
+    it('D192：parseUsageBlock + onUsage 回调', async () => {
+        expect(parseUsageBlock(undefined).usageMissing).toBe(true)
+        expect(parseUsageBlock({ prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 })).toEqual({
+            promptTokens: 1,
+            completionTokens: 2,
+            totalTokens: 3,
+            usageMissing: false,
+        })
+        const events: unknown[] = []
+        const c = new LlmClient({
+            baseUrl: `http://localhost:${PORT}/v1`,
+            apiKey: 'test',
+            model: 'mock',
+            purpose: 'organize',
+            onUsage: e => events.push(e),
+        })
+        await c.chat([{ role: 'user', content: 'hello' }])
+        expect(events).toHaveLength(1)
+        expect(events[0]).toMatchObject({
+            kind: 'chat',
+            purpose: 'organize',
+            promptTokens: 7,
+            completionTokens: 2,
+            totalTokens: 9,
+            usageMissing: false,
+        })
     })
 
     it('chatJson 容忍 markdown 代码块包裹', async () => {

@@ -5,7 +5,7 @@
  * 路由用 location.hash：#tab?key=value，刷新/前进后退均可恢复。
  */
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { BookMarked, Globe, House, LibraryBig, Search, Settings } from 'lucide-react'
+import { MonitorPlay, BookMarked, Globe, House, LibraryBig, Search, Settings, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { syncNotifyStyle, Toaster } from '@/components/shared'
 import { CommandPalette } from '@/components/command-palette'
@@ -22,12 +22,12 @@ import {
     type HealthInfo,
 } from '@/lib/api'
 
-export const TAB_KEYS = ['overview', 'bookmarks', 'materials', 'nav', 'settings'] as const
+export const TAB_KEYS = ['overview', 'bookmarks', 'materials', 'nav', 'settings', 'capabilities'] as const
 export type TabKey = (typeof TAB_KEYS)[number]
 
 export interface Route {
     tab: TabKey
-    sub?: string // 二级页：如 #settings/connection
+    sub?: string // 二级页：如 #settings/account · #capabilities/ai
     params: URLSearchParams
 }
 
@@ -285,6 +285,7 @@ export function Shell({
                                     <Search className="size-3.5" /> <span className="hidden sm:inline">搜索</span>
                                     <kbd className="text-muted-foreground/60 hidden sm:inline rounded border px-1 text-[10px]">⌘K</kbd>
                                 </button>
+                                {navBtn('capabilities', '能力', Sparkles)}
                                 {navBtn('settings', '设置', Settings)}
                             </nav>
                         </div>
@@ -296,7 +297,7 @@ export function Shell({
                         <div className="bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
                             <div className="mx-auto flex w-full max-w-[920px] items-center gap-3 px-5 py-1.5 text-xs">
                                 <span className="min-w-0 flex-1">
-                                    🎬 演示模式：页面数据为浏览器内存中的虚构样例，与服务端真实库无关。
+                                    <MonitorPlay aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 演示模式：页面数据为浏览器内存中的虚构样例，与服务端真实库无关。
                                 </span>
                                 <button
                                     onClick={() => {

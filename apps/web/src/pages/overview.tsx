@@ -5,7 +5,7 @@
  */
 import { usePrivateVisible } from '@/lib/use-private-visible'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { RotateCcw, X } from 'lucide-react'
+import { CircleCheck, ShieldCheck, RotateCcw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton, greeting, PageScroll, SiteIcon, tidyNotify, timeAgo, todayLabel, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
@@ -23,6 +23,7 @@ import {
     type VersionRow,
 } from '@/lib/api'
 import { VERSION_UNDO_HINT, versionHeadline } from '@/lib/organize-version-copy'
+import { isGuideDismissed, setGuideDismissed as persistGuideDismissed } from '@/lib/guide-dismiss'
 import { cn } from '@/lib/utils'
 
 interface FeedItem {
@@ -33,9 +34,6 @@ interface FeedItem {
     undo?: VersionRow
     tag?: string
 }
-
-/** D143：空库首启引导（完成态从既有事实派生；可关闭） */
-const GUIDE_DISMISS_KEY = 'mf-guide-dismissed-v1'
 
 function GuideStep({
     n,
@@ -58,7 +56,7 @@ function GuideStep({
                     done ? 'bg-emerald-500/15 text-emerald-600' : 'bg-primary/10 text-primary',
                 )}
             >
-                {done ? '✓' : n}
+                {done ? <CircleCheck size={14} aria-hidden /> : n}
             </span>
             <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium">{title}</span>
@@ -90,7 +88,7 @@ export function Overview() {
 }
 
 function OverviewContent() {
-    const { cfg, refreshBadges } = useShell()
+    const { cfg, refreshBadges, currentUser } = useShell()
     const { go } = useRoute()
     const [stats, setStats] = useState<Stats | null>(null)
     const [health, setHealth] = useState<HealthReport | null>(null)
@@ -100,11 +98,12 @@ function OverviewContent() {
     const [undoing, setUndoing] = useState<string | null>(null)
     const [detailVersion, setDetailVersion] = useState<VersionRow | null>(null)
     const undoingRef = useRef(false)
-    // D143：空库首启引导——导航站完成态由既有事实派生（不在引导条里另存状态）
+    // D143：空库首启引导——导航站完成态由既有事实派生；关闭标记按账号隔离
     const [navPublished, setNavPublished] = useState(false)
-    const [guideDismissed, setGuideDismissed] = useState(
-        () => typeof localStorage !== 'undefined' && localStorage.getItem(GUIDE_DISMISS_KEY) === '1',
-    )
+    const [guideDismissed, setGuideDismissed] = useState(() => isGuideDismissed(currentUser?.userId))
+    useEffect(() => {
+        setGuideDismissed(isGuideDismissed(currentUser?.userId))
+    }, [currentUser?.userId])
 
     const request = useRef<AbortController | null>(null)
     const load = useCallback(() => {
@@ -199,7 +198,7 @@ function OverviewContent() {
             {/* 问候 */}
             <header className="pb-6 pt-1">
                 <h1 className="text-[22px] font-bold tracking-tight">
-                    {greeting()} <span className="align-middle">👋</span>
+                    {greeting()}
                 </h1>
                 <p className="text-muted-foreground mt-1.5 text-sm">
                     {todayLabel()}
@@ -209,17 +208,19 @@ function OverviewContent() {
                             {' · '}共 {stats.total.toLocaleString()} 条书签
                         </>
                     )}
-                    {calm && stats ? '，一切正常 ✨' : ''}
+                    {calm && stats ? '，一切正常' : ''}
                 </p>
             </header>
 
-            {/* D143：空库首启引导（四步，全部复用既有入口；完成态从事实派生，可关闭） */}
+            {/* 空库首启：主路径=添加第一条（规则模式，无需扩展/模型）；整理/发布/主页为可选 */}
             {stats && stats.total === 0 && !guideDismissed && (
-                <section className="bg-muted/40 mb-8 rounded-xl px-4 py-3.5">
+                <section className="bg-muted/40 mb-8 rounded-xl px-4 py-3.5" data-testid="empty-guide">
                     <div className="mb-2 flex items-start justify-between gap-3">
                         <div>
-                            <p className="text-sm font-semibold">把书签收进来，剩下的交给自动整理</p>
-                            <p className="text-muted-foreground mt-0.5 text-xs">四步走完就能每天用——不需要浏览器扩展。</p>
+                            <p className="text-sm font-semibold">先收进第一条链接</p>
+                            <p className="text-muted-foreground mt-0.5 text-xs">
+                                无需扩展或 AI 模型——规则引擎会建议目录；未选目录时先落收纳盒，后台自动归位。
+                            </p>
                         </div>
                         <Button
                             variant="ghost"
@@ -227,40 +228,49 @@ function OverviewContent() {
                             className="size-7 shrink-0 p-0"
                             aria-label="收起引导"
                             onClick={() => {
-                                localStorage.setItem(GUIDE_DISMISS_KEY, '1')
+                                persistGuideDismissed(currentUser?.userId, true)
                                 setGuideDismissed(true)
                             }}
                         >
                             <X className="size-3.5" />
                         </Button>
                     </div>
+                    <div className="mb-2 flex flex-wrap gap-2">
+                        <Button size="sm" onClick={() => go('bookmarks', { add: '1' })}>
+                            添加第一个书签
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => go('settings', {}, 'data')}>
+                            导入浏览器书签
+                        </Button>
+                    </div>
                     <ol className="space-y-0.5">
                         <GuideStep
                             n={1}
                             done={false}
-                            title="导入现有书签（HTML 文件）"
-                            desc="浏览器导出 HTML 后，在「设置 → 数据」导入"
-                            onClick={() => go('settings', {}, 'data')}
+                            title="添加第一个书签"
+                            desc="打开添加表单；规则模式可立刻保存，不配模型也能用"
+                            onClick={() => go('bookmarks', { add: '1' })}
                         />
                         <GuideStep
                             n={2}
-                            done={(versions?.length ?? 0) > 0}
-                            title="跑一次 AI 整理"
-                            desc="按主题建立目录；结果直接生效、随时可撤销"
-                            onClick={() => go('bookmarks')}
+                            done={false}
+                            title="批量导入（可选）"
+                            desc="浏览器导出 HTML 后，在「设置 → 数据」导入，保留映射目录"
+                            onClick={() => go('settings', {}, 'data')}
                         />
                         <GuideStep
                             n={3}
-                            done={navPublished}
-                            title="发布导航站"
-                            desc="挑一批目录生成公开主页（默认私有，可设密码）"
-                            onClick={() => go('nav')}
+                            done={(versions?.length ?? 0) > 0}
+                            title="整理（可选）"
+                            desc="有模型时可预览或直接整理；结果可撤销，跳过也不影响日常使用"
+                            onClick={() => go('bookmarks')}
                         />
                         <GuideStep
                             n={4}
-                            done={false}
-                            title="设为浏览器主页"
-                            desc="浏览器设置 → 启动时打开 → 填导航站地址（导航站页可复制）"
+                            done={navPublished}
+                            title="发布导航站 / 设主页（可选）"
+                            desc="不会自动公开或开启同步；公开范围与密码在导航站页自行确认"
+                            onClick={() => go('nav')}
                         />
                     </ol>
                 </section>
@@ -308,7 +318,7 @@ function OverviewContent() {
                     </div>
                 ) : feedSlice.length === 0 ? (
                     <p className="text-muted-foreground bg-muted/50 rounded-xl px-4 py-5 text-sm leading-relaxed">
-                        ✨ 一切正常。AI
+                        <CircleCheck aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 一切正常。AI
                         会在后台自动归位收纳盒、合并重复、定期体检——每一次自动处理都会出现在这里，随时可撤销。
                     </p>
                 ) : (
@@ -384,15 +394,15 @@ function OverviewContent() {
                             <button
                                 key={b.id}
                                 className="hover:bg-accent/50 flex w-full items-center gap-2.5 px-1.5 py-1.5 text-left transition-colors"
-                                title="打开原页"
+                                title="在书签库中查看"
                                 onClick={() => {
                                     void fetchers.recordBookmarkClick(cfg, b.id)
-                                    window.open(b.url_raw ?? b.url_canonical, '_blank')
+                                    go('bookmarks', { folderId: b.folder_id, q: b.title })
                                 }}
                             >
                                 <SiteIcon title={b.title} url={b.url_canonical} faviconUrl={b.favicon_url} size="sm" />
                                 <span className="min-w-0 flex-1 truncate text-[13px]">
-                                    {b.is_private === 1 && <span className="mr-0.5 text-xs">🛡</span>}
+                                    {b.is_private === 1 && <span className="mr-0.5 text-xs"><ShieldCheck aria-hidden size={14} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /></span>}
                                     {b.title}
                                 </span>
                                 <span className="text-muted-foreground/60 shrink-0 text-[11px]">

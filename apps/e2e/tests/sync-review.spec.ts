@@ -1,5 +1,5 @@
 /**
- * D81 复核清单 E2E（docs/同步整改复核清单-D81.md §3 验收项）。
+ * D81 复核清单 E2E（docs/归档/开发任务/2026-11-同步整改/同步整改复核清单-D81.md §3 验收项）+ 任务书 C 场景补网。
  *
  * 全部跑在鉴权 fixture（3008）+ 故障注入代理（3010）上，不触碰真实库。
  * 断言以可观测结果为主（库态 / 浏览器节点 / 同步状态），出站队列等内部状态只作补充断言。
@@ -10,6 +10,8 @@
  *  SYNC-R06 恢复完整保留本地意图（空目录 / 改名 / 搬家 / 书签移入新目录）；恢复期单条失败不丢不回退
  *  SYNC-R07 服务端已提交但响应丢失 → 复用原 opId，不覆盖后续修改；待处理期间重启 SW 操作仍在
  *  SYNC-R01 过期恢复不绕过目录删除保险丝；挂起重启 SW 仍待确认；确认后按范围删除，失败子操作保留
+ *  CARD-C1 两父下同名子树 + 空目录；一棵跨根往返，另一棵不动；恢复后再稳两轮
+ *  CARD-C6 库侧保险丝取消后连跑同步不补删；确认只删核准集合
  */
 import { test, expect, chromium } from '@playwright/test'
 import { mkdtempSync } from 'node:fs'
@@ -125,6 +127,7 @@ const browserFolder = async (page: import('@playwright/test').Page, title: strin
 
 // ---------- 扩展 ----------
 interface InfoView {
+    at?: number
     phase?: string
     ok?: boolean
     state?: string
@@ -606,4 +609,359 @@ test('SYNC-R01：过期恢复不绕过目录删除保险丝——挂起重启 SW
 
     await setSync(page, false)
     await ctx.close()
+})
+
+/** 稳定业务指纹：排除心跳/时间戳，只比根、父子、名、URL、身份映射规模 */
+async function stableFingerprint(page: import('@playwright/test').Page) {
+    const folders = (await libFolders())
+        .filter(f => f.name !== '📥 收纳盒')
+        .map(f => `${f.root ?? 'bar'}|${f.parent_id ?? '-'}|${f.name}`)
+        .sort()
+    const bookmarks = (await libBookmarks())
+        .map(b => `${b.folder_id}|${b.title}|${b.url_raw}`)
+        .sort()
+    const maps = await storage(page, [
+        'mfSyncFolderMap',
+        'mfSyncBookmarkMap',
+        'mfSyncOutbox',
+        'mfSyncPendingBrowserDeletes',
+        'mfSyncPendingDeletes',
+    ])
+    const fMap = (maps.mfSyncFolderMap as Record<string, string> | undefined) ?? {}
+    const bmMap = (maps.mfSyncBookmarkMap as Record<string, string> | undefined) ?? {}
+    const out = ((maps.mfSyncOutbox as OutOp[] | undefined) ?? []).map(o => o.opId).sort()
+    return {
+        folders,
+        bookmarks,
+        folderMapSize: Object.keys(fMap).length,
+        bookmarkMapSize: Object.keys(bmMap).length,
+        outbox: out,
+        pendingBrowser:
+            ((maps.mfSyncPendingBrowserDeletes as { leaves?: unknown[]; folders?: unknown[] } | undefined)?.leaves
+                ?.length ?? 0) +
+            ((maps.mfSyncPendingBrowserDeletes as { folders?: unknown[] } | undefined)?.folders?.length ?? 0),
+        pendingLib:
+            ((maps.mfSyncPendingDeletes as { bookmarks?: unknown[]; folders?: unknown[] } | undefined)?.bookmarks
+                ?.length ?? 0) +
+            ((maps.mfSyncPendingDeletes as { folders?: unknown[] } | undefined)?.folders?.length ?? 0),
+    }
+}
+
+test('CARD-C1：两父下同名子目录各放不同书签 + 空目录；一棵 bar→other→bar，另一棵不动；恢复后再稳两轮', async () => {
+    test.setTimeout(240_000)
+    const { ctx, page } = await launchExt(newProfile())
+    await loginExt(page)
+    await setSync(page, true)
+    const stamp = Date.now()
+    const urlA = `https://c1-a.example/${stamp}`
+    const urlB = `https://c1-b.example/${stamp}`
+
+    const p1 = await bm.create(page, '1', 'C1父甲')
+    const p2 = await bm.create(page, '1', 'C1父乙')
+    const childA = await bm.create(page, p1, 'C1同名')
+    const childB = await bm.create(page, p2, 'C1同名')
+    await bm.create(page, childA, 'C1书签甲', urlA)
+    await bm.create(page, childB, 'C1书签乙', urlB)
+    const empty = await bm.create(page, '1', 'C1空目录')
+    await settle(page)
+
+    const twins = (await libFolders()).filter(f => f.name === 'C1同名')
+    expect(twins.length).toBe(2)
+    const libA = await bmByUrl(urlA)
+    const libB = await bmByUrl(urlB)
+    expect(libA).toBeTruthy()
+    expect(libB).toBeTruthy()
+    expect(libA!.folder_id).not.toBe(libB!.folder_id)
+    expect(await folderByName('C1空目录')).toBeTruthy()
+    expect((await bm.get(page, empty))!.title).toBe('C1空目录')
+
+    // 只搬甲树：书签栏 → 其他收藏夹 → 书签栏；乙树与空目录不得被牵动
+    await bm.move(page, p1, '2')
+    await settle(page)
+    let moved = await folderByName('C1父甲')
+    expect(moved?.root).toBe('other')
+    expect((await folderByName('C1父乙'))?.root).toBe('bar')
+    expect((await folderByName('C1空目录'))?.root).toBe('bar')
+    const parentYi = await folderByName('C1父乙')
+    const afterMoveFolders = await libFolders()
+    expect((await bmByUrl(urlA))?.folder_id).toBe(
+        afterMoveFolders.find(f => f.name === 'C1同名' && f.parent_id === moved!.id)!.id,
+    )
+    expect((await bmByUrl(urlB))?.folder_id).toBe(
+        afterMoveFolders.find(f => f.name === 'C1同名' && f.parent_id === parentYi!.id)!.id,
+    )
+
+    await bm.move(page, p1, '1')
+    await settle(page)
+    moved = await folderByName('C1父甲')
+    expect(moved?.root).toBe('bar')
+    expect((await libFolders()).filter(f => f.name === 'C1同名').length).toBe(2)
+    expect((await libFolders()).filter(f => f.name === 'C1父甲').length).toBe(1)
+    expect((await bm.foldersNamed(page, 'C1同名')).length).toBe(2)
+    expect((await bmByUrl(urlA))?.title).toBe('C1书签甲')
+    expect((await bmByUrl(urlB))?.title).toBe('C1书签乙')
+    expect(await folderByName('C1空目录')).toBeTruthy()
+
+    const after = await stableFingerprint(page)
+    await settle(page)
+    expect(await stableFingerprint(page)).toEqual(after)
+    await settle(page)
+    expect(await stableFingerprint(page)).toEqual(after)
+    expect((await syncStatus(page)).info?.state).toBe('ok')
+    expect((await outbox(page)).length).toBe(0)
+
+    await setSync(page, false)
+    await ctx.close()
+})
+
+for (const cancel of [false, true])
+    test('CARD-C6：库侧保护 ' + (cancel ? '取消后恢复' : '确认只影响核准集合'), async () => {
+        test.setTimeout(240_000)
+        const stamp = Date.now()
+        const items = Array.from({ length: 40 }, (_, i) => ({
+            url: `https://c6-fuse.example/${stamp}-${i}`,
+            title: `C6批量${i}`,
+            folderPath: ['C6批量'],
+        }))
+        const ingest = await api('/bookmarks/ingest', {
+            method: 'POST',
+            body: JSON.stringify({ idempotencyKey: `c6-fuse-${stamp}`, items }),
+        })
+        expect(ingest.status).toBe(200)
+
+        const { ctx, page } = await launchExt(newProfile())
+        await loginExt(page)
+        await setSync(page, true)
+        const browserUrls = () =>
+            page.evaluate(
+                s =>
+                    new Promise<string[]>(resolve =>
+                        chrome.bookmarks.search({}, ns =>
+                            resolve(
+                                ns
+                                    .map(n => n.url ?? '')
+                                    .filter(u => u.includes(`c6-fuse.example/${s}-`))
+                                    .sort(),
+                            ),
+                        ),
+                    ),
+                stamp,
+            )
+        await poll(
+            async () => (await browserUrls()).length,
+            n => n === 40,
+            '浏览器对齐 40 条',
+            60_000,
+        )
+        await settle(page)
+        const fullSet = await browserUrls()
+        expect(fullSet).toHaveLength(40)
+
+        const all = await libBookmarks()
+        const targets = all.filter(b => b.url_raw.includes(`c6-fuse.example/${stamp}-`)).slice(0, 35)
+        expect(targets.length).toBe(35)
+        const keepUrls = fullSet.filter(u => !targets.some(t => t.url_raw === u)).sort()
+        expect(keepUrls).toHaveLength(5)
+        await Promise.all(targets.map(b => api(`/bookmarks/${b.id}`, { method: 'DELETE' })))
+        await page.locator('#sync-now').click()
+        await expect(page.locator('#sync-guard-row')).toBeVisible({ timeout: 15_000 })
+
+        // 未确认前：浏览器完整 40 URL 集合不变
+        expect(await browserUrls()).toEqual(fullSet)
+        await settle(page)
+        expect(await browserUrls()).toEqual(fullSet)
+        const mid = await stableFingerprint(page)
+        await settle(page)
+        expect(await browserUrls()).toEqual(fullSet)
+        expect((await stableFingerprint(page)).bookmarks).toEqual(mid.bookmarks)
+        expect((await syncStatus(page)).info?.state).toBe('pending_confirm')
+        // 等待时再次同步：仍 pending、完整 URL 集不变、不补删
+        await page.locator('#sync-now').click()
+        await settle(page)
+        expect(await browserUrls()).toEqual(fullSet)
+        expect((await syncStatus(page)).info?.state).toBe('pending_confirm')
+
+        if (cancel) {
+            await page.locator('#sync-cancel-delete').click({ timeout: 5000 })
+            await expect(page.locator('#sync-guard-row')).toBeHidden({ timeout: 30000 })
+            await settle(page)
+            const stable = await stableFingerprint(page)
+            for (let round = 0; round < 2; round++) {
+                await settle(page)
+                expect((await syncStatus(page)).info?.state).toBe('ok')
+                expect(await browserUrls()).toEqual(fullSet)
+                expect(
+                    (await libBookmarks())
+                        .filter(b => fullSet.includes(b.url_raw))
+                        .map(b => b.url_raw)
+                        .sort(),
+                ).toEqual(fullSet)
+                expect(await stableFingerprint(page)).toEqual(stable)
+            }
+            await setSync(page, false)
+            await ctx.close()
+            return
+        }
+        // 确认只影响核准集合：浏览器恰为 keepUrls，库侧同口径
+        await page.locator('#sync-confirm-delete').click()
+        await poll(
+            async () => (await browserUrls()).length,
+            n => n === 5,
+            '确认后浏览器恰 5 条',
+            60_000,
+        )
+        expect(await browserUrls()).toEqual(keepUrls)
+        const libLeft = (await libBookmarks())
+            .filter(b => b.url_raw.includes(`c6-fuse.example/${stamp}-`))
+            .map(b => b.url_raw)
+            .sort()
+        expect(libLeft).toEqual(keepUrls)
+
+        const afterConfirm = await stableFingerprint(page)
+        await settle(page)
+        expect(await stableFingerprint(page)).toEqual(afterConfirm)
+        await settle(page)
+        expect(await stableFingerprint(page)).toEqual(afterConfirm)
+        expect(await browserUrls()).toEqual(keepUrls)
+
+        await setSync(page, false)
+        await ctx.close()
+    })
+
+for (const cancel of [true, false])
+    test('CARD-C6b：浏览器侧保护 ' + (cancel ? '取消后恢复' : '确认只影响核准集合'), async () => {
+        // 方向二：浏览器大批量删除触发库侧保护（R01 同族）；独立样本
+        test.setTimeout(300_000)
+        const stamp = Date.now()
+        const { ctx, page } = await launchExt(newProfile())
+        await loginExt(page)
+        for (const f of await libFolders()) {
+            if (f.name !== '📥 收纳盒') await api(`/folders/${f.id}`, { method: 'DELETE' })
+        }
+        for (let i = 0; i < 8; i++) {
+            const f = (
+                (await api('/folders', { method: 'POST', body: JSON.stringify({ name: `C6b目录${stamp}-${i}` }) }))
+                    .body as LibFolder
+            ).id
+            await api('/bookmarks', {
+                method: 'POST',
+                body: JSON.stringify({
+                    url: `https://c6b-fuse.example/${stamp}-${i}`,
+                    title: `C6b书签${i}`,
+                    folderId: f,
+                }),
+            })
+        }
+        await setSync(page, true)
+        for (let i = 0; i < 8; i++) {
+            await poll(
+                () => browserFolder(page, `C6b目录${stamp}-${i}`),
+                n => Boolean(n),
+                `浏览器出现 C6b目录${stamp}-${i}`,
+                60_000,
+            )
+        }
+        await settle(page)
+        const libIdsBefore = (await libBookmarks())
+            .filter(b => b.url_raw.includes(`c6b-fuse.example/${stamp}-`))
+            .map(b => b.id)
+            .sort()
+        expect(libIdsBefore).toHaveLength(8)
+
+        await setSync(page, false)
+        for (let i = 1; i < 8; i++) {
+            const n = await browserFolder(page, `C6b目录${stamp}-${i}`)
+            expect(n).toBeTruthy()
+            await bm.removeTree(page, n!.id)
+        }
+        await setSync(page, true)
+        await poll(
+            async () => (await syncStatus(page)).info?.state,
+            s => s === 'pending_confirm',
+            '浏览器侧大批量删除进入待确认',
+            60_000,
+        )
+        // 等待两轮：库侧 8 条 ID 完整保留
+        expect(
+            (await libBookmarks())
+                .filter(b => b.url_raw.includes(`c6b-fuse.example/${stamp}-`))
+                .map(b => b.id)
+                .sort(),
+        ).toEqual(libIdsBefore)
+        await settle(page)
+        expect(
+            (await libBookmarks())
+                .filter(b => b.url_raw.includes(`c6b-fuse.example/${stamp}-`))
+                .map(b => b.id)
+                .sort(),
+        ).toEqual(libIdsBefore)
+
+        if (cancel) {
+            await page.locator('#sync-cancel-delete').click({ timeout: 5000 })
+            await expect(page.locator('#sync-guard-row')).toBeHidden({ timeout: 30000 })
+            await settle(page)
+            const stable = await stableFingerprint(page)
+            for (let round = 0; round < 2; round++) {
+                await settle(page)
+                expect((await syncStatus(page)).info?.state).toBe('ok')
+                expect(
+                    (await libBookmarks())
+                        .filter(b => libIdsBefore.includes(b.id))
+                        .map(b => b.id)
+                        .sort(),
+                ).toEqual(libIdsBefore)
+                for (let i = 0; i < 8; i++) expect(await browserFolder(page, `C6b目录${stamp}-${i}`)).toBeTruthy()
+                expect(await stableFingerprint(page)).toEqual(stable)
+            }
+            await setSync(page, false)
+            await ctx.close()
+            return
+        }
+        await page.locator('#sync-confirm-delete').click()
+        await poll(
+            async () => (await libBookmarks()).filter(b => b.url_raw.includes(`c6b-fuse.example/${stamp}-`)).length,
+            n => n === 1,
+            '确认后库侧只留未删目录下的 1 条',
+            60_000,
+        )
+        const left = (await libBookmarks()).filter(b => b.url_raw.includes(`c6b-fuse.example/${stamp}-`))
+        expect(left).toHaveLength(1)
+        expect(left[0]!.url_raw).toBe(`https://c6b-fuse.example/${stamp}-0`)
+
+        await setSync(page, false)
+        await ctx.close()
+    })
+
+test('D190 初次对齐与同级拖动均保留浏览器顺序，已打开的书签库实时跟随', async ({ page: web }, testInfo) => {
+    test.setTimeout(120_000)
+    const { ctx, page } = await launchExt(newProfile())
+    try {
+        await loginExt(page)
+        const z = await bm.create(page, '1', 'Z 排序示例')
+        const a = await bm.create(page, '1', 'A 排序示例')
+        await bm.create(page, z, '先收藏', 'https://order.example/first')
+        const last = await bm.create(page, z, '后收藏', 'https://order.example/last')
+        await setSync(page, true)
+        await settle(page)
+        const read = () => page.evaluate(async id => (await chrome.bookmarks.getChildren(id)).map(n => n.title), z)
+        expect(await read()).toEqual(['先收藏', '后收藏'])
+        await web.addInitScript(t => localStorage.setItem('mf-admin-token', t), adminToken)
+        await web.goto(AUTH_BASE + '/#bookmarks')
+        const folders = web.locator('button[title^="点击进入"]:visible').getByText(/^[AZ] 排序示例$/)
+        await expect(folders).toHaveText(['Z 排序示例', 'A 排序示例'])
+        await folders.first().click()
+        const rows = web.locator('li[data-bid]')
+        await expect(rows).toContainText(['先收藏', '后收藏'])
+        await page.evaluate(async ([folder, bookmark]) => {
+            await chrome.bookmarks.move(folder!, { index: 0 })
+            await chrome.bookmarks.move(bookmark!, { index: 0 })
+        }, [a, last])
+        await expect(folders).toHaveText(['A 排序示例', 'Z 排序示例'], { timeout: 30_000 })
+        await expect(rows).toContainText(['后收藏', '先收藏'])
+        await settle(page)
+        expect(await read()).toEqual(['后收藏', '先收藏'])
+        await web.screenshot({ path: testInfo.outputPath('browser-order.png') })
+    } finally {
+        await ctx.close()
+    }
 })

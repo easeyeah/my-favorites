@@ -69,7 +69,7 @@ test('启用供应商即可立即分配用途：未分配用途落在第一个�
     await page.route(/\/settings\/providers\/[^/]+\/models$/, route =>
         route.fulfill({ json: { models: ['deepseek-chat', 'deepseek-reasoner', 'bge-m3'] } }),
     )
-    await page.goto(`${BASE}/#settings/ai`)
+    await page.goto(`${BASE}/#capabilities/ai`)
     await expect(page.getByRole('heading', { name: 'AI 模型' })).toBeVisible()
     await expect(page.getByText('DeepSeek').first()).toBeVisible()
 

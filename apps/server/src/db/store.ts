@@ -482,6 +482,7 @@ export interface Store {
     }
     maxChangeId(): number
     minChangeId(): number | null
+    saveBrowserOrder(folders: string[], bookmarks: string[]): boolean
     syncGeneration(): string
     syncSnapshot(): {
         folders: FolderRow[]
@@ -505,7 +506,58 @@ export interface Store {
     listAudit(
         limit?: number,
     ): Array<{ id: number; kind: string; detail: string | null; source: string | null; created_at: string }>
-    pruneRetention(): { changes: number; events: number; idempotency: number; audit: number; rejects: number }
+    pruneRetention(): {
+        changes: number
+        events: number
+        idempotency: number
+        audit: number
+        rejects: number
+        aiUsage: number
+    }
+    recordAiUsage(input: {
+        purpose: string
+        kind: string
+        model: string
+        promptTokens: number
+        completionTokens: number
+        totalTokens: number
+        costUsdMicros: number | null
+        priceSource: string | null
+        priceBand?: string | null
+        usageMissing?: boolean
+    }): string
+    aiUsageReport(range: 'today' | '7d' | '30d'): {
+        summary: {
+            calls: number
+            promptTokens: number
+            completionTokens: number
+            totalTokens: number
+            costUsdMicros: number | null
+            pricedCalls: number
+            unpricedCalls: number
+            peakCalls: number
+            offpeakCalls: number
+        }
+        byModel: Array<{
+            model: string
+            calls: number
+            promptTokens: number
+            completionTokens: number
+            totalTokens: number
+            costUsdMicros: number | null
+            priceSource: string | null
+            peakCalls: number
+            offpeakCalls: number
+        }>
+        byDay: Array<{
+            day: string
+            calls: number
+            promptTokens: number
+            completionTokens: number
+            totalTokens: number
+            costUsdMicros: number | null
+        }>
+    }
     pruneOpReceipts(): number
     saveReport(type: string, findings: unknown): string
     latestReport(type: string): { id: string; findings: unknown; created_at: string } | undefined
@@ -573,7 +625,7 @@ export interface Store {
     setTaxonomyCandidateStatus(id: string, status: 'accepted' | 'dismissed'): boolean
     recordCategoryAdoption(category: string): void
     topCategories(limit?: number): string[]
-    folderSampleTitles(perFolder?: number): Map<string, string[]>
+    folderSampleTitles(perFolder?: number, allow?: (url: string, title: string) => boolean): Map<string, string[]>
     listProviderConfigs(): Array<Record<string, unknown>>
     saveProviderConfig(input: {
         id?: string

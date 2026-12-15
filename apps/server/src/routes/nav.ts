@@ -4,7 +4,7 @@
  * custom = 显式集合（D23 原语义）；all = 全部目录减去「不公开的目录」。公开渲染在 ./nav-site.ts。
  */
 import type { Hono } from 'hono'
-import { isHttpUrl } from '@mf/shared'
+import { isHttpUrl, navFolders } from '@mf/shared'
 import { Store, type NavScope } from '../db/store'
 import { currentUserId } from '../db/tenancy'
 import { analyzeSiteProjection, type SiteProjection } from '../services/site-analysis'
@@ -267,11 +267,10 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
         const parsed = parseNavScope(body)
         if ('error' in parsed) return c.json({ error: parsed.error, hint: parsed.hint }, 400)
         const items = store.navItemsInScope(parsed.scope)
-        // 分组按目录名计（与公开渲染同一口径：同名目录合并为一组，缺失目录落「未整理」）
-        const names = new Map(store.listFolders().map(f => [f.id, f.name]))
+        const groups = navFolders(store.listFolders(), items.filter(i => isHttpUrl(i.url_raw)), parsed.scope)
         return c.json({
             itemCount: items.length,
-            groupCount: new Set(items.map(i => names.get(i.folder_id) ?? '未整理')).size,
+            groupCount: groups.length,
             sensitiveCount: countSensitiveWords(store, items),
         })
     })

@@ -1,29 +1,34 @@
 /**
- * 新标签页 · 原生式极简（D39）
+ * 新标签页 · 原生式极简（D39 / D40）+ 库内统一检索直达（任务书 F）
  *
- * 回归浏览器默认新标签页心智：品牌标 + 时钟 + 搜索框 + 最常访问磁贴，别无他物。
- * D29 的三档密度（标准/完整档全量分组）经用户走查判定「太乱」——全量书签
- * 属于管理台/侧栏，新标签页只服务「打开就搜、顺手点最常用」两个动作。
- * 「最常访问」= 应用内点击计数（GET /bookmarks/top）；D132 起零点击冷启动回退「置顶 + 最近添加」
- * 播种（basis=recent），磁贴区不再恒空，标签随 basis 诚实切换，点击后自动学习为最常访问；
- * 自定义三处：常用区数量、外部搜索引擎、小组件显隐（D41：可控制的只有显示/隐藏，
- * 出厂全关；组件内联融入页面字层、统一沉在页脚信息组（天气/黄历/IP），
- * 无卡片盒子、核心区（时钟/搜索/最常访问）位置恒定，见 docs/归档/新标签页小组件方案-v0.3.md）。
- * 极简档保留小时钟与日期（D40，用户反馈：纯无时钟过于空旷）。
+ * 核心区：品牌标 + 时钟 + 搜索 + 最常访问。小组件沉页脚。
+ * 库内搜索接 GET /search/unified（资料 / 目录 / 快照 / 书签），键盘直达；
+ * 外部引擎仅在用户明确选中并提交后发请求，内部查询永不外发。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { Icon } from '../../src/components/icon'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browser } from 'wxt/browser'
-import { api, sendEvent } from '../../src/lib/api'
+import { api, getConfig, sendEvent } from '../../src/lib/api'
+import {
+    ActivationAbortedError,
+    activateSearchTarget,
+    externalSearchUrl,
+    fetchUnifiedSearch,
+    hitFieldLabel,
+    typeLabel,
+    type UnifiedSearchItem,
+} from '../../src/lib/ntp-search'
+import { canActivateBoundResult, Generation } from '../../src/lib/ntp-session'
 import { BrandHeader } from '../../src/components/skeleton'
 import { AlmanacInline, IpInline, WeatherInline } from '../../src/widgets/inline'
 import { WIDGET_REGISTRY } from '../../src/widgets/registry'
 import './panel.css'
 
 interface NtpConfig {
-    topCount: number // 0=关闭；4/8/12/16
-    engines: string[] // 启用的外部搜索引擎 id（书签引擎常驻）
-    widgets: string[] // 启用的小组件 id，显示顺序恒为 registry 顺序（D41）
+    topCount: number
+    engines: string[]
+    widgets: string[]
 }
 
 const DEFAULT_CONFIG: NtpConfig = {
@@ -93,30 +98,57 @@ function NewTab() {
     const [basis, setBasis] = useState<'clicks' | 'recent'>('clicks')
     const [query, setQuery] = useState('')
     const [engine, setEngine] = useState('bookmarks')
-    const [hits, setHits] = useState<Array<{
-        id: string
-        title: string
-        url_raw: string
-        url_canonical: string
-    }> | null>(null)
+    const [hits, setHits] = useState<UnifiedSearchItem[] | null>(null)
+    const [hitTotal, setHitTotal] = useState(0)
+    const [hitIndexHint, setHitIndexHint] = useState('')
+    const [active, setActive] = useState(0)
+    const [searching, setSearching] = useState(false)
     const [showCustom, setShowCustom] = useState(false)
     const [error, setError] = useState('')
+    const [searchError, setSearchError] = useState('')
     const [now, setNow] = useState(() => new Date())
+    /** 身份世代：切账号/实例/退出立刻作废常用区与打开动作（返工 F1） */
+    const sessionGen = useRef(new Generation())
+    /** 检索世代：改词立刻作废旧 hits / 在途检索（返工 F2） */
+    const searchGen = useRef(new Generation())
+    /** 当前 hits 绑定的查询；与输入框不一致时禁止激活 */
+    const boundQueryRef = useRef<string | null>(null)
+    const opening = useRef<number | null>(null)
+    const boundSearchToken = useRef(0)
+    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const inputRef = useRef<HTMLInputElement | null>(null)
 
     useEffect(() => {
         void loadConfig().then(setCfg)
     }, [])
 
+    const clearSessionUi = useCallback(() => {
+        setTop([])
+        setBasis('clicks')
+        setError('')
+        setHits(null)
+        setHitTotal(0)
+        setHitIndexHint('')
+        setSearchError('')
+        setQuery('')
+        boundQueryRef.current = null
+        setSearching(false)
+        setActive(0)
+    }, [])
+
     const load = useCallback(() => {
+        const token = sessionGen.current.next()
         void api<{ items: TopItem[]; basis?: 'clicks' | 'recent' }>('/bookmarks/top?limit=24')
             .then(r => {
+                if (!sessionGen.current.isCurrent(token)) return
                 setTop(r.items)
                 setBasis(r.basis ?? 'clicks')
                 setError('')
             })
-            .catch((error: unknown) => {
+            .catch((err: unknown) => {
+                if (!sessionGen.current.isCurrent(token)) return
                 setTop([])
-                const message = error instanceof Error ? error.message : String(error)
+                const message = err instanceof Error ? err.message : String(err)
                 setError(
                     message.includes('HTTP 401')
                         ? '登录已失效，请在扩展设置中重新登录'
@@ -128,7 +160,22 @@ function NewTab() {
     }, [])
     useEffect(load, [load])
 
-    // ntp_enabled 埋点按天去重
+    // 切换实例 / 账号 / 退出：立刻清空旧数据并作废在途读/打开，再拉新身份常用区
+    useEffect(() => {
+        // 在通知中同步作废旧票，避免异步读取配置时跨过退出或甲→乙→甲。
+        const onChange = (changes: Record<string, unknown>, area: string) => {
+            if (area !== 'local') return
+            if (!('token' in changes || 'serverUrl' in changes || 'activeServer' in changes)) return
+            if (debounceRef.current) clearTimeout(debounceRef.current)
+            sessionGen.current.invalidate()
+            searchGen.current.invalidate()
+            clearSessionUi()
+            load()
+        }
+        browser.storage.onChanged.addListener(onChange)
+        return () => browser.storage.onChanged.removeListener(onChange)
+    }, [clearSessionUi, load])
+
     useEffect(() => {
         void (async () => {
             const today = new Date().toISOString().slice(0, 10)
@@ -140,7 +187,6 @@ function NewTab() {
         })()
     }, [])
 
-    // 时钟：15s 刷新一次足够（分钟精度）
     useEffect(() => {
         const t = setInterval(() => setNow(new Date()), 15000)
         return () => clearInterval(t)
@@ -152,7 +198,129 @@ function NewTab() {
     }
 
     const trackClick = (id: string) => {
-        void api(`/bookmarks/${id}/click`, { method: 'POST' }).catch(() => undefined)
+        const sessionToken = sessionGen.current.current
+        void api(`/bookmarks/${id}/click`, { method: 'POST' }, () => sessionGen.current.isCurrent(sessionToken)).catch(
+            () => console.warn('访问记录未保存'),
+        )
+    }
+
+    const invalidateSearchResults = useCallback(() => {
+        searchGen.current.invalidate()
+        setHits(null)
+        setHitTotal(0)
+        setHitIndexHint('')
+        boundQueryRef.current = null
+        boundSearchToken.current = searchGen.current.current
+        setSearchError('')
+        setSearching(false)
+        setActive(0)
+    }, [])
+
+    const runInternalSearch = useCallback(
+        async (raw: string) => {
+            const v = raw.trim()
+            if (!v) {
+                invalidateSearchResults()
+                return
+            }
+            const token = searchGen.current.next()
+            const sessionToken = sessionGen.current.current
+            boundSearchToken.current = token
+            setSearching(true)
+            setSearchError('')
+            try {
+                const r = await fetchUnifiedSearch(
+                    v,
+                    20,
+                    () => searchGen.current.isCurrent(token) && sessionGen.current.isCurrent(sessionToken),
+                )
+                if (!searchGen.current.isCurrent(token) || !sessionGen.current.isCurrent(sessionToken)) return
+                setHits(r.results)
+                setHitTotal(r.total)
+                boundQueryRef.current = v
+                boundSearchToken.current = token
+                setActive(0)
+                const pending = r.index?.pending ?? 0
+                const failed = r.index?.failed ?? 0
+                setHitIndexHint(
+                    r.index?.status === 'indexing' || pending > 0
+                        ? `索引进行中（待处理 ${pending}）`
+                        : failed > 0
+                          ? `部分快照索引失败（${failed}），可稍后在管理台重试`
+                          : '',
+                )
+            } catch (err: unknown) {
+                if (!searchGen.current.isCurrent(token) || !sessionGen.current.isCurrent(sessionToken)) return
+                setHits([])
+                setHitTotal(0)
+                boundQueryRef.current = v
+                boundSearchToken.current = token
+                const message = err instanceof Error ? err.message : String(err)
+                setSearchError(
+                    message.includes('HTTP 401')
+                        ? '登录已失效，请在扩展设置中重新登录'
+                        : '搜索失败：无法连接服务端或未登录',
+                )
+            } finally {
+                if (searchGen.current.isCurrent(token) && sessionGen.current.isCurrent(sessionToken)) {
+                    setSearching(false)
+                }
+            }
+        },
+        [invalidateSearchResults],
+    )
+
+    // 库内引擎：改词立刻作废旧结果，再防抖检索；外部引擎不发库内请求
+    useEffect(() => {
+        if (engine !== 'bookmarks') {
+            if (debounceRef.current) clearTimeout(debounceRef.current)
+            invalidateSearchResults()
+            return
+        }
+        // F2：输入变化当帧清空可激活结果，防止防抖窗口内回车打开旧 hits
+        invalidateSearchResults()
+        if (debounceRef.current) clearTimeout(debounceRef.current)
+        const q = query
+        if (!q.trim()) return
+        debounceRef.current = setTimeout(() => {
+            void runInternalSearch(q)
+        }, 220)
+        return () => {
+            if (debounceRef.current) clearTimeout(debounceRef.current)
+        }
+    }, [query, engine, runInternalSearch, invalidateSearchResults])
+
+    const searchActivationOk = useCallback(
+        () =>
+            canActivateBoundResult({
+                engine,
+                query,
+                boundQuery: boundQueryRef.current,
+                generation: searchGen.current,
+                token: boundSearchToken.current,
+            }),
+        [engine, query],
+    )
+
+    const openHit = async (hit: UnifiedSearchItem, target = hit.primary) => {
+        const ticket = boundSearchToken.current
+        if (!searchActivationOk() || opening.current === ticket || !hits?.includes(hit)) return
+        const sessionToken = sessionGen.current.current
+        const current = () => sessionGen.current.isCurrent(sessionToken) && searchGen.current.isCurrent(ticket)
+        opening.current = ticket
+        try {
+            await activateSearchTarget(hit, target, current)
+        } catch (err) {
+            if (!current() || err instanceof ActivationAbortedError) return
+            invalidateSearchResults()
+            setSearchError(
+                err instanceof Error && /snapshot|失效/.test(err.message)
+                    ? '该快照版本已失效或不可见，请重新搜索'
+                    : '目标已变化或暂时无法访问，请重新搜索',
+            )
+        } finally {
+            if (opening.current === ticket) opening.current = null
+        }
     }
 
     const go = () => {
@@ -162,21 +330,59 @@ function NewTab() {
             void browser.tabs.create({ url: v })
             return
         }
-        const eng = ENGINES.find(e => e.id === engine) ?? ENGINES[0]!
-        if (eng.id !== 'bookmarks') {
-            void browser.tabs.create({ url: eng.url(v) })
+        if (engine === 'bookmarks') {
+            // 仅当 hits 仍绑定当前查询时才打开；否则等/触发新检索
+            if (hits && hits[active] && searchActivationOk()) {
+                void openHit(hits[active]!)
+                return
+            }
+            if (debounceRef.current) clearTimeout(debounceRef.current)
+            if (!searching) void runInternalSearch(v)
             return
         }
-        setHits([])
-        void api<{ results: Array<{ id: string; title: string; url_raw: string; url_canonical: string }> }>(
-            `/search?q=${encodeURIComponent(v)}`,
-            {},
-        )
-            .then(r => setHits(r.results))
-            .catch(() => setError('搜索失败：无法连接服务端或未登录'))
+        const url = externalSearchUrl(engine, v, ENGINES)
+        if (url) void browser.tabs.create({ url })
+    }
+
+    const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Escape') {
+            e.preventDefault()
+            setQuery('')
+            invalidateSearchResults()
+            return
+        }
+        if (e.key === 'Tab' && !query) {
+            e.preventDefault()
+            const enabled = ENGINES.filter(x => x.id === 'bookmarks' || cfg.engines.includes(x.id))
+            const idx = enabled.findIndex(x => x.id === engine)
+            setEngine(enabled[(idx + 1) % enabled.length]!.id)
+            return
+        }
+        if (engine === 'bookmarks' && hits && hits.length > 0) {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setActive(a => Math.min(a + 1, hits.length - 1))
+                return
+            }
+            if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setActive(a => Math.max(a - 1, 0))
+                return
+            }
+        }
+        if (e.key === 'Enter') {
+            e.preventDefault()
+            go()
+        }
     }
 
     const topTiles = cfg.topCount > 0 ? top.slice(0, cfg.topCount) : []
+    const openAdminAdd = async () => {
+        const { serverUrl } = await getConfig()
+        const base = (serverUrl || 'http://127.0.0.1:3000').replace(/\/$/, '')
+        await browser.tabs.create({ url: `${base}/#bookmarks?add=1` })
+    }
 
     return (
         <main className="min-h-screen bg-neutral-50 dark:bg-neutral-950">
@@ -185,7 +391,6 @@ function NewTab() {
                     <BrandHeader center />
                 </div>
 
-                {/* 小时钟 + 日期（D40：极简不等于空旷）——小组件不在此占位（v0.3.3：全部下沉页脚，搜索框位置恒定） */}
                 <div className="mb-9 text-center">
                     <div className="text-[26px] font-light tabular-nums tracking-wide text-neutral-600 dark:text-neutral-300">
                         {now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}
@@ -195,31 +400,27 @@ function NewTab() {
                     </div>
                 </div>
 
-                {/* 搜索 + 引擎 chips（Tab 切换） */}
                 <div
                     className={
                         'flex items-center gap-2 rounded-full border border-neutral-200 bg-white px-5 py-3 shadow-sm dark:border-neutral-800 dark:bg-neutral-900'
                     }
                 >
-                    <span className="text-lg leading-none text-neutral-400">⌕</span>
+                    <span className="text-lg leading-none text-neutral-400"><Icon name="search" size={19} /></span>
                     <input
+                        ref={inputRef}
                         className="flex-1 bg-transparent text-sm text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100 dark:placeholder:text-neutral-500"
-                        placeholder="搜索你的书签，或输入网址…"
+                        placeholder="搜索书签、资料与目录，或输入网址…"
                         autoFocus
                         value={query}
                         onChange={e => setQuery(e.target.value)}
-                        onKeyDown={e => {
-                            if (e.key === 'Enter') go()
-                            if (e.key === 'Tab' && !query) {
-                                e.preventDefault()
-                                const idx = ENGINES.findIndex(x => x.id === engine)
-                                setEngine(ENGINES[(idx + 1) % ENGINES.length]!.id)
-                            }
-                        }}
+                        onKeyDown={onKeyDown}
+                        aria-controls="ntp-search-results"
+                        aria-activedescendant={hits && hits[active] ? `ntp-hit-${hits[active]!.id}` : undefined}
                     />
                     {ENGINES.filter(e => e.id === 'bookmarks' || cfg.engines.includes(e.id)).map(e => (
                         <button
                             key={e.id}
+                            type="button"
                             onClick={() => setEngine(e.id)}
                             className={
                                 'rounded-full px-2.5 py-0.5 text-[11px] transition-colors ' +
@@ -233,35 +434,112 @@ function NewTab() {
                     ))}
                 </div>
 
-                {error && <p className="mt-8 text-center text-sm text-red-500">{error}</p>}
+                {error && (
+                    <p className="mt-8 text-center text-sm text-red-500">
+                        {error}
+                        <button type="button" className="ml-2 underline" onClick={() => load()}>
+                            重试
+                        </button>
+                    </p>
+                )}
 
-                {/* 搜索结果就地展示 */}
-                {hits !== null && engine === 'bookmarks' && (
-                    <section className="mx-auto mt-6 max-w-xl">
-                        <h2 className="text-xs text-neutral-500">搜索结果（{hits.length}）</h2>
-                        <ul className="mt-2 space-y-1">
-                            {hits.map(h => (
-                                <li key={h.id}>
-                                    <a
-                                        className="block truncate rounded-lg border border-neutral-200 p-2 text-sm text-neutral-700 hover:bg-neutral-100 dark:border-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-800"
-                                        href={h.url_raw ?? h.url_canonical}
-                                        onClick={() => trackClick(h.id)}
-                                    >
-                                        {h.title}
-                                    </a>
-                                </li>
-                            ))}
-                            {hits.length === 0 && <li className="text-sm text-neutral-400">无结果</li>}
-                        </ul>
+                {engine === 'bookmarks' && (hits !== null || searching || searchError) && (
+                    <section id="ntp-search-results" className="mx-auto mt-6 max-w-xl" data-testid="ntp-search-results">
+                        <h2 className="text-xs text-neutral-500">
+                            {searching ? '搜索中…' : searchError ? '搜索失败' : `库内结果（${hitTotal}）`}
+                            {hitIndexHint ? ` · ${hitIndexHint}` : ''}
+                        </h2>
+                        {searchError && (
+                            <p className="mt-2 text-sm text-red-500">
+                                {searchError}
+                                <button
+                                    type="button"
+                                    className="ml-2 underline"
+                                    onClick={() => void runInternalSearch(query)}
+                                >
+                                    重试
+                                </button>
+                            </p>
+                        )}
+                        {!searchError && hits && (
+                            <ul className="mt-2 space-y-1">
+                                {hits.map((h, i) => (
+                                    <li key={`${h.type}:${h.id}`}>
+                                        <button
+                                            type="button"
+                                            id={`ntp-hit-${h.id}`}
+                                            className={
+                                                'flex w-full flex-col gap-0.5 rounded-lg border p-2 text-left text-sm transition-colors ' +
+                                                (i === active
+                                                    ? 'border-neutral-900 bg-neutral-100 dark:border-neutral-100 dark:bg-neutral-800'
+                                                    : 'border-neutral-200 hover:bg-neutral-100 dark:border-neutral-800 dark:hover:bg-neutral-800')
+                                            }
+                                            onClick={() => void openHit(h)}
+                                            onMouseEnter={() => setActive(i)}
+                                        >
+                                            <span className="flex items-center gap-2 truncate text-neutral-800 dark:text-neutral-100">
+                                                <span className="shrink-0 rounded bg-neutral-200 px-1.5 py-0.5 text-[10px] text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                                                    {typeLabel(h.primary.type)}
+                                                </span>
+                                                <span className="truncate font-medium">{h.title}</span>
+                                            </span>
+                                            <span className="truncate text-[11px] text-neutral-400">
+                                                {hitFieldLabel(h.hitField)}
+                                                {h.snippet ? ` · ${h.snippet}` : ''}
+                                                {h.path ? ` · ${h.path}` : ''}
+                                            </span>
+                                        </button>
+                                        {h.targets.filter(t => t.type === 'snapshot' || t.type !== h.primary.type)
+                                            .length > 0 && (
+                                            <span className="mt-0.5 flex flex-wrap gap-1">
+                                                {h.targets
+                                                    .filter(t => t.type === 'snapshot' || t.type !== h.primary.type)
+                                                    .map(t => (
+                                                        <button
+                                                            key={`${t.type}:${t.id}`}
+                                                            type="button"
+                                                            className="rounded px-1 text-[11px] text-indigo-600 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-neutral-700"
+                                                            onClick={ev => {
+                                                                ev.stopPropagation()
+                                                                void openHit(h, t)
+                                                            }}
+                                                        >
+                                                            {typeLabel(t.type)}
+                                                            {t.createdAt
+                                                                ? ' ' + new Date(t.createdAt).toLocaleString()
+                                                                : ''}
+                                                        </button>
+                                                    ))}
+                                            </span>
+                                        )}
+                                    </li>
+                                ))}
+                                {hits.length === 0 && (
+                                    <li className="text-sm text-neutral-400">无结果（不会自动改用外部搜索）</li>
+                                )}
+                            </ul>
+                        )}
                     </section>
                 )}
 
-                {/* 常用磁贴（D132）：有点击=最常访问；零点击冷启动=最近添加播种，标签诚实切换，不再恒空 */}
+                {!error && topTiles.length === 0 && cfg.topCount > 0 && (
+                    <div className="mt-10 text-center text-sm text-neutral-500" data-testid="ntp-empty-tiles">
+                        <p>还没有常用站点——先收藏一条，或打开管理台添加</p>
+                        <button
+                            type="button"
+                            className="mt-2 text-indigo-600 underline-offset-2 hover:underline"
+                            onClick={() => void openAdminAdd()}
+                        >
+                            添加书签 →
+                        </button>
+                    </div>
+                )}
+
                 {topTiles.length > 0 && (
                     <>
                         <div className="mt-8 mb-2 flex items-center gap-2">
                             <b className="text-xs text-neutral-600 dark:text-neutral-300">
-                                📌 {basis === 'clicks' ? '最常访问' : '最近添加'}
+                                <Icon name="bookmark" /> {basis === 'clicks' ? '最常访问' : '最近添加'}
                             </b>
                             <span className="text-[11px] text-neutral-400">
                                 {basis === 'clicks' ? '按实际使用自动更新' : '点击后自动学习你的常用'}
@@ -282,18 +560,17 @@ function NewTab() {
                 )}
             </div>
 
-            {/* 右下角：自定义（D42 起 AI 聊天侧栏下线，整理入口收敛管理台） */}
             <div className="fixed right-5 bottom-5 flex gap-2">
                 <button
-                    title="自定义"
+                    title="自定义" aria-label="自定义"
+                    type="button"
                     onClick={() => setShowCustom(v => !v)}
                     className="size-10 rounded-xl border border-neutral-200 bg-white text-lg shadow-sm hover:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:bg-neutral-800"
                 >
-                    ⚙️
+                    <Icon name="settings" size={20} />
                 </button>
             </div>
 
-            {/* 自定义面板（D39 两处 + D41 小组件显隐） */}
             {showCustom && (
                 <div
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-6"
@@ -306,10 +583,12 @@ function NewTab() {
                         <div className="mb-4 flex items-center justify-between">
                             <b className="text-base">自定义新标签页</b>
                             <button
+                                type="button"
                                 className="text-sm text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                                aria-label="关闭"
                                 onClick={() => setShowCustom(false)}
                             >
-                                ✕
+                                <Icon name="close" size={18} />
                             </button>
                         </div>
                         <div className="text-sm">
@@ -335,6 +614,7 @@ function NewTab() {
                                         return (
                                             <button
                                                 key={e.id}
+                                                type="button"
                                                 onClick={() =>
                                                     update({
                                                         engines: on
@@ -363,6 +643,7 @@ function NewTab() {
                                         return (
                                             <button
                                                 key={w.id}
+                                                type="button"
                                                 onClick={() => {
                                                     const set = new Set(cfg.widgets)
                                                     if (on) set.delete(w.id)
@@ -380,7 +661,7 @@ function NewTab() {
                                                         : 'border border-neutral-300 text-neutral-400 dark:border-neutral-700')
                                                 }
                                             >
-                                                {w.icon} {w.label}
+                                                <Icon name={w.icon} /> {w.label}
                                             </button>
                                         )
                                     })}
@@ -388,6 +669,7 @@ function NewTab() {
                             </div>
                             <div className="flex justify-end pt-2">
                                 <button
+                                    type="button"
                                     className="rounded-lg border border-neutral-300 px-2 py-1 text-xs text-neutral-500 dark:border-neutral-700 dark:text-neutral-400"
                                     onClick={() => {
                                         setCfg(DEFAULT_CONFIG)
@@ -402,9 +684,6 @@ function NewTab() {
                 </div>
             )}
 
-            {/* 页脚信息组（D41 v0.3.4「内容还是多」→ 四行压两行）：
-          行1=黄历内容行（12px 略深）；行2=环境状态行 天气·IP（11px 更淡）；
-          其余细节（干支生肖/冲煞/体感三日预报/IP 归属运营商）一律收进 hover title */}
             <footer className="pb-5 text-center">
                 {cfg.widgets.includes('almanac') && (
                     <div className="mb-1.5">
@@ -419,7 +698,7 @@ function NewTab() {
                     </div>
                 )}
                 <div className="text-[11px] text-neutral-400">
-                    ⚡ 由{' '}
+                    由{' '}
                     <a className="underline" href="https://github.com/easeyeah/my-favorites" target="_blank">
                         my-favorites
                     </a>{' '}

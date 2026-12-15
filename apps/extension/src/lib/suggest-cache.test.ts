@@ -132,3 +132,15 @@ describe('createSuggestCache（D133）', () => {
         await expect(h.getSuggest('https://a.com', 't')).rejects.toThrow('popup_suggest_timeout')
     })
 })
+
+it('不复用旧空记录，空结果不写入，下次打开立即重试', async () => {
+    const h = harness({ now: () => 1000 })
+    const key = suggestKey('https://a.com', 't')
+    const empty = { ...dto('未分类'), folderId: null, folderPath: [], confidence: 0 }
+    h.seed(key, 999, empty)
+    h.request.mockResolvedValueOnce(empty)
+    await h.getSuggest('https://a.com', 't')
+    expect(h.saved()[key]?.at).toBe(999)
+    expect((await h.getSuggest('https://a.com', 't')).category).toBe('fresh')
+    expect(h.request).toHaveBeenCalledTimes(2)
+})

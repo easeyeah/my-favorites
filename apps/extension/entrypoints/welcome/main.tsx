@@ -16,6 +16,7 @@
  *  - 失败可重试：复用同一批条目与同一幂等键，已确认批次由服务端回放，不会重复导入
  *  - 整理失败不再沉默：第 3 步如实说「书签已导入、整理未完成」并给重试
  */
+import { Icon } from '../../src/components/icon'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browser } from 'wxt/browser'
@@ -294,7 +295,7 @@ function Welcome() {
                                           : 'bg-neutral-200 text-neutral-400 dark:bg-neutral-800')
                                 }
                             >
-                                {step > n ? '✓' : n}
+                                {step > n ? <Icon name="check" /> : n}
                             </span>
                             <span className={step === n ? 'font-semibold' : 'text-neutral-400'}>{label}</span>
                             {i < 3 && <span className="mx-1 h-px w-8 bg-neutral-200 dark:bg-neutral-800" />}
@@ -313,7 +314,7 @@ function Welcome() {
                 {step === 1 && (
                     <div>
                         <div className="mb-8 text-center">
-                            <div className="text-4xl">⭐</div>
+                            <div className="text-4xl"><Icon name="bookmark" size={38} /></div>
                             <h2 className="mt-2 text-xl font-bold">欢迎使用 my-favorites</h2>
                             <p className="mt-1 text-sm text-neutral-500">
                                 把失控的书签堆，变成你每天使用的个人导航主页。全程约 1 分钟。
@@ -362,7 +363,7 @@ function Welcome() {
                                 disabled={busy || connected === false}
                                 className="flex-1 rounded-2xl border-[1.5px] border-indigo-500 bg-white p-5 text-left shadow-sm ring-indigo-100 transition hover:ring-4 disabled:opacity-60 dark:bg-neutral-900"
                             >
-                                <div className="text-2xl">⚡</div>
+                                <div className="text-2xl"><Icon name="bolt" size={24} /></div>
                                 <div className="mt-1 font-semibold">
                                     直接读取浏览器书签{' '}
                                     <span className="ml-1 rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] text-white">
@@ -390,7 +391,7 @@ function Welcome() {
                                     (busy || connected === false ? 'pointer-events-none opacity-60' : '')
                                 }
                             >
-                                <div className="text-2xl">📄</div>
+                                <div className="text-2xl"><Icon name="file" size={24} /></div>
                                 <div className="mt-1 font-semibold">导入 Netscape HTML 文件</div>
                                 <p className="mt-1 text-xs text-neutral-500">
                                     从 Firefox / Safari 导出后拖入；或不希望授权「bookmarks」权限时的兜底方式。
@@ -408,11 +409,26 @@ function Welcome() {
                             </label>
                         </div>
                         <div className="mt-6 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950 dark:text-indigo-200">
-                            🛡 隐私保护已内置：银行 / 内网段等常见敏感域名在导入时只保存 URL——不抓取正文、不送
+                            <Icon name="shield" /> 隐私保护已内置：银行 / 内网段等常见敏感域名在导入时只保存 URL——不抓取正文、不送
                             AI、不做快照。 稍后可在设置中自定义清单。
                         </div>
                         <p className="mt-6 text-center text-[11px] text-neutral-400">
                             现在不需要配置任何 AI Key——先用规则整理体验，想要更强效果时再到管理台配置模型（D35）。
+                        </p>
+                        <p className="mt-4 text-center text-xs">
+                            <button
+                                type="button"
+                                className="text-neutral-500 underline-offset-2 hover:text-indigo-600 hover:underline"
+                                onClick={() => {
+                                    void (async () => {
+                                        const { serverUrl } = await getConfig()
+                                        const base = (serverUrl || 'http://localhost:3000').replace(/\/$/, '')
+                                        await browser.tabs.create({ url: `${base}/#overview` })
+                                    })()
+                                }}
+                            >
+                                暂不导入，打开管理台添加第一条 →
+                            </button>
                         </p>
                     </div>
                 )}
@@ -472,24 +488,26 @@ function Welcome() {
 
                         <div className="mt-6 space-y-2 rounded-xl bg-neutral-100 p-4 text-xs dark:bg-neutral-800">
                             <p>
-                                ✅ 读取{SOURCE_LABEL[source]}（{(stat?.total ?? 0).toLocaleString()} 条）
+                                <Icon name="done" /> 读取{SOURCE_LABEL[source]}（{(stat?.total ?? 0).toLocaleString()} 条）
                             </p>
                             <p className={uploading ? 'animate-pulse' : ''}>
+                                <Icon name={uploadDone ? 'done' : error ? 'alert' : 'clock'} />{' '}
                                 {uploadDone
-                                    ? `✅ 分批上行与去重（跳过重复 ${stat?.skipped ?? 0} 条${
+                                    ? `分批上行与去重（跳过重复 ${stat?.skipped ?? 0} 条${
                                           stat?.invalid ? ` · 无效 URL ${stat.invalid} 条` : ''
                                       }）`
                                     : error
-                                      ? '⚠ 上行中断（进度已保留，可重试）'
-                                      : `⏳ 分批上行与去重（第 ${stat?.batch ?? 0}/${stat?.batches ?? '?'} 批）`}
+                                      ? '上行中断（进度已保留，可重试）'
+                                      : `分批上行与去重（第 ${stat?.batch ?? 0}/${stat?.batches ?? '?'} 批）`}
                             </p>
                             <p className={phase === 'organizing' ? 'animate-pulse' : ''}>
+                                <Icon name={phase !== 'done' ? 'clock' : organizeError ? 'alert' : 'done'} />{' '}
                                 {phase === 'organizing'
-                                    ? '⏳ 阶段 1「快整理」规则引擎运行中…'
+                                    ? '阶段 1「快整理」规则引擎运行中…'
                                     : phase === 'done'
                                       ? organizeError
-                                          ? '⚠ 规则整理未完成（书签已导入，可稍后重试）'
-                                          : '✅ 阶段 1「快整理」规则引擎已完成'
+                                          ? '规则整理未完成（书签已导入，可稍后重试）'
+                                          : '阶段 1「快整理」规则引擎已完成'
                                       : '待执行：阶段 1「快整理」规则引擎'}
                             </p>
                         </div>
@@ -501,7 +519,7 @@ function Welcome() {
                         <div className="flex items-start justify-between gap-3">
                             <div>
                                 <h2 className="text-lg font-bold">
-                                    {organizeOk ? '✨ 已经帮你整理好了' : '📚 书签已经导入完成'}
+                                    <Icon name={organizeOk ? 'spark' : 'library'} size={20} /> {organizeOk ? '已经帮你整理好了' : '书签已经导入完成'}
                                 </h2>
                                 <p className="mt-1 text-xs text-neutral-500">
                                     {(stat?.imported ?? 0).toLocaleString()} 条书签已入库，
@@ -532,7 +550,7 @@ function Welcome() {
 
                         {phase === 'organizing' && (
                             <div className="mt-3 rounded-xl bg-indigo-50 p-3 text-xs text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
-                                ⏳ 正在重新执行规则整理…
+                                <Icon name="clock" /> 正在重新执行规则整理…
                             </div>
                         )}
 
@@ -570,13 +588,13 @@ function Welcome() {
                                         key={`${a.type}-${i}`}
                                         className="truncate py-0.5 text-neutral-600 dark:text-neutral-300"
                                     >
-                                        {a.type === 'move' && `📦 「${a.bookmarkTitle}」→ ${a.toFolder}`}
-                                        {a.type === 'createFolder' && `📁 新建目录「${a.folderName}」`}
-                                        {a.type === 'merge' && '🔀 合并重复组（保留最早收藏）'}
-                                        {a.type === 'markPrivate' && '🔒 已标记为私密（不送 AI、不做快照）'}
-                                        {a.type === 'rename' && `✏️ 重命名「${a.bookmarkTitle ?? ''}」`}
+                                        {a.type === 'move' && `「${a.bookmarkTitle}」→ ${a.toFolder}`}
+                                        {a.type === 'createFolder' && `新建目录「${a.folderName}」`}
+                                        {a.type === 'merge' && '合并重复组（保留最早收藏）'}
+                                        {a.type === 'markPrivate' && '已标记为私密（不送 AI、不做快照）'}
+                                        {a.type === 'rename' && `重命名「${a.bookmarkTitle ?? ''}」`}
                                         {!['move', 'createFolder', 'merge', 'markPrivate', 'rename'].includes(a.type) &&
-                                            `🔧 其他调整（${a.type}）`}
+                                            `其他调整（${a.type}）`}
                                     </p>
                                 ))}
                                 {(organize?.actions?.length ?? 0) === 0 && (
@@ -595,7 +613,7 @@ function Welcome() {
                                 <div className="mt-2 space-y-1 text-xs">
                                     {topFolders.map(f => (
                                         <p key={f.id} className="truncate text-neutral-600 dark:text-neutral-300">
-                                            📁 {f.name}
+                                            <Icon name="folder" /> {f.name}
                                         </p>
                                     ))}
                                     {topFolders.length === 0 && (
@@ -613,7 +631,7 @@ function Welcome() {
                             </div>
                         </div>
                         <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950 dark:text-indigo-200">
-                            ✦ 这只是 15
+                            这只是 15
                             秒的规则速整理。配好模型后，管理台的「整理」会用正文语义重做一遍——同样直接生效、可整体撤销。
                         </div>
                     </div>
@@ -622,7 +640,7 @@ function Welcome() {
                 {step === 4 && (
                     <div>
                         <div className="rounded-2xl bg-indigo-600 p-5 text-white">
-                            <div className="text-lg font-bold">🎉 整理完成！新标签页已就绪</div>
+                            <div className="text-lg font-bold"><Icon name="done" size={20} /> 整理完成！新标签页已就绪</div>
                             <p className="mt-1 text-sm opacity-90">每次打开新标签页，都是一次整齐的开始。</p>
                             <div className="mt-3 flex gap-2">
                                 <button
@@ -679,24 +697,24 @@ function Welcome() {
                             {(
                                 [
                                     [
-                                        '📌',
+                                        'bookmark',
                                         '随手收藏',
                                         '按 Ctrl+Shift+S 或右键收藏当前页，AI 即时建议归位，还能顺手拍快照。',
                                     ],
                                     [
-                                        '📥',
+                                        'inbox',
                                         '懒人模式',
-                                        '把任何书签丢进「📥 收纳盒」文件夹，AI 自动归位，歧义时才会问你。',
+                                        '把任何书签丢进「收纳盒」文件夹，AI 自动归位，歧义时才会问你。',
                                     ],
                                     [
-                                        '⚡',
+                                        'spark',
                                         '一键整理',
                                         '管理台点一下：重新分类、合并重复、失效检测，直接生效、随时撤销。',
                                     ],
-                                ] as Array<[string, string, string]>
-                            ).map(([em, t, d]) => (
+                                ] as const
+                            ).map(([symbol, t, d]) => (
                                 <div key={t} className="rounded-xl bg-white p-4 shadow-sm dark:bg-neutral-900">
-                                    <div className="text-xl">{em}</div>
+                                    <Icon name={symbol} size={21} className="text-indigo-600 dark:text-indigo-400" />
                                     <div className="mt-1 font-semibold">{t}</div>
                                     <p className="mt-1 text-neutral-500">{d}</p>
                                 </div>

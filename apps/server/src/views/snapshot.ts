@@ -1,3 +1,4 @@
+import { inlineIcon } from '@mf/shared'
 /**
  * A4-4/A4-5 快照净化查看器（2026-11-17）
  *
@@ -63,7 +64,7 @@ export function renderSnapshotViewer(sanitizedHtml: string, opts: { snapshotId: 
 </head>
 <body>
 <div class="bar">
-  <span>📸 快照视图（已禁用脚本与外部访问）</span>
+  <span>${inlineIcon('camera')} 快照视图（已禁用脚本与外部访问）</span>
   <a href="/api/v1/snapshots/${encodeURIComponent(opts.snapshotId)}/download">下载原始 MHTML</a>
 </div>
 <div class="frame">

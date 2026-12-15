@@ -3,7 +3,7 @@
  * 行卡 + 失效/疑似分组分隔 + 行内详情面板 + 分隔线；状态/handler 经 ctx 单 bundle 传入。
  * marquee 框选/拖拽/右键接线仍在 Library（suppressRowClick ref 透传）。
  */
-import { Archive, Check, Trash2 } from 'lucide-react'
+import { ShieldCheck, Archive, Check, Trash2 } from 'lucide-react'
 import { Fragment, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { SiteIcon, StatusBadge, fmtDate, hostOf, libraryAge } from '@/components/shared'
 import { LibraryDetailPanel } from '@/components/library-detail-panel'
@@ -161,7 +161,7 @@ return (
                                 title="隐私域名：只存元数据，不抓正文 / 不送 AI / 不生成快照（红线②）"
                                 className="shrink-0 text-xs"
                             >
-                                🛡
+                                <ShieldCheck aria-hidden size={14} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" />
                             </span>
                         )}
                         <a

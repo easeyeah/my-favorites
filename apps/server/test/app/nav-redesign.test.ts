@@ -92,7 +92,7 @@ describe('D164 A3：组序与组内序配置化', () => {
         })
         env!.store.recordBookmarkClick(a.id)
         const html = await publicPage(slug)
-        expect(html).toMatch(/📌 常用[\s\S]*开发[\s\S]*苹果[\s\S]*香蕉/)
+        expect(html).toMatch(/常用[\s\S]*开发[\s\S]*苹果[\s\S]*香蕉/)
     })
 })
 
@@ -172,27 +172,27 @@ describe('D164 A4/A6：📸 真值与 dead 视觉全模板', () => {
         env!.store.db.prepare("UPDATE bookmarks SET status = 'dead' WHERE id IN (?, ?)").run(withSnap.id, noSnap.id)
         env!.store.insertSnapshot('snap-1', withSnap.id, '/tmp/x.mhtml', 100)
         const html = await publicPage(slug)
-        expect(html).toContain('📸 有快照')
+        expect(html).toContain('</svg> 有快照')
         expect(html).toContain('data-dead="1" title="原页已失效"')
         // 无快照死链不出现徽章。常用行 + 分组网格各渲染一份卡片 → 每条死链出现 2 次；
         // 若徽章仍是「dead 即显」的假徽章，坏数据下会是 4
         const deadCards = html.split('data-dead="1"').length - 1
-        const badges = html.split('📸 有快照').length - 1
+        const badges = html.split('</svg> 有快照').length - 1
         expect(deadCards).toBe(4)
         expect(badges).toBe(2)
     })
 
-    it('cards 模板消费 showSummary（关 → 摘要位显示 host）', async () => {
+    it('书签速查把摘要移入悬停说明，关掉后仅提示域名', async () => {
         env = makeEnv()
         const f = await createFolder('开发')
         const bm = await createBookmark('https://sum.example/article', '有摘要条目', f.id)
         env!.store.upsertCache({ bookmarkId: bm.id, l1Summary: '这是 L1 摘要内容', fetchedVia: 'test' })
         const { slug } = await publishSite({ folderIds: [f.id], template: 'cards' })
-        expect(await publicPage(slug)).toContain('这是 L1 摘要内容')
+        expect(await publicPage(slug)).toContain('title="有摘要条目 · 这是 L1 摘要内容"')
         await patchSite(slug, { config: { showSummary: false } })
         const html = await publicPage(slug)
         expect(html).not.toContain('这是 L1 摘要内容')
-        expect(html).toContain('sum.example')
+        expect(html).toContain('title="有摘要条目 · sum.example"')
     })
 })
 
@@ -485,5 +485,37 @@ describe('D169：POST /nav/publish 接受 config', () => {
         const patched = await patchSite(slug, { config: ['not', 'an', 'object'] })
         expect(patched.status).toBe(400)
         expect(env!.store.getNavSiteConfig(slug)).toEqual({})
+    })
+})
+
+describe('D188 公开目录树', () => {
+    it('同名不合并，中间节点计入分类，范围不泄露父级、空目录、单独书签目录和被排除路径', async () => {
+        env = makeEnv()
+        const parent = await createFolder('未选上级')
+        const a = await createFolder('专题甲', parent.id)
+        const b = await createFolder('专题乙')
+        const left = await createFolder('同名资源', a.id)
+        const right = await createFolder('同名资源', b.id)
+        const extra = await createFolder('不公开目录名')
+        await createFolder('空目录名', b.id)
+        await createBookmark('https://left.example', '左站', left.id)
+        const hot = await createBookmark('https://right.example', '右站', right.id)
+        const single = await createBookmark('https://single.example', '独立条目', extra.id)
+        env.store.recordBookmarkClick(hot.id)
+        const scope = { folderIds: [a.id, b.id, left.id], bookmarkIds: [single.id], config: { groupSort: 'click' } }
+        const stats = await post('/api/v1/nav/scope/preview', scope)
+        expect(await stats.json()).toMatchObject({ itemCount: 3, groupCount: 5 })
+        const site = await publishSite(scope)
+        for (const html of [await publicPage(site.slug), await (await post('/api/v1/nav/preview', scope)).text()]) {
+            expect(html).toContain('专题甲 / 同名资源')
+            expect(html).toContain('专题乙 / 同名资源')
+            expect(html).toContain('单独发布')
+            expect(html.indexOf('专题乙')).toBeLessThan(html.indexOf('专题甲'))
+            expect(html).not.toMatch(/未选上级|空目录名|不公开目录名/)
+            expect(html).not.toContain(parent.id)
+            expect(html).not.toContain(extra.id)
+        }
+        const filtered = await publishSite({ scopeMode: 'all', excludeFolderIds: [a.id, extra.id] })
+        expect(await publicPage(filtered.slug)).not.toMatch(/未选上级|专题甲|左站|不公开目录名|独立条目/)
     })
 })

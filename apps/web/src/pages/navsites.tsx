@@ -8,7 +8,7 @@
  * 按真实发布口径现算（lib/nav-scope-preview.ts：/nav/scope/preview + 防抖）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, Globe, RotateCcw } from 'lucide-react'
+import { ExternalLink, Copy, Globe, RotateCcw } from 'lucide-react'
 import { PRIVATE_FOLDER_NAME } from '@mf/shared'
 import { Badge } from '@/components/ui/badge'
 import { NavProjectionPanel } from '@/components/nav-projection-panel'
@@ -339,7 +339,7 @@ export function NavSites() {
                                             target="_blank"
                                             rel="noreferrer"
                                         >
-                                            预览 ↗
+                                            预览 <ExternalLink size={13} aria-hidden />
                                         </a>
                                         {detail && (
                                             <span className="text-muted-foreground text-xs">

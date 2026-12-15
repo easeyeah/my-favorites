@@ -15,6 +15,7 @@ import { LinkCheckTaskService } from '../src/services/maintenance/links-task'
 import { buildApp, type AppDeps } from '../src/app'
 import type { CoverFetcher } from '../src/services/pipeline'
 import type { LlmClient } from '@mf/ai/llm-client'
+import { initAiPricing } from '../src/services/ai-pricing'
 
 // A4-1：测试进程默认显式 dev 语义（未设 MF_ENV 时不触发生产 setup 门槛）
 if (!process.env.MF_ENV) process.env.MF_ENV = 'test'
@@ -49,6 +50,7 @@ export function makeEnv(
     } = {},
 ): TestEnv {
     const dataDir = mkdtempSync(path.join(os.tmpdir(), 'mf-test-'))
+    initAiPricing(dataDir)
     const mainDb = openDb(dataDir)
     const userDbs = new UserDbManager(dataDir, mainDb)
     const store = new Store(() => userDbs.dbFor(currentUserId()))

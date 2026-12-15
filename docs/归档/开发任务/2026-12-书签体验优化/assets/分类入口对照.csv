@@ -1,0 +1,355 @@
+﻿模式,样本,分组,指定目录,预期,按完整路径,建议,预览原始决策,原因,预览状态,预览后路径,实际路径,撤销,收纳盒路径,新目录数,转资料,误建,误转,模型尝试,抓取尝试
+rules,cls-same-domain-1,debug,False,生活|美食|阅读,False,B 开发,move,domain_rule,review,B 开发,B 开发,True,B 开发,0,False,False,False,0,0
+rules,cls-same-domain-2,debug,False,开发,False,B 开发,move,domain_rule,review,B 开发,B 开发,True,B 开发,0,False,False,False,0,0
+rules,cls-same-domain-3,debug,False,财务|学习|课程,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,0,0
+rules,cls-same-domain-4,holdout,False,户外|旅行|生活,False,阅读,move,domain_rule,review,阅读,阅读,True,阅读,0,False,False,False,0,0
+rules,cls-same-domain-5,debug,False,开发|阅读,False,阅读,move,domain_rule,review,阅读,阅读,True,阅读,0,False,False,False,0,0
+rules,cls-same-domain-6,debug,False,开发|阅读,False,阅读,move,domain_rule,review,阅读,阅读,True,阅读,0,False,False,False,0,0
+rules,cls-deep-1,debug,False,开发|文档|学习,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-deep-2,debug,False,开发|运维|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-samename-1,holdout,False,工作|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-samename-2,debug,False,工作|文档|外包,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-lang-zh,debug,False,阅读|学习|科普,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-lang-en,debug,False,科技资讯|开发|阅读,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-long-title,holdout,False,阅读|学习|效率,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-no-title,holdout,False,工具|未分类,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-hash-1,debug,False,工作,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-hash-2,holdout,False,工作,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-param-1,holdout,False,购物|生活,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-param-2,debug,False,购物|生活,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-similar-1,debug,False,文档|开发,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-similar-2,debug,False,文档|开发,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-similar-3,holdout,False,文档|开发,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-nocontent-1,holdout,False,工具|工作|未分类,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-nocontent-2,debug,False,未分类|生活,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-1,debug,False,开发|文档|设计,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-2,holdout,False,开发|文档|学习,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-3,debug,False,开发|AI|阅读,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-4,debug,False,学习|阅读|AI,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-5,debug,False,开发|工具,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-6,debug,False,开发|设计,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-7,holdout,False,设计,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,设计,1,False,False,False,0,0
+rules,cls-bulk-8,debug,False,设计|工作,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,设计,1,False,False,False,0,0
+rules,cls-bulk-9,debug,False,设计|工具,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-10,debug,False,视频|学习,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,0,0
+rules,cls-bulk-11,debug,False,视频,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,0,0
+rules,cls-bulk-12,debug,False,音乐|生活,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-13,holdout,False,音乐,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-14,debug,False,影视|视频,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-15,debug,False,影视,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-16,debug,False,阅读|学习,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-17,debug,False,阅读|学习|开发,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-18,holdout,False,社交|开发|阅读,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,社交,1,False,False,False,0,0
+rules,cls-bulk-19,debug,False,社交|工具|效率,False,,move,domain_rule,review,B 开发,B 开发,True,B 开发/技术社区,1,False,False,False,0,0
+rules,cls-bulk-20,debug,False,社交|开发,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,社交,1,False,False,False,0,0
+rules,cls-bulk-21,debug,False,社交|开发|阅读,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,社交,1,False,False,False,0,0
+rules,cls-bulk-22,holdout,False,社交,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,社交,1,False,False,False,0,0
+rules,cls-bulk-23,debug,False,购物,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,购物,1,False,False,False,0,0
+rules,cls-bulk-24,debug,False,购物,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,购物,1,False,False,False,0,0
+rules,cls-bulk-25,debug,False,购物|生活,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-26,debug,False,购物|阅读,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,购物,1,False,False,False,0,0
+rules,cls-bulk-27,holdout,False,学习|课程,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-28,debug,False,学习|AI|课程,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-29,debug,False,开发|学习,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-30,debug,False,学习|开发|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-31,holdout,False,开发|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-32,debug,False,开发|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-33,debug,False,开发|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-34,debug,False,开发|运维,False,阅读,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-35,debug,False,开发|运维|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-36,holdout,False,开发|运维,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-37,debug,False,开发|运维,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-38,debug,False,阅读|科技资讯,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-39,debug,False,AI|科技资讯|阅读,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-40,holdout,False,学习|阅读,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-41,debug,False,生活|运动|工具,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-42,debug,False,生活|美食,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-43,debug,False,旅行|工作,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-44,debug,False,旅行|工具,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-45,holdout,False,工具|工作,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-46,debug,False,工具,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-47,debug,False,工具|设计|工作,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,工具,1,False,False,False,0,0
+rules,cls-bulk-48,debug,False,工具|效率|工作,False,,keep,rule_target_not_found,completed_with_issues,评测来源,评测来源,False,工具,1,False,False,False,0,0
+rules,cls-bulk-49,debug,False,工具|效率,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-50,debug,False,开发|阅读,False,B 开发,move,domain_rule,review,B 开发,B 开发,True,B 开发,0,False,False,False,0,0
+rules,cls-bulk-51,debug,False,开发,False,B 开发,move,domain_rule,review,B 开发,B 开发,True,B 开发,0,False,False,False,0,0
+rules,cls-bulk-52,debug,False,开发|运维,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-53,debug,False,开发|阅读,False,,move,domain_rule,review,B 开发,B 开发,True,B 开发/技术社区,1,False,False,False,0,0
+rules,cls-bulk-54,holdout,False,开发|阅读,False,,move,domain_rule,review,B 开发,B 开发,True,B 开发/技术社区,1,False,False,False,0,0
+rules,cls-bulk-55,debug,False,开发|阅读|数据库,False,,move,domain_rule,review,B 开发,B 开发,True,B 开发/技术社区,1,False,False,False,0,0
+rules,cls-bulk-56,debug,False,开发|阅读,False,,move,domain_rule,review,B 开发,B 开发,True,B 开发/技术社区,1,False,False,False,0,0
+rules,cls-bulk-57,debug,False,开发|设计,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-58,debug,False,开发,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-59,holdout,False,设计|开发,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-60,debug,False,学习|工作,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-61,debug,False,生活|工作,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-62,debug,False,生活,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-63,holdout,False,财务|生活,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-64,debug,False,财务,False,,,,protected,,,False,,,,,,0,0
+rules,cls-bulk-65,debug,False,工具|运维,False,,,,protected,,,False,,,,,,0,0
+rules,cls-bulk-66,debug,False,工具,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-67,debug,False,工作|开发,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-68,holdout,False,工作,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-69,debug,False,科技资讯|阅读,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-70,debug,False,AI|开发|阅读,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-71,debug,False,科技资讯|播客,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-72,holdout,False,学习|课程,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-73,debug,False,设计|工具,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-74,debug,False,开发|数据库|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-75,debug,False,开发|数据库|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-76,debug,False,开发|数据库|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-77,holdout,False,开发|运维|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-bulk-78,debug,False,AI|工作|开发,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-pinned-1,debug,True,学习专注|音乐,False,,keep,rule_target_not_found,completed_with_issues,学习专注,学习专注,False,学习专注,0,False,False,False,0,0
+rules,cls-pinned-2,holdout,True,工作,False,B 开发,move,domain_rule,review,B 开发,B 开发,True,工作,0,False,False,False,0,0
+rules,cls-d-numbered-1,debug,False,B 开发|开发,True,B 开发,move,domain_rule,review,B 开发,B 开发,True,B 开发,0,False,False,False,0,0
+rules,cls-d-numbered-2,holdout,False,工具|未分类,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-d-synonym-1,debug,False,A AI|AI|开发,True,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-d-synonym-2,holdout,False,生活|美食|阅读,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-d-nested-same-1,debug,True,工作/接入指南,True,,keep,rule_unmatched,completed_with_issues,工作/接入指南,工作/接入指南,False,工作/接入指南,0,False,False,False,0,0
+rules,cls-d-nested-same-2,holdout,False,外包/接入指南,True,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-d-site-1,debug,False,开发,False,B 开发,move,domain_rule,review,B 开发,B 开发,True,B 开发,0,False,False,False,0,0
+rules,cls-d-article-1,holdout,False,开发|阅读|数据库,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-d-sensitive-1,debug,False,私人收藏|未分类,False,,,,protected,,,False,,,,,,0,0
+rules,cls-d-sensitive-2,holdout,False,开发|学习|文档,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-d-privacy-1,debug,False,财务|未分类,False,,,,protected,,,False,,,,,,0,0
+rules,cls-d-privacy-2,holdout,False,工具|运维|未分类,False,,,,protected,,,False,,,,,,0,0
+rules,cls-d-nocontent-1,debug,False,工具|工作|未分类,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-d-timeout-1,debug,False,文档|开发|未分类,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+rules,cls-d-fresh-1,holdout,False,科技资讯|阅读|未归类,False,,keep,rule_unmatched,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,0,0
+mock,cls-same-domain-1,debug,False,生活|美食|阅读,False,B 开发,move,topic_match,review,B 开发,B 开发,True,B 开发,0,False,False,False,2,1
+mock,cls-same-domain-2,debug,False,开发,False,B 开发,move,topic_match,review,B 开发,B 开发,True,B 开发,0,False,False,False,2,1
+mock,cls-same-domain-3,debug,False,财务|学习|课程,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,2,0
+mock,cls-same-domain-4,holdout,False,户外|旅行|生活,False,阅读,keep,too_few_to_group,completed,评测来源,评测来源,False,阅读,0,False,False,False,2,1
+mock,cls-same-domain-5,debug,False,开发|阅读,False,阅读,keep,too_few_to_group,completed,评测来源,评测来源,False,阅读,0,False,False,False,2,1
+mock,cls-same-domain-6,debug,False,开发|阅读,False,阅读,keep,too_few_to_group,completed,评测来源,评测来源,False,阅读,0,False,False,False,2,1
+mock,cls-deep-1,debug,False,开发|文档|学习,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-deep-2,debug,False,开发|运维|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-samename-1,holdout,False,工作|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-samename-2,debug,False,工作|文档|外包,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-lang-zh,debug,False,阅读|学习|科普,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-lang-en,debug,False,科技资讯|开发|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-long-title,holdout,False,阅读|学习|效率,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-no-title,holdout,False,工具|未分类,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-hash-1,debug,False,工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-hash-2,holdout,False,工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-param-1,holdout,False,购物|生活,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-param-2,debug,False,购物|生活,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-similar-1,debug,False,文档|开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-similar-2,debug,False,文档|开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-similar-3,holdout,False,文档|开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-nocontent-1,holdout,False,工具|工作|未分类,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-nocontent-2,debug,False,未分类|生活,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-1,debug,False,开发|文档|设计,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-2,holdout,False,开发|文档|学习,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-3,debug,False,开发|AI|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-4,debug,False,学习|阅读|AI,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-5,debug,False,开发|工具,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-6,debug,False,开发|设计,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-7,holdout,False,设计,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,设计,1,False,False,False,2,1
+mock,cls-bulk-8,debug,False,设计|工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,设计,1,False,False,False,2,1
+mock,cls-bulk-9,debug,False,设计|工具,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-10,debug,False,视频|学习,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,2,0
+mock,cls-bulk-11,debug,False,视频,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,2,0
+mock,cls-bulk-12,debug,False,音乐|生活,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-13,holdout,False,音乐,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-14,debug,False,影视|视频,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-15,debug,False,影视,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-16,debug,False,阅读|学习,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-17,debug,False,阅读|学习|开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-18,holdout,False,社交|开发|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,社交,1,False,False,False,2,1
+mock,cls-bulk-19,debug,False,社交|工具|效率,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+mock,cls-bulk-20,debug,False,社交|开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,社交,1,False,False,False,2,1
+mock,cls-bulk-21,debug,False,社交|开发|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,社交,1,False,False,False,2,1
+mock,cls-bulk-22,holdout,False,社交,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,社交,1,False,False,False,2,1
+mock,cls-bulk-23,debug,False,购物,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,购物,1,False,False,False,2,1
+mock,cls-bulk-24,debug,False,购物,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,购物,1,False,False,False,2,1
+mock,cls-bulk-25,debug,False,购物|生活,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-26,debug,False,购物|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,购物,1,False,False,False,2,1
+mock,cls-bulk-27,holdout,False,学习|课程,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-28,debug,False,学习|AI|课程,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-29,debug,False,开发|学习,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-30,debug,False,学习|开发|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-31,holdout,False,开发|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-32,debug,False,开发|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-33,debug,False,开发|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-34,debug,False,开发|运维,False,阅读,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-35,debug,False,开发|运维|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-36,holdout,False,开发|运维,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-37,debug,False,开发|运维,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-38,debug,False,阅读|科技资讯,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-39,debug,False,AI|科技资讯|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-40,holdout,False,学习|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-41,debug,False,生活|运动|工具,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-42,debug,False,生活|美食,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-43,debug,False,旅行|工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-44,debug,False,旅行|工具,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-45,holdout,False,工具|工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-46,debug,False,工具,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-47,debug,False,工具|设计|工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,工具,1,False,False,False,2,1
+mock,cls-bulk-48,debug,False,工具|效率|工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,工具,1,False,False,False,2,1
+mock,cls-bulk-49,debug,False,工具|效率,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-50,debug,False,开发|阅读,False,B 开发,move,topic_match,review,B 开发,B 开发,True,B 开发,0,False,False,False,2,1
+mock,cls-bulk-51,debug,False,开发,False,B 开发,keep,too_few_to_group,completed,评测来源,评测来源,False,B 开发,0,False,False,False,2,1
+mock,cls-bulk-52,debug,False,开发|运维,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-53,debug,False,开发|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+mock,cls-bulk-54,holdout,False,开发|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+mock,cls-bulk-55,debug,False,开发|阅读|数据库,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+mock,cls-bulk-56,debug,False,开发|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+mock,cls-bulk-57,debug,False,开发|设计,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-58,debug,False,开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-59,holdout,False,设计|开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-60,debug,False,学习|工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-61,debug,False,生活|工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-62,debug,False,生活,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-63,holdout,False,财务|生活,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-64,debug,False,财务,False,,,,protected,,,False,,,,,,0,0
+mock,cls-bulk-65,debug,False,工具|运维,False,,,,protected,,,False,,,,,,0,0
+mock,cls-bulk-66,debug,False,工具,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-67,debug,False,工作|开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-68,holdout,False,工作,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-69,debug,False,科技资讯|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-70,debug,False,AI|开发|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-71,debug,False,科技资讯|播客,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-72,holdout,False,学习|课程,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-73,debug,False,设计|工具,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-74,debug,False,开发|数据库|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-75,debug,False,开发|数据库|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-76,debug,False,开发|数据库|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-77,holdout,False,开发|运维|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-bulk-78,debug,False,AI|工作|开发,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-pinned-1,debug,True,学习专注|音乐,False,,keep,too_few_to_group,completed,学习专注,学习专注,False,学习专注,0,False,False,False,2,0
+mock,cls-pinned-2,holdout,True,工作,False,B 开发,move,topic_match,review,B 开发,B 开发,True,工作,0,False,False,False,2,0
+mock,cls-d-numbered-1,debug,False,B 开发|开发,True,B 开发,move,topic_match,review,B 开发,B 开发,True,B 开发,0,False,False,False,2,1
+mock,cls-d-numbered-2,holdout,False,工具|未分类,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,5,2
+mock,cls-d-synonym-1,debug,False,A AI|AI|开发,True,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,True,False,4,2
+mock,cls-d-synonym-2,holdout,False,生活|美食|阅读,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,5,2
+mock,cls-d-nested-same-1,debug,True,工作/接入指南,True,,keep,too_few_to_group,completed,工作/接入指南,工作/接入指南,False,工作/接入指南,0,False,False,False,3,1
+mock,cls-d-nested-same-2,holdout,False,外包/接入指南,True,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,True,False,4,2
+mock,cls-d-site-1,debug,False,开发,False,B 开发,move,topic_match,review,B 开发,B 开发,True,B 开发,0,False,False,False,2,1
+mock,cls-d-article-1,holdout,False,开发|阅读|数据库,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-d-sensitive-1,debug,False,私人收藏|未分类,False,,,,protected,,,False,,,,,,0,0
+mock,cls-d-sensitive-2,holdout,False,开发|学习|文档,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-d-privacy-1,debug,False,财务|未分类,False,,,,protected,,,False,,,,,,0,0
+mock,cls-d-privacy-2,holdout,False,工具|运维|未分类,False,,,,protected,,,False,,,,,,0,0
+mock,cls-d-nocontent-1,debug,False,工具|工作|未分类,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-d-timeout-1,debug,False,文档|开发|未分类,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,4,2
+mock,cls-d-fresh-1,holdout,False,科技资讯|阅读|未归类,False,,keep,too_few_to_group,completed,评测来源,评测来源,False,学习,1,False,False,False,5,2
+timeout,cls-same-domain-1,debug,False,生活|美食|阅读,False,B 开发,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发,0,False,False,False,2,1
+timeout,cls-same-domain-2,debug,False,开发,False,B 开发,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发,0,False,False,False,2,1
+timeout,cls-same-domain-3,debug,False,财务|学习|课程,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,2,0
+timeout,cls-same-domain-4,holdout,False,户外|旅行|生活,False,阅读,fail,model_error,completed_with_issues,评测来源,评测来源,False,阅读,0,False,False,False,2,1
+timeout,cls-same-domain-5,debug,False,开发|阅读,False,阅读,fail,model_error,completed_with_issues,评测来源,评测来源,False,阅读,0,False,False,False,2,1
+timeout,cls-same-domain-6,debug,False,开发|阅读,False,阅读,fail,model_error,completed_with_issues,评测来源,评测来源,False,阅读,0,False,False,False,2,1
+timeout,cls-deep-1,debug,False,开发|文档|学习,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-deep-2,debug,False,开发|运维|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-samename-1,holdout,False,工作|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-samename-2,debug,False,工作|文档|外包,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-lang-zh,debug,False,阅读|学习|科普,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-lang-en,debug,False,科技资讯|开发|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-long-title,holdout,False,阅读|学习|效率,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-no-title,holdout,False,工具|未分类,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-hash-1,debug,False,工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-hash-2,holdout,False,工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-param-1,holdout,False,购物|生活,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-param-2,debug,False,购物|生活,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-similar-1,debug,False,文档|开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-similar-2,debug,False,文档|开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-similar-3,holdout,False,文档|开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-nocontent-1,holdout,False,工具|工作|未分类,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-nocontent-2,debug,False,未分类|生活,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-1,debug,False,开发|文档|设计,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-2,holdout,False,开发|文档|学习,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-3,debug,False,开发|AI|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-4,debug,False,学习|阅读|AI,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-5,debug,False,开发|工具,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-6,debug,False,开发|设计,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-7,holdout,False,设计,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,设计,1,False,False,False,2,1
+timeout,cls-bulk-8,debug,False,设计|工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,设计,1,False,False,False,2,1
+timeout,cls-bulk-9,debug,False,设计|工具,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-10,debug,False,视频|学习,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,2,0
+timeout,cls-bulk-11,debug,False,视频,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,True,False,False,2,0
+timeout,cls-bulk-12,debug,False,音乐|生活,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-13,holdout,False,音乐,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-14,debug,False,影视|视频,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-15,debug,False,影视,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-16,debug,False,阅读|学习,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-17,debug,False,阅读|学习|开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-18,holdout,False,社交|开发|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,社交,1,False,False,False,2,1
+timeout,cls-bulk-19,debug,False,社交|工具|效率,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+timeout,cls-bulk-20,debug,False,社交|开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,社交,1,False,False,False,2,1
+timeout,cls-bulk-21,debug,False,社交|开发|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,社交,1,False,False,False,2,1
+timeout,cls-bulk-22,holdout,False,社交,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,社交,1,False,False,False,2,1
+timeout,cls-bulk-23,debug,False,购物,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,购物,1,False,False,False,2,1
+timeout,cls-bulk-24,debug,False,购物,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,购物,1,False,False,False,2,1
+timeout,cls-bulk-25,debug,False,购物|生活,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-26,debug,False,购物|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,购物,1,False,False,False,2,1
+timeout,cls-bulk-27,holdout,False,学习|课程,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-28,debug,False,学习|AI|课程,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-29,debug,False,开发|学习,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-30,debug,False,学习|开发|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-31,holdout,False,开发|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-32,debug,False,开发|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-33,debug,False,开发|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-34,debug,False,开发|运维,False,阅读,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-35,debug,False,开发|运维|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-36,holdout,False,开发|运维,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-37,debug,False,开发|运维,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-38,debug,False,阅读|科技资讯,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-39,debug,False,AI|科技资讯|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-40,holdout,False,学习|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-41,debug,False,生活|运动|工具,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-42,debug,False,生活|美食,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-43,debug,False,旅行|工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-44,debug,False,旅行|工具,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-45,holdout,False,工具|工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-46,debug,False,工具,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-47,debug,False,工具|设计|工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,工具,1,False,False,False,2,1
+timeout,cls-bulk-48,debug,False,工具|效率|工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,工具,1,False,False,False,2,1
+timeout,cls-bulk-49,debug,False,工具|效率,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-50,debug,False,开发|阅读,False,B 开发,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发,0,False,False,False,2,1
+timeout,cls-bulk-51,debug,False,开发,False,B 开发,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发,0,False,False,False,2,1
+timeout,cls-bulk-52,debug,False,开发|运维,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-53,debug,False,开发|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+timeout,cls-bulk-54,holdout,False,开发|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+timeout,cls-bulk-55,debug,False,开发|阅读|数据库,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+timeout,cls-bulk-56,debug,False,开发|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发/技术社区,1,False,False,False,2,1
+timeout,cls-bulk-57,debug,False,开发|设计,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-58,debug,False,开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-59,holdout,False,设计|开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-60,debug,False,学习|工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-61,debug,False,生活|工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-62,debug,False,生活,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-63,holdout,False,财务|生活,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-64,debug,False,财务,False,,,,protected,,,False,,,,,,0,0
+timeout,cls-bulk-65,debug,False,工具|运维,False,,,,protected,,,False,,,,,,0,0
+timeout,cls-bulk-66,debug,False,工具,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-67,debug,False,工作|开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-68,holdout,False,工作,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-69,debug,False,科技资讯|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-70,debug,False,AI|开发|阅读,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-71,debug,False,科技资讯|播客,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-72,holdout,False,学习|课程,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-73,debug,False,设计|工具,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-74,debug,False,开发|数据库|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-75,debug,False,开发|数据库|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-76,debug,False,开发|数据库|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-77,holdout,False,开发|运维|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-bulk-78,debug,False,AI|工作|开发,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-pinned-1,debug,True,学习专注|音乐,False,,fail,model_error,completed_with_issues,学习专注,学习专注,False,学习专注,0,False,False,False,2,0
+timeout,cls-pinned-2,holdout,True,工作,False,B 开发,fail,model_error,completed_with_issues,工作,工作,False,工作,0,False,False,False,2,0
+timeout,cls-d-numbered-1,debug,False,B 开发|开发,True,B 开发,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发,0,False,False,False,2,1
+timeout,cls-d-numbered-2,holdout,False,工具|未分类,False,,move,fresh_unclassified,review,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-d-synonym-1,debug,False,A AI|AI|开发,True,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-d-synonym-2,holdout,False,生活|美食|阅读,False,,move,fresh_unclassified,review,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-d-nested-same-1,debug,True,工作/接入指南,True,,fail,model_error,completed_with_issues,工作/接入指南,工作/接入指南,False,工作/接入指南,0,False,False,False,3,1
+timeout,cls-d-nested-same-2,holdout,False,外包/接入指南,True,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-d-site-1,debug,False,开发,False,B 开发,fail,model_error,completed_with_issues,评测来源,评测来源,False,B 开发,0,False,False,False,2,1
+timeout,cls-d-article-1,holdout,False,开发|阅读|数据库,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-d-sensitive-1,debug,False,私人收藏|未分类,False,,,,protected,,,False,,,,,,0,0
+timeout,cls-d-sensitive-2,holdout,False,开发|学习|文档,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-d-privacy-1,debug,False,财务|未分类,False,,,,protected,,,False,,,,,,0,0
+timeout,cls-d-privacy-2,holdout,False,工具|运维|未分类,False,,,,protected,,,False,,,,,,0,0
+timeout,cls-d-nocontent-1,debug,False,工具|工作|未分类,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-d-timeout-1,debug,False,文档|开发|未分类,False,,fail,model_error,completed_with_issues,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2
+timeout,cls-d-fresh-1,holdout,False,科技资讯|阅读|未归类,False,,move,fresh_unclassified,review,评测来源,评测来源,False,📥 收纳盒,0,False,False,False,4,2

@@ -1,12 +1,18 @@
 /**
- * 导航站生成与公开渲染（F4：4 套模板 + 页脚水印 + 密码访问）。
+ * 导航站生成与公开渲染（F4：8 套模板 + 页脚水印 + 密码访问）。
  * D164 改版（参考主流导航站的版式语法，见 docs/功能设计文档/导航站改版设计.md）：
  * 两档卡片粒度（常用行）/ 锚点导航条 / 排序配置 / 开关全模板生效 + 📸 真值 /
  * 递归发布在 store.navSiteItems / 多引擎外搜 + 客户端即时过滤 / 语义融合（路由层）/
  * 点击上报脚本 / 主题三态 + themeColor 白名单收口。
  */
-import { isHttpUrl, compareFolderNames } from '@mf/shared'
-import type { NavScope, Store } from '../db/store'
+import { navTemplates, type NavTemplate, inlineIcon, isHttpUrl, navFolders, compareFolderNames } from '@mf/shared'
+import { coast, journal, orbit, meadow } from './nav-art'
+import { layoutStyles } from './nav-layouts'
+import { landscape } from './nav-landscape'
+import { directoryScript, directoryStyle, NAV_ROOT_LIMIT } from './nav-directory'
+import { frontStyle } from './nav-front-style'
+import { navStyle } from './nav-style'
+import type { NavScope, Store, NavItem as NavSourceItem } from '../db/store'
 
 export interface NavItem {
     /** D164：书签 id（点击上报 data-bid 与语义融合回查用；customCards 无 id） */
@@ -25,14 +31,20 @@ export interface NavItem {
     addedAt?: string
 }
 
-export type NavTemplate = 'grid' | 'list' | 'cards' | 'home'
-export const NAV_TEMPLATES: NavTemplate[] = ['grid', 'list', 'cards', 'home']
+export type { NavTemplate }
+export const NAV_TEMPLATES: NavTemplate[] = navTemplates.map(t => t.id)
 
 // ---------- D164 常数（常数即决策） ----------
 
 /** 常用行条数：与 home 模板现状一致；可配不在范围（导航站改版设计 §6） */
 export const NAV_TOP_N = 8
-/** 区块数达到该值才渲染锚点条：少于 6 组的页面锚点是噪音 */
+/** 看板并排展示多个分类，首屏限制每组高度，展开或搜索时展示其余内容。 */
+export const NAV_BOARD_VISIBLE = 6
+/** D62 与管理台一致，装饰图片最多占两个并发请求。 */
+export const NAV_ICON_CONCURRENCY = 2
+/** 慢图标不长期占用队列，沿用 favicon 的 12 秒整体预算。 */
+export const NAV_ICON_TIMEOUT_MS = 12_000
+/** 经典宫格达到该区块数才为侧栏预留空间 */
 export const NAV_ANCHOR_MIN_GROUPS = 6
 /** 站内搜索结果上限（页面可读性；由 routes 内联 50 收口命名） */
 export const NAV_SEARCH_RESULT_MAX = 50
@@ -73,7 +85,7 @@ export interface NavSiteConfig {
 export interface NavData {
     title: string
     slug?: string
-    groups: Array<{ name: string; items: NavItem[] }>
+    groups: Array<{ name: string; items: NavItem[]; folderId?: string; parentId?: string | null; total?: number }>
 }
 
 // ---------- 排序（D164 A3：组序/组内序配置化，装配层统一应用，模板零改动） ----------
@@ -93,82 +105,45 @@ function sortItems(items: NavItem[], itemSort: NavItemSort): NavItem[] {
     return arr
 }
 
-function sortGroups(
-    groups: NavData['groups'],
-    groupSort: NavGroupSort,
-    itemSort: NavItemSort,
-): NavData['groups'] {
-    const groupClicks = (g: { items: NavItem[] }): number => g.items.reduce((s, it) => s + (it.clicks ?? 0), 0)
-    const sorted = groups.map(g => ({ name: g.name, items: sortItems(g.items, itemSort) }))
-    if (groupSort === 'click') {
-        // 点击求和降序；并列（含全零）落 D111 自然序
-        sorted.sort((a, b) => groupClicks(b) - groupClicks(a) || compareFolderNames(a, b))
-    } else if (groupSort === 'alpha') {
-        sorted.sort((a, b) => ALPHA_COLLATOR.compare(a.name, b.name))
-    } else {
-        sorted.sort(compareFolderNames)
-    }
-    return sorted
-}
-
-/** 范围求值条目的公共形状（store.navSiteItems / store.navItemsInScope；公开装配与 D171 预览共用） */
-export interface NavSourceItem {
-    id: string
-    folder_id: string
-    title: string
-    url_raw: string
-    favicon_url: string | null
-    dead: boolean
-    summary: string | null
-    site_type: string | null
-    has_snapshot: boolean
-    added_at: string
-}
-
 /**
  * 公开数据的装配（分组 / 点击计数 / 排序）——navData（已发布站点）与 navDataInScope（D171 预览）
  * 共用这一份，预览和发布才不会长成两套口径。
  */
-function assembleNavData(store: Store, items: readonly NavSourceItem[], title: string, cfg: NavSiteConfig): NavData {
-    const folders = new Map(store.listFolders().map(f => [f.id, f]))
-    // D136：接真实点击计数（D132 跨面计数同源）——「常用」不再拿前 8 条冒充
-    const clicks = items.length > 0 ? store.bookmarkClickCounts(items.map(i => i.id)) : new Map<string, number>()
-    const groups = new Map<string, NavItem[]>()
-    for (const it of items) {
-        const name = folders.get(it.folder_id)?.name ?? '未整理'
-        const arr = groups.get(name) ?? []
-        arr.push({
-            id: it.id,
-            title: it.title,
-            url: it.url_raw,
-            favicon: it.favicon_url,
-            dead: it.dead,
-            summary: it.summary,
-            siteType: it.site_type,
-            hasSnapshot: it.has_snapshot,
-            clicks: clicks.get(it.id) ?? 0,
-            addedAt: it.added_at,
-        })
-        groups.set(name, arr)
-    }
+function assembleNavData(store: Store, scope: NavScope, title: string, cfg: NavSiteConfig): NavData {
+    const items: NavSourceItem[] = store.navItemsInScope(scope).filter(it => isHttpUrl(it.url_raw))
+    const clicks = items.length ? store.bookmarkClickCounts(items.map(i => i.id)) : new Map<string, number>()
+    const groups = navFolders(store.listFolders(), items, scope, (a, b) => {
+        if (cfg.groupSort === 'click') return b.clicks - a.clicks || compareFolderNames(a, b)
+        return cfg.groupSort === 'alpha' ? ALPHA_COLLATOR.compare(a.name, b.name) : compareFolderNames(a, b)
+    }, it => clicks.get(it.id) ?? 0)
     return {
         title,
-        groups: sortGroups(
-            [...groups.entries()].filter(([, items]) => items.length > 0).map(([name, items]) => ({ name, items })),
-            cfg.groupSort ?? 'natural',
-            cfg.itemSort ?? 'alpha',
-        ),
+        groups: groups.map(({ folderId, parentId, name, total, items }) => ({
+            folderId, parentId, name, total,
+            items: sortItems(items.map(it => ({
+                id: it.id,
+                title: it.title,
+                url: it.url_raw,
+                favicon: it.favicon_url,
+                dead: it.dead,
+                summary: it.summary,
+                siteType: it.site_type,
+                hasSnapshot: it.has_snapshot,
+                clicks: clicks.get(it.id) ?? 0,
+                addedAt: it.added_at,
+            })), cfg.itemSort ?? 'alpha'),
+        })),
     }
 }
 
 /**
- * DEV-01：公开导航数据只来自该站点已发布的范围（store.navSiteItems 已过滤
+ * DEV-01：公开导航数据只来自该站点已发布的范围（store.navItemsInScope 已过滤
  * 私密/软归档/归档态，仅元数据 + L1 摘要；D164 起目录选择递归子树；
  * D170 起范围可为「全部目录减去不公开的目录」，收纳盒与「私人收藏」固定不公开）。
  * 不提供绕过站点范围的渲染入口。排序消费站点 config（缺省 natural/alpha）。
  */
 export function navData(store: Store, slug: string, titleOverride?: string, cfg: NavSiteConfig = {}): NavData {
-    return { ...assembleNavData(store, store.navSiteItems(slug), titleOverride ?? '我的导航', cfg), slug }
+    return { ...assembleNavData(store, store.navSiteScope(slug), titleOverride ?? '我的导航', cfg), slug }
 }
 
 /**
@@ -182,7 +157,7 @@ export function navDataInScope(
     title: string,
     cfg: NavSiteConfig = {},
 ): NavData {
-    return { ...assembleNavData(store, store.navItemsInScope(scope), title, cfg), slug }
+    return { ...assembleNavData(store, scope, title, cfg), slug }
 }
 
 const esc = (s: string): string =>
@@ -196,57 +171,11 @@ function safeHost(url: string): string {
     }
 }
 
-const BASE_CSS = `
-  :root { --bg: #f7f7f8; --card: #fff; --text: #222; --muted: #888; --border: #e5e5e8; --accent: #4f6ef7; }
-  :root[data-theme="dark"] { --bg: #161618; --card: #222225; --text: #eee; --muted: #999; --border: #333; }
-  @media (prefers-color-scheme: dark) {
-    :root[data-theme="system"] { --bg: #161618; --card: #222225; --text: #eee; --muted: #999; --border: #333; }
-  }
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body { margin: 0 auto; max-width: 1080px; padding: 24px; background: var(--bg); color: var(--text);
-         font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-  header form { display: flex; gap: 8px; margin-bottom: 20px; }
-  header input { flex: 1; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--border);
-                 background: var(--card); color: var(--text); font-size: 15px; outline: none; }
-  header select { padding: 0 6px; border-radius: 12px; border: 1px solid var(--border);
-                  background: var(--card); color: var(--text); outline: none; }
-  header button { padding: 0 20px; border-radius: 12px; border: none; background: var(--accent); color: #fff; cursor: pointer; }
-  /* D164 A2 锚点导航条（sticky；无 JS 降级为纯锚点跳转） */
-  .anchors { position: sticky; top: 0; z-index: 10; display: flex; gap: 6px; overflow-x: auto;
-             padding: 8px 2px; margin: -6px 0 10px; background: var(--bg); }
-  .anchors a { flex: 0 0 auto; padding: 3px 10px; border-radius: 999px; background: var(--card);
-               border: 1px solid var(--border); color: var(--muted); font-size: 12px;
-               text-decoration: none; white-space: nowrap; }
-  .anchors a.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-  section.group { scroll-margin-top: 52px; }
-  .group h2 { font-size: 15px; color: var(--muted); margin: 20px 0 10px; }
-  footer { margin-top: 32px; text-align: center; color: var(--muted); font-size: 12px; }
-  footer a { color: var(--muted); }
-  #noresult { display: none; text-align: center; color: var(--muted); padding: 24px 0; }
-  /* D164 A4 共享渲染层：失效态与 📸 徽章样式跨模板一份实现 */
-  .card.dead { opacity: .55; border-style: dashed; }
-  .snapflag { font-size: 10px; color: var(--accent); border: 1px solid var(--accent);
-              border-radius: 4px; padding: 0 4px; margin-right: 4px; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
-  .tiles.wide { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-  .tiles .card { display: flex; align-items: center; gap: 8px; padding: 12px; background: var(--card);
-                 border: 1px solid var(--border); border-radius: 12px; text-decoration: none;
-                 color: var(--text); transition: transform .1s; overflow: hidden; }
-  .tiles .card:hover { transform: translateY(-2px); }
-  .tiles .card > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .favicon img { width: 18px; height: 18px; border-radius: 4px; }
-`
-
 /** 📸 徽章（A4 真值：dead && hasSnapshot && snapshotBadge；此前只看 dead 是假徽章） */
 function snapBadge(it: NavItem, cfg: NavSiteConfig): string {
     return it.dead && it.hasSnapshot === true && cfg.snapshotBadge !== false
-        ? '<span class="snapflag">📸 有快照</span>'
+        ? `<span class="snapflag">${inlineIcon('camera')} 有快照</span>`
         : ''
-}
-
-function faviconImg(it: NavItem): string {
-    return it.favicon ? `<img src="${esc(it.favicon)}" alt="" onerror="this.remove()">` : ''
 }
 
 /** D164 A1 两档粒度：常用行（真实点击 Top N；零点击诚实标「最近添加」，D136 语义推广到全部卡片模板） */
@@ -261,178 +190,83 @@ function topRow(allItems: NavItem[], cfg: NavSiteConfig): { label: string; items
     return { label: basis === 'clicks' ? '常用' : '最近添加', items }
 }
 
-/** 常用行 / home 分组共用的小磁贴区块（id 供锚点条跳转；seq 从 0 起与锚点 chip 对应） */
-function tilesSection(seq: number, label: string, items: NavItem[], cfg: NavSiteConfig, wide = false): string {
-    return `
-    <section class="group" id="g${seq}"><h2>${esc(label)}</h2>
-      <div class="tiles${wide ? ' wide' : ''}">${items
-          .map(
-              it => `
-        <a class="card${it.dead ? ' dead' : ''}" href="${esc(it.url)}" ${
-              it.dead ? 'data-dead="1" title="原页已失效"' : ''
-          }${it.id ? ` data-bid="${esc(it.id)}"` : ''}>
-          <span class="favicon">${faviconImg(it)}</span>
-          <span>${snapBadge(it, cfg)}${esc(it.title)}</span></a>`,
-          )
-          .join('')}
-      </div>
+/** 同域名共用底色。图片加载失败或缺失时仍有稳定的首字标记。 */
+function iconFor(it: NavItem, host: string): string {
+    let hue = 0
+    for (const ch of host) hue = (hue * 31 + ch.charCodeAt(0)) % 360
+    const letter = Array.from(host.replace(/^www\./, '') || it.title)[0] ?? ''
+    const img = it.favicon && (isHttpUrl(it.favicon) || /^data:image\//i.test(it.favicon))
+        ? `<img hidden decoding="async" referrerpolicy="no-referrer" data-src="${esc(it.favicon)}" alt="">`
+        : ''
+    return `<span class="favicon" aria-hidden="true" style="--h:${hue}" data-letter="${esc(letter.toUpperCase())}">${img}</span>`
+}
+
+function card(it: NavItem, layout: NavTemplate | 'tiles', cfg: NavSiteConfig): string {
+    const host = safeHost(it.url)
+    const title = esc(it.title || host)
+    const label = snapBadge(it, cfg) + title
+    const summary = layout !== 'list' && cfg.showSummary !== false && typeof it.summary === 'string' && it.summary.trim()
+    const tooltip = layout === 'cards' ? title + ' · ' + esc(summary || host) : title
+    const body = layout === 'tiles' || layout === 'home' || layout === 'orbit'
+        ? `<span>${label}</span>`
+        : `<span class="meta"><span class="label">${label}</span><span class="desc${summary ? '' : ' dim'}">${esc(summary || host)}</span></span>`
+    return `<a class="card${it.dead ? ' dead' : ''}" href="${esc(it.url)}" ${it.dead ? 'data-dead="1" title="原页已失效"' : `title="${tooltip}"`}${it.id ? ` data-bid="${esc(it.id)}"` : ''}>${iconFor(it, host)}${body}</a>`
+}
+
+function categoryIcon(name: string) {
+    if (/智能|模型|\bai\b/i.test(name)) return inlineIcon('spark')
+    if (/学习|阅读|书|文档|教程/.test(name)) return inlineIcon('library')
+    if (/效率|办公|工具/.test(name)) return inlineIcon('bolt')
+    if (/摄影|图片|图库/.test(name)) return inlineIcon('camera')
+    if (/开发|编程|技术/.test(name)) return inlineIcon('settings')
+    if (/云|网络/.test(name)) return inlineIcon('cloud')
+    if (/设计|灵感|创意/.test(name)) return inlineIcon('edit')
+    return inlineIcon('folder')
+}
+
+function section(id: string, name: string, items: NavItem[], layout: NavTemplate | 'tiles', cfg: NavSiteConfig) {
+    const list = layout === 'list'
+    const tag = list ? 'ul' : 'div'
+    const tiles = layout === 'tiles'
+    const contents = items.map(item => {
+        const link = card(item, layout, cfg)
+        return list ? `<li>${link}</li>` : link
+    }).join('')
+    return `<section class="group" id="${id}"${tiles ? ' data-top' : ''}>
+      <div class="heading">${tiles ? inlineIcon('bolt') : categoryIcon(name)}<h2>${esc(name)}</h2>${tiles ? '' : `<span class="count">${items.length}</span>`}</div>
+      <${tag} class="${layout === 'home' ? 'tiles wide' : layout}">${contents}</${tag}>
     </section>`
 }
 
-/** 模板主体（F4.2：grid 经典宫格 / list 极简清单 / cards 卡片瀑布流 / home 个人主页） */
-function templateBody(
-    data: { title: string; groups: Array<{ name: string; items: NavItem[] }> },
-    template: NavTemplate,
-    config?: NavSiteConfig,
-): string {
-    const cfg: NavSiteConfig = config ?? {}
-    const allItems = data.groups.flatMap(g => g.items)
-    const top = topRow(allItems, cfg)
-    // 锚点序号：常用行占 g0（存在时），分组从 g1 起
-    let seq = 0
-
-    if (template === 'list') {
-        return `<main id="main">${data.groups
-            .map(g => {
-                const id = `g${seq++}`
-                return `
-    <section class="group" id="${id}"><h2>${esc(g.name)}</h2>
-      <ul style="list-style:none;padding:0;margin:0">
-        ${g.items
-            .map(
-                it =>
-                    `<li style="display:flex;justify-content:space-between;border-bottom:1px solid var(--border);padding:8px 4px">
-               <a href="${esc(it.url)}" ${it.id ? `data-bid="${esc(it.id)}"` : ''} style="color:var(--text);text-decoration:none">${
-                        it.dead ? '☠ ' : ''
-                    }${esc(it.title)}${it.dead && it.hasSnapshot && cfg.snapshotBadge !== false ? ' <span class="snapflag">📸</span>' : ''}</a>
-               <span style="color:var(--muted);font-size:12px">${esc(safeHost(it.url))}</span></li>`,
-            )
-            .join('')}
-      </ul>
-    </section>`
-            })
-            .join('\n')}</main>`
-    }
-
-    if (template === 'cards') {
-        return `<main id="main">${data.groups
-            .map(g => {
-                const id = `g${seq++}`
-                const showSummary = cfg.showSummary !== false
-                return `
-    <section class="group" id="${id}"><h2>${esc(g.name)}</h2>
-      <div class="cards">
-        ${g.items
-            .map(
-                it => `
-        <a class="card${it.dead ? ' dead' : ''}" href="${esc(it.url)}" ${
-                    it.dead ? 'data-dead="1" title="原页已失效"' : ''
-                }${it.id ? ` data-bid="${esc(it.id)}"` : ''}>
-          <div style="display:flex;align-items:center;gap:8px"><span class="favicon">${faviconImg(it)}</span>
-          <span class="label" style="font-weight:600">${snapBadge(it, cfg)}${esc(it.title)}</span></div>
-          <div style="margin-top:6px;color:var(--muted);font-size:12px;min-height:16px">${esc(
-              showSummary ? (it.summary ?? safeHost(it.url)) : safeHost(it.url),
-          )}</div>
-        </a>`,
-            )
-            .join('')}
-      </div>
-    </section>`
-            })
-            .join('\n')}</main>
-    <style>
-      .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
-      .cards .card { display: block; background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-                     padding: 14px; text-decoration: none; color: var(--text); height: 86px; overflow: hidden; transition: transform .1s; }
-      .cards .card:hover { transform: translateY(-2px); }
-      .cards .favicon img { width: 16px; height: 16px; border-radius: 4px; }
-    </style>`
-    }
-
-    if (template === 'home') {
-        const topBlock = top ? tilesSection(seq++, top.label, top.items, cfg) : ''
-        // D164 D2：日期时钟（纯客户端零出网）；关闭时连脚本一起不渲染
-        const clockScript =
-            cfg.showClock !== false
-                ? `
-      const clockEl = document.getElementById('navclock');
-      if (clockEl) {
-        const tick = () => {
-          const d = new Date();
-          const week = '日一二三四五六'[d.getDay()];
-          const pad = n => String(n).padStart(2, '0');
-          clockEl.textContent = d.getMonth() + 1 + '月' + d.getDate() + '日 星期' + week + ' · ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-        };
-        tick();
-        setInterval(tick, 30000);
-      }`
-                : ''
-        return `<main id="main">
-    <div style="text-align:center;margin:8px 0 24px">
-      <div id="greet" style="font-size:22px;font-weight:600"></div>
-      ${cfg.showClock !== false ? '<div id="navclock" style="color:var(--muted);margin-top:4px"></div>' : ''}
-      <div style="color:var(--muted);margin-top:4px">今天也始于你的收藏 ✦</div>
+function hero(slug: string, template: NavTemplate, cfg: NavSiteConfig, title: string) {
+    const artwork = {
+        coast, journal: journal + '<h1>' + esc(title) + '</h1>', orbit, board: '',
+        grid: landscape, list: '', cards: '', home: '',
+    }[template]
+    const clock = cfg.showClock !== false
+    const greeting = template === 'home'
+        ? `<div id="greeting">${clock ? '<time id="navclock"></time>' : ''}<strong id="greet"></strong>${clock ? '<small id="navdate"></small>' : ''}</div>`
+        : ''
+    return `<div class="hero">${artwork}${greeting}
+    <div class="switches" role="group" aria-label="搜索范围" hidden>
+      <button data-mode="site" aria-pressed="true">站内搜索</button>
+      <button data-mode="category" aria-pressed="false">找分类</button>
+      <button data-mode="web" aria-pressed="false">搜网页</button>
     </div>
-    ${topBlock}
-    ${data.groups.map(g => tilesSection(seq++, g.name, g.items, cfg, true)).join('\n')}
-    </main>
-    <script>
-      const h = new Date().getHours();
-      document.getElementById('greet').textContent =
-        h < 6 ? '夜深了' : h < 11 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好';${clockScript}
-    </script>`
-    }
-
-    // grid（经典宫格，默认；站点卡 = 图标 + 标题 + 两行 L1 摘要 + 📸 有快照标识）
-    const showSummary = cfg.showSummary !== false
-    const topBlock = top ? tilesSection(seq++, top.label, top.items, cfg) : ''
-    return `<main id="main">${topBlock}${data.groups
-        .map(g => {
-            const id = `g${seq++}`
-            return `
-    <section class="group" id="${id}">
-      <h2>${esc(g.name)}</h2>
-      <div class="grid">
-        ${g.items
-            .map(
-                it => `
-        <a class="card${it.dead ? ' dead' : ''}" href="${esc(it.url)}" ${
-                    it.dead ? 'data-dead="1" title="原页已失效"' : ''
-                }${it.id ? ` data-bid="${esc(it.id)}"` : ''}>
-          <span class="favicon">${faviconImg(it)}</span>
-          <span class="meta"><span class="label">${snapBadge(it, cfg)}${esc(it.title)}</span>${
-                    showSummary && it.summary
-                        ? `<span class="desc">${esc(it.summary)}</span>`
-                        : `<span class="desc dim">${esc(safeHost(it.url))}</span>`
-                }</span>
-        </a>`,
-            )
-            .join('')}
-      </div>
-    </section>`
-        })
-        .join('\n')}</main>
-    <style>
-      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
-      .card { display: flex; align-items: flex-start; gap: 8px; padding: 12px; background: var(--card);
-              border: 1px solid var(--border); border-radius: 12px; text-decoration: none; color: var(--text);
-              transition: transform .1s; overflow: hidden; }
-      .card:hover { transform: translateY(-2px); }
-      .card .favicon img { margin-top: 2px; }
-      .card .meta { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-      .card .label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .card .desc { color: var(--muted); font-size: 11.5px; line-height: 1.45; display: -webkit-box;
-                    -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-      .card .desc.dim { opacity: .7; }
-    </style>`
+    <form id="navsearch" action="/s/${esc(slug)}/search" method="get" role="search">
+      ${inlineIcon('search')}<input id="q" name="q" aria-label="搜索" type="search" placeholder="搜索站点或输入网址" autocomplete="off">
+      <kbd>/</kbd>
+      <select id="engine" title="外部搜索引擎" aria-label="外部搜索引擎">${Object.entries(NAV_SEARCH_ENGINES)
+          .map(([key, e]) => `<option value="${key}"${key === (cfg.searchEngine ?? 'bing') ? ' selected' : ''}>${e.name}</option>`).join('')}</select>
+      <button type="submit">搜索</button>
+    </form>
+  </div>`
 }
 
-/** D164 A2：锚点导航条（区块数达阈值才渲染；sticky chips + 滚动高亮脚本在页尾统一注入） */
-function anchorBar(names: string[], startIndex: number): string {
-    return `<nav class="anchors" aria-label="分组导航">${names
-        .map((n, i) => `<a href="#g${startIndex + i}">${esc(n)}</a>`)
-        .join('')}</nav>`
-}
+const compass = `<svg aria-hidden="true" width="35" height="35" viewBox="0 0 36 36">
+ <rect width="36" height="36" rx="11" fill="var(--accent)"/>
+ <circle cx="18" cy="18" r="12" fill="none" stroke="white" stroke-width="1.5"/>
+ <path d="M26 10l-5 11-11 5 5-11Z" fill="white"/><circle cx="18" cy="18" r="2" fill="var(--ink)"/></svg>`
 
 export function renderNavHtml(
     data: NavData,
@@ -443,18 +277,20 @@ export function renderNavHtml(
         config?: NavSiteConfig
     },
 ): string {
-    const template = opts.template ?? 'grid'
+    const template = opts.template && NAV_TEMPLATES.includes(opts.template) ? opts.template : 'grid'
     const cfg: NavSiteConfig = opts.config ?? {}
     const themeColor = cfg.themeColor && NAV_THEME_COLOR_RE.test(cfg.themeColor) ? cfg.themeColor : null
-    const themeMode = cfg.themeMode ?? 'system'
+    const themeMode = cfg.themeMode === 'light' || cfg.themeMode === 'dark' ? cfg.themeMode : 'system'
     // D134：公开渲染只允许 http(s) 链接（纵深防御：存量 config / 导入带入的非 http URL；
     // esc() 只转义字符不过滤 scheme，javascript: href 会原样进公开页）
     data = {
         ...data,
         groups: data.groups
             .map(g => ({ ...g, items: g.items.filter(it => isHttpUrl(it.url)) }))
-            .filter(g => g.items.length > 0),
+            .filter(g => g.items.length > 0 || !!g.total),
     }
+    const grouped = !!data.slug && (data.groups.some(g => g.parentId) || data.groups.length > NAV_ROOT_LIMIT)
+    const categoryCount = data.groups.length
     // 原型 13：自定义卡片（📌 常用组置顶）——唯一允许任意 URL 的手动例外（仍限 http(s)）；恒排第一不参与排序
     const custom = (cfg.customCards ?? []).filter(c => isHttpUrl(c.url))
     if (custom.length > 0) {
@@ -462,7 +298,7 @@ export function renderNavHtml(
             ...data,
             groups: [
                 {
-                    name: '📌 常用',
+                    name: '常用',
                     items: custom.map(c => ({
                         title: c.title,
                         url: c.url,
@@ -475,166 +311,344 @@ export function renderNavHtml(
         }
     }
     const allItems = data.groups.flatMap(g => g.items)
-    const top = topRow(allItems, cfg)
-    const anchorStart = top ? 1 : 0
-    const sectionCount = (top ? 1 : 0) + data.groups.length
-    const anchorsHtml =
-        data.slug && sectionCount >= NAV_ANCHOR_MIN_GROUPS
-            ? anchorBar(data.groups.map(g => g.name), anchorStart)
-            : ''
-
-    // DEV-01：搜索必须携带站点标识，只搜该站显式发布集合；无站点上下文不渲染搜索入口。
-    // D164：form GET 无 JS 降级到服务端搜索页；引擎选择 + 即时过滤见页尾脚本
-    const searchUi = data.slug
-        ? `<header>
-    <form id="navsearch" action="/s/${esc(data.slug)}/search" method="get" role="search">
-      <input id="q" type="search" placeholder="过滤本站书签，或输入网址…" autocomplete="off" autofocus>
-      <select id="engine" title="外部搜索引擎" aria-label="外部搜索引擎">${Object.entries(NAV_SEARCH_ENGINES)
-          .map(
-              ([key, e]) =>
-                  `<option value="${key}"${key === (cfg.searchEngine ?? 'bing') ? ' selected' : ''}>${e.name}</option>`,
-          )
-          .join('')}</select>
-      <button type="submit">搜索</button>
-    </form>
-  </header>`
-        : ''
-    const pageScripts = data.slug ? navPageScript(data.slug, cfg) : ''
-    const emptyNote = data.slug ? '<div id="noresult">本站没有匹配的书签——回车用上方所选引擎搜索</div>' : ''
+    const top = template !== 'list' && allItems.length ? topRow(allItems, cfg) : null
+    // 分组编号只生成一次，导航和内容共享，清单没有常用行。
+    const groups = data.groups.map((g, i) => ({ ...g, id: 'g' + (i + Number(!!top)) }))
+    const personal = template === 'home'
+    const fullWidth = template === 'coast' || template === 'journal' || template === 'board'
+    const split = template === 'orbit'
+    const search = data.slug ? hero(data.slug, template, cfg, data.title) : ''
+    // 宫格沿用侧栏阈值，其他版式从两个分类起显示索引。
+    const showCategories = template !== 'grid' ? groups.length > 1 : groups.length + Number(!!top) >= NAV_ANCHOR_MIN_GROUPS
+    const anchors = !grouped && data.slug && showCategories
+        ? `<nav class="anchors" aria-label="分组导航"><b>分类浏览</b>${groups.map(g =>
+            `<a href="#${g.id}">${categoryIcon(g.name)}<span>${esc(g.name)}</span><small>${g.items.length}</small></a>`
+        ).join('')}</nav>` : ''
+    const paths = new Map<string, string>()
+    const categories = groups.map(g => {
+        const path = g.parentId ? paths.get(g.parentId) + ' / ' + g.name : g.name
+        if (g.folderId) paths.set(g.folderId, path)
+        return section(g.id, path, g.items, template, cfg)
+    }).join('')
+    // 无脚本仍能按完整路径浏览各组。启用脚本时仅显示当前层，目录只引用已有区块。
+    const browser = grouped ? `<div id="directory" tabindex="-1" hidden>
+      <nav id="crumbs" aria-label="当前位置"></nav>
+      <div class="dir-title"><h2 id="dir-title"></h2><a id="all-folders" href="#folders"></a></div>
+      <nav class="folders" aria-label="分类浏览">${groups.map(g => {
+          if (!g.folderId) return ''
+          const id = encodeURIComponent(g.folderId)
+          return `<a class="folder" href="#folder/${id}" data-section="${g.id}" data-parent="${encodeURIComponent(g.parentId ?? '')}">
+            <i>${categoryIcon(g.name)}</i><span><strong>${esc(g.name)}</strong><small></small></span>
+            <span class="amount">${g.total}</span><span aria-hidden="true">›</span></a>`
+      }).join('')}</nav>
+      <nav id="folder-pages" aria-label="分类分页"></nav>
+    </div>` : ''
+    const directory = personal && categories ? `<div class="shelf">${anchors}${browser}${categories}</div>` : browser + categories
+    const navigation = split ? `<div class="console">${search}${anchors}</div>` : personal ? '' : anchors
     return `<!doctype html>
-<html lang="zh-CN" data-theme="${themeMode}">
+<html lang="zh-CN" data-theme="${esc(themeMode)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${esc(data.title)}</title>
-<style>${themeColor ? BASE_CSS.replace('--accent: #4f6ef7', `--accent: ${themeColor}`) : BASE_CSS}</style>
+<style>${themeColor ? navStyle.replace('--accent: #4f6ef7', `--accent: ${themeColor}`) : navStyle}${layoutStyles[template] ?? ''}${grouped ? directoryStyle + frontStyle(template) : ''}</style>
 </head>
-<body>
-  ${searchUi}
-  ${anchorsHtml}
-  ${templateBody(data, template, cfg)}
-  ${emptyNote}
-  ${opts.watermark ? '<footer>⚡ 由 <a href="https://github.com/easeyeah/my-favorites">my-favorites</a> 生成</footer>' : ''}
-  ${pageScripts}
-</body>
-</html>`
+<body id="top" data-template="${template}">
+${personal ? meadow : ''}
+<header><div class="bar">
+  <a class="brand" href="#top">${compass}<span>${esc(data.title)}</span></a>
+  <div class="tools"><span class="stats">${categoryCount} 个分类　·　${allItems.length} 个站点</span>
+    ${data.slug ? `<button id="find" title="搜索 (/)" aria-label="聚焦搜索框" hidden>${inlineIcon('search')}</button>
+    <button id="theme" title="切换明暗模式" aria-label="切换明暗模式" hidden>${inlineIcon('sun')}</button>` : ''}
+  </div>
+</div></header>
+${fullWidth ? search : ''}
+<div class="layout">
+  ${navigation}
+  <div class="content">
+  ${fullWidth || split ? '' : search}
+  <div id="status" role="status"></div>
+  <main id="main">
+  ${top ? section('g0', top.label, top.items, 'tiles', cfg) : ''}
+  ${directory}
+  ${allItems.length ? '' : '<div id="noresult">暂无可展示的站点</div>'}
+  </main>
+  ${opts.watermark ? '<footer>由 <a href="https://github.com/easeyeah/my-favorites">my-favorites</a> 生成</footer>' : ''}
+</div></div>
+${data.slug ? navPageScript(data.slug, cfg, grouped, template) : ''}
+</body></html>`
 }
 
-/**
- * D164 页面脚本（单段内联，CSP unsafe-inline 现状）：
- * 即时过滤（零请求）/ Enter 语义（URL 跳转 → 有命中留页 → 零命中跳外搜引擎）/
- * 锚点滚动高亮 / 点击上报（sendBeacon，匿名只计数）。
- */
-function navPageScript(slug: string, cfg: NavSiteConfig): string {
+function navPageScript(slug: string, cfg: NavSiteConfig, grouped: boolean, template: NavTemplate): string {
     const engines = JSON.stringify(Object.fromEntries(Object.entries(NAV_SEARCH_ENGINES).map(([k, e]) => [k, e.url])))
     return `<script>
-  (function () {
-    var q = document.getElementById('q');
-    var form = document.getElementById('navsearch');
-    var engineSel = document.getElementById('engine');
-    var ENGINE_URLS = ${engines};
-    if (!q || !form) return;
-    var cards = Array.prototype.slice.call(document.querySelectorAll('main a[data-bid], main a.card, main .group li a'));
-    cards.forEach(function (a) {
-      a.setAttribute('data-key', ((a.textContent || '') + ' ' + (a.getAttribute('href') || '')).toLowerCase());
-    });
-    var groups = Array.prototype.slice.call(document.querySelectorAll('main .group'));
-    var chips = Array.prototype.slice.call(document.querySelectorAll('.anchors a'));
-    var emptyEl = document.getElementById('noresult');
-    var visibleCount = cards.length;
-    function filter() {
-      var v = q.value.trim().toLowerCase();
-      visibleCount = 0;
-      groups.forEach(function (g) {
-        var n = 0;
-        g.querySelectorAll('a[data-key]').forEach(function (a) {
-          var hit = !v || a.getAttribute('data-key').indexOf(v) !== -1;
-          a.style.display = hit ? '' : 'none';
-          if (hit) n++;
-        });
-        g.style.display = n ? '' : 'none';
-        visibleCount += n;
-      });
-      var si = v ? 0 : -1;
-      chips.forEach(function (chip) {
-        var sec = document.getElementById(chip.getAttribute('href').slice(1));
-        chip.style.display = sec && sec.style.display !== 'none' ? '' : 'none';
-      });
-      if (emptyEl) emptyEl.style.display = v && visibleCount === 0 ? '' : 'none';
-    }
-    q.addEventListener('input', filter);
-    q.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') { q.value = ''; filter(); }
-    });
-    form.addEventListener('submit', function (e) {
-      var v = q.value.trim();
-      if (!v) { e.preventDefault(); return; }
-      if (/^https?:\\/\\//.test(v)) { e.preventDefault(); location.href = v; return; }
-      filter();
-      if (visibleCount > 0) { e.preventDefault(); return; } // 即时过滤即结果，留在本页
-      e.preventDefault();
-      var eng = ENGINE_URLS[engineSel.value] || ENGINE_URLS.bing;
-      location.href = eng + encodeURIComponent(v);
-    });
-    {
-      // 「当前组」= 顶栏下第一个越线（top ≤ 阈值）的区块；已滚到底则高亮最后一组
-      // （页底最后一组永远到不了顶带，IO 中带判定会丢高亮——scroll 确定性计算无此边缘）
-      var SECTOR_TOP = 90;
-      var updateActive = function () {
-        var active = null;
-        groups.forEach(function (g) {
-          if (g.getBoundingClientRect().top <= SECTOR_TOP) active = g;
-        });
-        if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2 && groups.length) {
-          active = groups[groups.length - 1];
+(() => {
+  const byId = id => document.getElementById(id);
+  const q = byId('q'), engine = byId('engine'), status = byId('status');
+  const engines = ${engines};
+  // 只排队可见图片。失败时保留域名首字，释放并发位。
+  if ('IntersectionObserver' in window) {
+    const pending = new Set();
+    let running = 0;
+    const pump = () => {
+      while (running < ${NAV_ICON_CONCURRENCY} && pending.size) {
+        const img = pending.values().next().value;
+        pending.delete(img);
+        observer.unobserve(img.parentElement);
+        running++;
+        const timer = setTimeout(() => finish('timeout'), ${NAV_ICON_TIMEOUT_MS});
+        function finish(reason) {
+          clearTimeout(timer);
+          img.onload = img.onerror = null;
+          if (reason) {
+            img.parentElement.dataset.iconError = reason;
+            img.removeAttribute('src');
+          } else img.hidden = false;
+          running--;
+          pump();
         }
-        chips.forEach(function (chip) {
-          chip.classList.toggle('on', !!active && chip.getAttribute('href') === '#' + active.id);
-        });
-      };
-      window.addEventListener('scroll', updateActive, { passive: true });
-      updateActive();
-      chips.forEach(function (chip) {
-        chip.addEventListener('click', function () {
-          chips.forEach(function (c) { c.classList.toggle('on', c === chip); });
-        });
-      });
-    }
-    document.querySelectorAll('a[data-bid]').forEach(function (a) {
-      a.addEventListener('click', function () {
-        try {
-          var payload = JSON.stringify({ bookmarkId: a.getAttribute('data-bid') });
-          if (navigator.sendBeacon) {
-            navigator.sendBeacon('/s/${esc(slug)}/click', new Blob([payload], { type: 'text/plain' }));
-          } else {
-            fetch('/s/${esc(slug)}/click', { method: 'POST', body: payload, keepalive: true });
-          }
-        } catch (e) { /* 点击上报是增强，失败不打扰导航 */ }
-      });
+        img.onload = () => finish();
+        img.onerror = () => finish('unavailable');
+        img.src = img.dataset.src;
+        img.removeAttribute('data-src');
+      }
+    };
+    const observer = new IntersectionObserver(entries => {
+      for (const item of entries) {
+        const icon = item.target.firstElementChild;
+        if (item.isIntersecting) pending.add(icon);
+        else pending.delete(icon);
+      }
+      pump();
     });
-  })();
+    document.querySelectorAll('.favicon img').forEach(img => observer.observe(img.parentElement));
+  }
+  const tabs = document.querySelector('.switches');
+  const rail = document.querySelector('.anchors');
+  const shelf = rail?.closest('.shelf');
+  let currentShelf;
+  // 无脚本时所有分组照常展示。搜索跨组进行，清空后回到原先的分类。
+  function showShelf(section) {
+    currentShelf = section;
+    shelf.dataset.paged = '';
+    for (const s of sections) s.node.hidden = s !== section;
+    highlight(section.chip);
+  }
+  const shortcuts = document.querySelector('[data-top]');
+  const sections = Array.from(document.querySelectorAll('.group:not([data-top])'), node => ({
+    node, chip: rail?.querySelector('a[href="#' + node.id + '"]'),
+    name: node.querySelector('h2').textContent.toLowerCase(),
+    count: node.querySelector('.count'),
+    links: Array.from(node.querySelectorAll('.card'), a => ({
+      row: a.closest('li') || a, key: (a.textContent + ' ' + a.getAttribute('href')).toLowerCase()
+    }))
+  }));
+  let mode = 'site';
+  let active;
+  let selected;
+  // 无脚本时完整展示。搜索期间不截断命中项，清空后恢复手动展开状态。
+  const boardLimit = ${NAV_BOARD_VISIBLE};
+  const board = document.body.dataset.template === 'board';
+  if (board) {
+    for (const s of sections) {
+      if (s.links.length <= boardLimit) continue;
+      const more = document.createElement('button');
+      more.className = 'more';
+      s.node.append(more);
+      let expanded = false;
+      s.fold = searching => {
+        more.hidden = searching;
+        if (searching) return;
+        for (const link of s.links.slice(boardLimit)) link.row.hidden = !expanded;
+        more.setAttribute('aria-expanded',String(expanded));
+        more.textContent = expanded ? '收起' : '展开剩余 ' + (s.links.length - boardLimit) + ' 项';
+      };
+      more.onclick = () => {
+        expanded = !expanded;
+        s.fold(false);
+        if (!expanded) s.node.scrollIntoView({block:'nearest'});
+        track();
+      };
+      s.fold(false);
+    }
+  }
+  function highlight(next) {
+    if (!rail || next === active) return;
+    active?.classList.remove('on');
+    active?.removeAttribute('aria-current');
+    active = next;
+    if (!active) return;
+    active.classList.add('on');
+    active.setAttribute('aria-current','location');
+    const box = active.getBoundingClientRect(), frame = rail.getBoundingClientRect();
+    if (box.top < frame.top || box.bottom > frame.bottom || box.left < frame.left || box.right > frame.right) {
+      rail.scrollBy(box.left-frame.left-12,box.top-frame.top-12);
+    }
+  }
+  function track() {
+    if (!rail) return;
+    const visible = sections.filter(s => !s.node.hidden);
+    const atEnd = scrollY > 0 && innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+    // 并排分组以及页尾无法贴顶的分组，以访客刚选中的可见目标为准。
+    if (selected && !selected.node.hidden) {
+      const rect = selected.node.getBoundingClientRect();
+      const edge = parseFloat(getComputedStyle(selected.node).scrollMarginTop);
+      if (rect.top >= edge - 2 && rect.top < innerHeight) return highlight(selected.chip);
+    }
+    selected = undefined;
+    const current = atEnd ? visible.at(-1) : visible.findLast(s =>
+      s.node.getBoundingClientRect().top <= parseFloat(getComputedStyle(s.node).scrollMarginTop) + 2);
+    const firstInRow = board && current && visible.find(s => s.node.offsetTop === current.node.offsetTop);
+    highlight((firstInRow || current || visible[0])?.chip);
+  }
+  if (rail) {
+    if (shelf) showShelf(sections[0]);
+    else {
+      window.addEventListener('scroll',track,{passive:true});
+      window.addEventListener('resize',track);
+    }
+    sections.forEach(s => s.chip.addEventListener('click', event => {
+      event.preventDefault();
+      if (shelf && shelf.hasAttribute('data-paged')) {
+        showShelf(s);
+        return;
+      }
+      selected = s;
+      s.node.scrollIntoView();
+      highlight(s.chip);
+    }));
+    track();
+  }
+  function matchRows(s, value) {
+    let hits = 0;
+    const match = mode === 'category' && s.name.includes(value);
+    for (const link of s.links) {
+      const hit = !value || (mode === 'category' ? match : link.key.includes(value));
+      link.row.hidden = !hit;
+      if (hit) hits++;
+    }
+    s.fold?.(!!value);
+    s.count.textContent = hits;
+    s.node.hidden = !hits;
+    return hits;
+  }
+  function filter() {
+    selected = undefined;
+    const value = mode === 'web' ? '' : q.value.trim().toLowerCase();
+    const total = browse(value);
+    status.textContent = !value ? '' : total ? '找到 ' + total + (${grouped} && mode === 'category' ? ' 个分类' : ' 个站点') :
+      mode === 'category' ? '没有匹配的分类，试试其他关键词' : '未找到站点，按回车用' + engine.selectedOptions[0].text + '搜索';
+    return total;
+  }
+  ${grouped ? directoryScript(template) : `
+  function browse(value) {
+    if (shortcuts) shortcuts.hidden = !!value;
+    if (shelf) delete shelf.dataset.paged;
+    let total = 0;
+    for (const s of sections) {
+      const n = matchRows(s, value);
+      total += n;
+      if (s.chip) {
+        s.chip.hidden = !n;
+        s.chip.querySelector('small').textContent = n;
+      }
+    }
+    if (rail) rail.hidden = !total;
+    if (shelf) {
+      shelf.hidden = !total;
+      if (!value) showShelf(currentShelf);
+    }
+    track();
+    return total;
+  }`}
+  tabs.hidden = byId('find').hidden = byId('theme').hidden = false;
+  tabs.querySelectorAll('button').forEach(btn => btn.onclick = () => {
+    mode = btn.dataset.mode;
+    tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed',String(b === btn)));
+    engine.hidden = mode === 'category';
+    q.placeholder = {site:'搜索站点或输入网址',category:'输入分类名称',web:'输入网页关键词'}[mode];
+    filter();
+    q.focus();
+  });
+  function focusSearch() {
+    scrollTo(0,0);
+    q.focus({preventScroll:true});
+    q.select();
+  }
+  byId('find').onclick = focusSearch;
+  byId('theme').onclick = () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme === 'dark' || (root.dataset.theme === 'system' && matchMedia('(prefers-color-scheme:dark)').matches);
+    root.dataset.theme = dark ? 'light' : 'dark';
+  };
+  document.addEventListener('keydown', e => {
+    if (e.key === '/' && !e.metaKey && !e.altKey && !e.ctrlKey && e.target !== q && !e.isComposing) {
+      e.preventDefault();
+      focusSearch();
+    }
+  });
+  q.oninput = engine.onchange = filter;
+  q.onkeydown = e => {
+    if (e.key === 'Escape' && !e.isComposing) { q.value = ''; filter(); }
+  };
+  byId('navsearch').onsubmit = e => {
+    e.preventDefault();
+    const value = q.value.trim();
+    if (!value) return;
+    if (mode === 'category') {
+      if (filter()) ${grouped ? "document.querySelector('.folder:not([hidden])').click();" : 'sections.find(s => !s.node.hidden).node.scrollIntoView();'}
+      return;
+    }
+    if (/^https?:\\/\\//i.test(value)) { location.href = value; return; }
+    if (mode === 'site' && filter()) return;
+    location.href = engines[engine.value] + encodeURIComponent(value);
+  };
+  if (byId('greet')) {
+    const tick = () => {
+      const now = new Date();
+      const h = now.getHours();
+      byId('greet').textContent = h < 6 ? '夜深了' : h < 11 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好';
+      ${cfg.showClock === false ? '' : `
+      byId('navclock').textContent = now.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+      byId('navdate').textContent = now.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'short'});`}
+      setTimeout(tick, 60000 - Date.now() % 60000);
+    };
+    tick();
+  }
+  // blob 预览不可上报。委托点击避免给每个链接安装监听器。
+  if (location.protocol !== 'blob:') byId('main').addEventListener('click', e => {
+    const a = e.target.closest('a[data-bid]');
+    if (!a) return;
+    const payload = JSON.stringify({bookmarkId:a.dataset.bid});
+    const url = '/s/${encodeURIComponent(slug)}/click';
+    if (!navigator.sendBeacon?.(url,payload)) {
+      fetch(url,{method:'POST',body:payload,keepalive:true}).catch(() => console.warn('点击统计发送失败'));
+    }
+  });
+})();
 </script>`
 }
 
 /** 密码访问页（F4.4；DEV-01：改为 POST 验证，密码不进查询参数） */
 export function renderPasswordPage(title: string, slug: string, error = false): string {
     return `<!doctype html>
-<html lang="zh-CN" data-theme="system"><head><meta charset="utf-8"><title>${esc(title)} · 访问验证</title>
-<style>${BASE_CSS}
-  .box { max-width: 360px; margin: 15vh auto; background: var(--card); border: 1px solid var(--border);
+<html lang="zh-CN" data-theme="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)} · 访问验证</title>
+<style>${navStyle}
+  .box form { display:block;padding:0;box-shadow:none }
+  .box { width: min(92%,360px);overflow-wrap:anywhere; margin: 15vh auto; background: var(--card); border: 1px solid var(--border);
          border-radius: 16px; padding: 32px; text-align: center; }
-  input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--border);
-          background: var(--bg); color: var(--text); margin: 16px 0; outline: none; }
+  .box input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--border);
+          background: var(--bg); color: var(--text); margin: 16px 0; }
   button { padding: 10px 24px; border-radius: 10px; border: none; background: var(--accent); color: #fff; cursor: pointer; }
   .err { color: #e5484d; font-size: 13px; }
 </style></head>
-<body><div class="box"><h2 style="margin:0">${esc(title)}</h2><p style="color:var(--muted)">此导航站已开启访问验证</p>
+<body><div class="box">${compass}<h2 style="margin:0">${esc(title)}</h2><p style="color:var(--muted)">此导航站已开启访问验证</p>
 <form method="post" action="/s/${esc(slug)}/auth">
 <input name="password" type="password" placeholder="访问密码" autofocus required>
 ${error ? '<p class="err">密码不正确，或尝试过于频繁，请稍后再试</p>' : ''}
 <button>进入</button></form>
-</div><footer>⚡ 由 my-favorites 生成</footer></body></html>`
+</div><footer>由 my-favorites 生成</footer></body></html>`
 }
 
 /** DEV-01：未发布站点占位页（存量站点升级后待管理员确认发布范围） */

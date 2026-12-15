@@ -9,6 +9,7 @@
  * 版本切换：顶部 tab（D37 收口）；时间轴对比视图 Later。
  * 入口：?bookmarkId=xxx（书签详情/体检报告联动）或 ?snapshotId=xxx（直接跳转）。
  */
+import { Icon } from '../../src/components/icon'
 import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, getConfig } from '../../src/lib/api'
@@ -30,8 +31,8 @@ interface BookmarkDto {
 }
 
 const NAV_ITEMS = [
-    { key: 'snap', label: '📸 快照查看' },
-    { key: 'settings', label: '⚙️ 扩展设置' },
+    { key: 'snap', icon: 'camera', label: '快照查看' },
+    { key: 'settings', icon: 'settings', label: '扩展设置' },
 ] as const
 
 function fmtSize(bytes: number): string {
@@ -54,6 +55,10 @@ function Viewer() {
 
     const params = new URLSearchParams(location.search)
     const bookmarkId = params.get('bookmarkId') ?? ''
+    /** 统一检索等入口可指定具体版本；缺省仍取列表最新 */
+    const preferredSnapshotId = params.get('snapshotId') ?? ''
+    /** strict=1：指定版本不可用时禁止静默改开其它版本（返工 F2） */
+    const strictSnapshot = params.get('strict') === '1'
 
     const load = useCallback(() => {
         if (!bookmarkId) {
@@ -68,10 +73,21 @@ function Viewer() {
         void api<{ snapshots: SnapRow[] }>(`/snapshots?bookmarkId=${encodeURIComponent(bookmarkId)}`, {})
             .then(r => {
                 setSnaps(r.snapshots)
+                if (preferredSnapshotId) {
+                    if (r.snapshots.some(s => s.id === preferredSnapshotId)) {
+                        setActive(preferredSnapshotId)
+                        return
+                    }
+                    if (strictSnapshot) {
+                        setActive(null)
+                        setError('该快照版本已失效或不可见，请重新搜索后打开')
+                        return
+                    }
+                }
                 setActive(r.snapshots[0]?.id ?? null)
             })
             .catch(e => setError(String(e)))
-    }, [bookmarkId])
+    }, [bookmarkId, preferredSnapshotId, strictSnapshot])
 
     useEffect(load, [load])
 
@@ -109,14 +125,14 @@ function Viewer() {
                                 : 'text-neutral-600 hover:bg-white dark:text-neutral-300 dark:hover:bg-neutral-800')
                         }
                     >
-                        {n.label}
+                        <Icon name={n.icon} size={16} /> {n.label}
                     </button>
                 ))}
                 {bookmark && (
                     <div className="mt-4 rounded-lg bg-white p-2.5 text-[11px] text-neutral-500 shadow-sm dark:bg-neutral-800">
                         {bookmark.title}
                         <div className="mt-1">
-                            📸 {snaps.length} 个版本 · {fmtSize(snaps.reduce((n, s) => n + s.size, 0))}
+                            <Icon name="camera" size={13} /> {snaps.length} 个版本 · {fmtSize(snaps.reduce((n, s) => n + s.size, 0))}
                         </div>
                     </div>
                 )}
@@ -153,7 +169,7 @@ function Viewer() {
                                 target="_blank"
                                 rel="noreferrer"
                             >
-                                🌐 尝试打开原网页
+                                <Icon name="open" /> 尝试打开原网页
                             </a>
                         </div>
                         {snaps.length > 0 && (
@@ -187,14 +203,14 @@ function Viewer() {
 
                 {snaps.length === 0 && !error && bookmark && (
                     <div className="rounded-2xl border border-dashed border-neutral-300 p-10 text-center text-sm text-neutral-400 dark:border-neutral-700">
-                        该书签还没有快照——在原页可达时用 popup「📸 一键快照」补拍。
+                        该书签还没有快照——在原页可达时用 popup「一键快照」补拍。
                     </div>
                 )}
 
                 {viewHtml && (
                     <div>
                         <p className="mb-1 rounded-t-lg bg-neutral-100 px-3 py-1.5 text-[11px] text-neutral-500 dark:bg-neutral-800">
-                            📄 以下为快照原文 · 净化视图渲染——这一区域是「当时的原网页」，不是产品界面
+                            <Icon name="file" /> 以下为快照原文 · 净化视图渲染——这一区域是「当时的原网页」，不是产品界面
                         </p>
                         <iframe
                             title="快照内容"

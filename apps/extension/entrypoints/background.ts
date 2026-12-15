@@ -51,8 +51,8 @@ function toastInPage(title: string, folderName: string, bookmarkId: string, dupl
         const text = document.createElement('span')
         // 重复收藏命中既有书签：不提供「撤销」（撤销会删掉早已存在的旧收藏，超出用户直觉）
         text.innerHTML = duplicate
-            ? `🔁 已收藏过（未重复）· <b style="color:#a5b4fc"></b>`
-            : `✅ 已收藏到 <b style="color:#a5b4fc"></b>`
+            ? `已收藏过（未重复）· <b style="color:#a5b4fc"></b>`
+            : `已收藏到 <b style="color:#a5b4fc"></b>`
         ;(text.querySelector('b') as HTMLElement).textContent = folderName
         if (duplicate) {
             el.append(text)
@@ -283,13 +283,13 @@ async function ensureInboxFolderInner(): Promise<InboxInfo> {
 }
 
 /** 两个「丢入收纳盒」入口共用完整写活动，pause 也要等在网络途中的收藏停稳。 */
-function saveIntoInbox(url: string, title: string): Promise<BookmarkDto> {
+function saveIntoInbox(url: string, title: string, note?: string): Promise<BookmarkDto & { is_private: number }> {
     return withBrowserWriteActivity(async () => {
         const inbox = await ensureInboxFolderInner()
-        const created = await api<BookmarkDto>('/bookmarks', {
+        const created = await api<BookmarkDto & { is_private: number }>('/bookmarks', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ url, title, folderId: inbox.serverId }),
+            body: JSON.stringify({ url, title, folderId: inbox.serverId, ...(note ? { description: note } : {}) }),
         })
         await withBrowserExecutor(async () => {
             const { inboxExtId } = await getConfig()
@@ -530,22 +530,22 @@ export default defineBackground((): void => {
         // 原型 02：右键菜单三条入口（收藏 / 收纳盒 / 快照）
         browser.contextMenus.create({
             id: MENU_SAVE_ID,
-            title: '⭐ 收藏到 my-favorites…',
+            title: '收藏到 my-favorites…',
             contexts: ['page', 'link'],
         })
         browser.contextMenus.create({
             id: MENU_INBOX_ID,
-            title: '📥 收藏到收纳盒（不想分类）',
+            title: '收藏到收纳盒（不想分类）',
             contexts: ['page', 'link'],
         })
         browser.contextMenus.create({
             id: MENU_SNAPSHOT_ID,
-            title: '📸 给当前页拍快照',
+            title: '给当前页拍快照',
             contexts: ['page'],
         })
         browser.contextMenus.create({
             id: MENU_MATERIAL_ID,
-            title: '📚 收藏到资料',
+            title: '收藏到资料',
             contexts: ['page', 'link'],
         })
         void sendEvent('install')
@@ -707,6 +707,7 @@ export default defineBackground((): void => {
     const touchSync = () => void scheduleSyncTick()
     browser.bookmarks.onCreated.addListener(touchSync)
     browser.bookmarks.onMoved.addListener(touchSync)
+    browser.bookmarks.onChildrenReordered?.addListener(touchSync)
     browser.bookmarks.onRemoved.addListener((id, info) => {
         touchSync()
         // D79：用户删盒内节点 = 取消「待分类」条目 → 服务端守卫取消（ifInbox）。
@@ -801,7 +802,12 @@ export default defineBackground((): void => {
                 } else if (msg.type === 'save-to-inbox') {
                     const tab = (await browser.tabs.query({ active: true, currentWindow: true }))[0]
                     if (!tab?.url) return sendResponse({ saved: false })
-                    const created = await saveIntoInbox(tab.url, tab.title ?? tab.url)
+                    const note = typeof msg.note === 'string' ? msg.note : undefined
+                    const created = await saveIntoInbox(tab.url, tab.title ?? tab.url, note)
+                    if (msg.snapshot === true && !created.duplicate) {
+                        void snapshotById(tab, created.id, created.is_private !== 0)
+                            .catch(() => console.warn('[snapshot] inbox capture failed'))
+                    }
                     void sendEvent('bookmark_saved')
                     sendResponse({ saved: !created.duplicate })
                 } else if (msg.type === 'setup-inbox') {
@@ -857,7 +863,7 @@ export default defineBackground((): void => {
                     }
                 } else if (msg.type === 'sync-now') {
                     try {
-                        const info = await runSyncTick({ confirmDeletes: msg.confirmDeletes === true })
+                        const info = await runSyncTick({ confirmDeletes: msg.confirmDeletes === true, cancelDeletes: msg.cancelDeletes === true })
                         sendResponse({ info })
                     } catch (err) {
                         sendResponse({ error: String(err).slice(0, 200) })

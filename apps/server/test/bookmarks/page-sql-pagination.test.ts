@@ -91,3 +91,35 @@ describe('D135：/bookmarks/page SQL 分页', () => {
         expect(body.items.length).toBe(3)
     })
 })
+
+it('D190 收藏夹顺序先于分页，隐藏项不占位，未绑定项排后，过期和重复快照不覆盖', async () => {
+    env = makeEnv()
+    const { store, app } = env
+    const a = seed(14, { dead: true })
+    const z = store.createFolder('Z', null)
+    const ids = store.listBookmarks({ folderId: a.id }).map(b => b.id).reverse()
+    const fallback = ids.shift()!
+    store.updateBookmark(ids[1]!, { is_private: 1 })
+    store.updateBookmark(fallback, { pinned: 1 })
+    const send = (bookmarks: string[], generation = store.syncGeneration()) =>
+        app.request('/api/v1/sync/order', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ deviceId: 'd', generation, folders: [z.id, a.id], bookmarks }),
+        })
+    expect(await json(await send(ids))).toEqual({ changed: true })
+    expect(await json(await send(ids))).toEqual({ changed: false })
+    expect((await send([], 'stale')).status).toBe(409)
+    expect((await send([...ids, ids[0]!])).status).toBe(400)
+    expect(store.folderTree(true).slice(0, 2).map(f => f.id)).toEqual([z.id, a.id])
+    for (const suffix of ['', '&status=invalid']) {
+        const result = await json(await page('limit=10&offset=10&folderId=' + a.id + suffix)) as {
+            total: number; items: { id: string }[]
+        }
+        expect(result.total).toBe(13)
+        expect(result.items.map(b => b.id)).toEqual([...ids.slice(11), fallback])
+    }
+    const all = await json(await page('limit=20', { 'x-mf-private': '1' })) as { items: { id: string }[] }
+    expect(all.items.map(b => b.id)).toEqual([...ids, fallback])
+    store.setPref('sync_paused', true)
+    expect((await send([])).status).toBe(409)
+})

@@ -1,7 +1,14 @@
 /**
  * D173：整理版本面向用户的文案——禁止 diff / JSON / rollback / epoch 等内部术语。
  */
+import { INBOX_FOLDER_TITLE } from '@mf/shared'
+import { inboxLabel } from './library-view'
 import type { VersionActionView, VersionRow, VersionSample } from './api'
+
+// 历史版本只有显示名，没有目录身份。仅处理精确的系统名，不剥用户自取前缀。
+export function versionFolderLabel(name: string) {
+    return name === INBOX_FOLDER_TITLE ? inboxLabel(name) : name
+}
 
 export const VERSION_UNDO_HINT = '撤销会恢复这次整理前的位置，保留你之后的手动修改'
 
@@ -23,8 +30,8 @@ export function formatSampleLine(sample: VersionSample | null | undefined): stri
     if (!sample) return null
     if (sample.title === null && !sample.fromLabel && !sample.toLabel) return null
     const title = sample.title ?? '原条目已不可用'
-    if (sample.fromLabel && sample.toLabel) return `${title}\n${sample.fromLabel} → ${sample.toLabel}`
-    if (sample.toLabel) return `${title}\n→ ${sample.toLabel}`
+    if (sample.fromLabel && sample.toLabel) return `${title}\n${versionFolderLabel(sample.fromLabel)} → ${versionFolderLabel(sample.toLabel)}`
+    if (sample.toLabel) return `${title}\n→ ${versionFolderLabel(sample.toLabel)}`
     return title
 }
 
@@ -37,8 +44,8 @@ export function formatReason(action: Pick<VersionActionView, 'reason' | 'reasonM
 
 export function formatActionPath(action: VersionActionView): string {
     if (action.unavailable) return '原条目已不可用'
-    if (action.fromLabel && action.toLabel) return `${action.fromLabel} → ${action.toLabel}`
-    if (action.toLabel) return `→ ${action.toLabel}`
-    if (action.fromLabel) return action.fromLabel
+    if (action.fromLabel && action.toLabel) return `${versionFolderLabel(action.fromLabel)} → ${versionFolderLabel(action.toLabel)}`
+    if (action.toLabel) return `→ ${versionFolderLabel(action.toLabel)}`
+    if (action.fromLabel) return versionFolderLabel(action.fromLabel)
     return action.op
 }

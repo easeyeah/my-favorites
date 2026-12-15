@@ -11,6 +11,33 @@ describe('样本库覆盖度（TASK-02 清单）', () => {
         expect(lib.classify.length).toBeLessThanOrEqual(200)
     })
 
+    it('任务书 D：debug/holdout 双集齐全，且关键维度有正反例', () => {
+        expect(lib.classify.every(s => s.split === 'debug' || s.split === 'holdout')).toBe(true)
+        expect(lib.classify.some(s => s.split === 'debug')).toBe(true)
+        expect(lib.classify.some(s => s.split === 'holdout')).toBe(true)
+        const tags = new Set(lib.classify.flatMap(s => s.tags ?? []))
+        for (const need of [
+            'numbered_folder',
+            'synonym_folder',
+            'nested_samename',
+            'prefer_existing_on',
+            'prefer_existing_off',
+            'low_confidence',
+            'site_vs_article',
+            'sensitive',
+            'privacy',
+            'no_content',
+            'model_timeout',
+            'user_specified',
+        ]) {
+            expect(tags.has(need as never)).toBe(true)
+        }
+        expect(lib.classify.some(s => (s.forbidActions?.length ?? 0) > 0)).toBe(true)
+        expect(lib.classify.some(s => (s.seedFolders?.length ?? 0) > 0)).toBe(true)
+        expect(lib.classify.some(s => s.allowMaterialize === false)).toBe(true)
+        expect(lib.classify.some(s => s.allowMaterialize === true)).toBe(true)
+    })
+
     it('同域不同主题：github.com/bilibili.com/zhihu.com 各有≥2 个不同主题答案', () => {
         const domains = ['github.com', 'bilibili.com', 'zhihu.com']
         for (const domain of domains) {
@@ -209,6 +236,24 @@ describe('toIngestJson 导出可用性', () => {
         expect(json.items.length).toBe(EVAL_SAMPLE_LIBRARY.classify.length)
         const parsed = ingestRequest.safeParse(json)
         expect(parsed.success).toBe(true)
+    })
+})
+
+describe('EVAL_FIXTURE_FOLDERS 与 folder-match 编号前缀口径', () => {
+    it('parent_id 字段使「开发」唯一命中「B 开发」（回归：camelCase parentId 会让顶级过滤为空）', async () => {
+        const { matchCategoryFolderGlobally } = await import('../domains/organize/folder-match')
+        const { EVAL_FIXTURE_FOLDERS } = await import('./eval-samples')
+        const hit = matchCategoryFolderGlobally(EVAL_FIXTURE_FOLDERS, '开发')
+        expect(hit?.id).toBe('f-b-dev')
+        expect(hit?.name).toBe('B 开发')
+        // 回退：若误用 parentId，顶级前缀匹配会静默失败
+        const broken = EVAL_FIXTURE_FOLDERS.map(f => ({
+            id: f.id,
+            name: f.name,
+            parentId: f.parent_id,
+            parent_id: undefined as unknown as null,
+        }))
+        expect(matchCategoryFolderGlobally(broken as never, '开发')).toBeUndefined()
     })
 })
 

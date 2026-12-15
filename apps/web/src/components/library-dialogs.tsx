@@ -390,7 +390,7 @@ export function AddBookmarkDialog({
     defaultFolder?: string
     /** D143：?add 落地预填（bookmarklet / 系统分享共用）——URL 与标题 */
     initial?: { url?: string; title?: string }
-    onDone: (text: string) => void
+    onDone: (info: { text: string; bookmark: Bookmark & {materialized?: boolean}; duplicate?: boolean }) => void
 }) {
     const { cfg } = useShell()
     const [url, setUrl] = useState('')
@@ -413,7 +413,7 @@ export function AddBookmarkDialog({
         setBusy(true)
         setErr('')
         try {
-            const r = await apiCall<Bookmark & { duplicate?: boolean; suggest?: { folderPath: string[] } }>(
+            const r = await apiCall<Bookmark & { duplicate?: boolean; materialized?: boolean; suggest?: { folderPath: string[] } }>(
                 cfg,
                 '/bookmarks',
                 {
@@ -426,12 +426,24 @@ export function AddBookmarkDialog({
                 },
             )
             onOpenChange(false)
-            onDone(
-                r.duplicate
-                    ? '该书签已经存在（按规范 URL 查重），没有重复添加'
-                    : `已添加「${r.title}」${r.suggest?.folderPath?.length ? ` · 建议目录：${r.suggest.folderPath.join(' / ')}` : ''}`,
-            )
+            const dest = r.materialized
+                ? '已转入资料库'
+                : folderId === 'auto'
+                  ? '已放入收纳盒，等待归位'
+                  : '已保存到「' + (tree.find(f => f.id === r.folder_id)?.name ?? '所选目录') + '」'
+            onDone({
+                bookmark: r,
+                duplicate: r.duplicate,
+                text: r.duplicate
+                    ? (r as { private?: boolean }).private
+                        ? (r as { materialized?: boolean }).materialized
+                            ? '该书签已在资料库（私密条目不可见），没有重复添加'
+                            : '该书签已收藏为私密条目（当前未显示私密），没有重复添加'
+                        : `该书签已经存在「${r.title}」（按规范 URL 查重），没有重复添加`
+                    : `已添加「${r.title}」· ${dest}`,
+            })
         } catch (e) {
+            // 失败保留输入，可改 URL 后重试（ApiError.message 已含 hint）
             setErr(e instanceof ApiError ? e.message : String(e))
         } finally {
             setBusy(false)
@@ -443,7 +455,9 @@ export function AddBookmarkDialog({
             <DialogContent className="sm:max-w-md">
                 <DialogHeader>
                     <DialogTitle>添加书签</DialogTitle>
-                    <DialogDescription>按规范 URL 自动查重；不选目录时先落收纳盒，后台自动整理归位。</DialogDescription>
+                    <DialogDescription>
+                        规则模式：不配模型也能用。按规范 URL 自动查重；选「自动建议」时先落收纳盒，后台按规则归位。
+                    </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
                     <div>
@@ -466,7 +480,7 @@ export function AddBookmarkDialog({
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent className="max-h-72">
-                                <SelectItem value="auto">✦ 自动建议（规则引擎）</SelectItem>
+                                <SelectItem value="auto"><Sparkles aria-hidden size={14} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 自动建议（规则引擎）</SelectItem>
                                 {tree.map(f => (
                                     <SelectItem key={f.id} value={f.id}>
                                         {f.name}

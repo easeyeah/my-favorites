@@ -243,19 +243,20 @@ export const settingsMethods = {
     /** D76：每目录代表书签（置顶优先→新入库；排除用户归档与合并软归档）——整理 prompt 用内容
      *  归纳目录语义，不再只给扁平目录名让模型凭字面猜（「在线工具」吞掉原生远控客户端的教训）。
      *  D92 隐私前置：样本会进入模型输入，私密书签与隐私域名的标题一律不作为代表书签外发。 */
-    folderSampleTitles(this: Store, perFolder = 3): Map<string, string[]> {
+    folderSampleTitles(this: Store, perFolder = 3, allow?: (url: string, title: string) => boolean): Map<string, string[]> {
         const rows = this.db
             .prepare(
-                `SELECT folder_id, title, url_canonical FROM (
-           SELECT folder_id, title, url_canonical, ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY pinned DESC, added_at DESC) AS rn
+                `SELECT folder_id, title, url_canonical, url_raw FROM (
+           SELECT folder_id, title, url_canonical, url_raw, ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY pinned DESC, added_at DESC) AS rn
            FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL AND status <> 'archived' AND title <> '' AND is_private = 0
          ) WHERE rn <= ?`,
             )
-            .all(perFolder + 6) as Array<{ folder_id: string; title: string; url_canonical: string }>
+            .all(perFolder + 6) as Array<{ folder_id: string; title: string; url_canonical: string; url_raw: string }>
         const patterns = this.privacyPatterns()
         const out = new Map<string, string[]>()
         for (const r of rows) {
             if (isPrivacyDomain(r.url_canonical, { patterns })) continue
+            if (allow && !allow(r.url_raw, r.title)) continue
             const arr = out.get(r.folder_id) ?? []
             if (arr.length >= perFolder) continue
             arr.push(r.title)
@@ -461,4 +462,245 @@ export const settingsMethods = {
             .filter(h => h.enabled === 1 && h.events.includes(event))
             .map(h => ({ id: h.id, label: h.label, url: h.url, secret: null, granularity: h.granularity }))
     },
+
+    // ==================== D192 AI 用量 ====================
+    recordAiUsage(
+        this: Store,
+        input: {
+            purpose: string
+            kind: string
+            model: string
+            promptTokens: number
+            completionTokens: number
+            totalTokens: number
+            costUsdMicros: number | null
+            priceSource: string | null
+            priceBand?: string | null
+            usageMissing?: boolean
+        },
+    ): string {
+        const id = newId()
+        this.db
+            .prepare(
+                `INSERT INTO ai_usage_event
+        (id,created_at,purpose,kind,model,prompt_tokens,completion_tokens,total_tokens,cost_usd_micros,price_source,usage_missing,price_band)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+            )
+            .run(
+                id,
+                now(),
+                input.purpose,
+                input.kind,
+                input.model,
+                Math.max(0, Math.trunc(input.promptTokens)),
+                Math.max(0, Math.trunc(input.completionTokens)),
+                Math.max(0, Math.trunc(input.totalTokens)),
+                input.costUsdMicros,
+                input.priceSource,
+                input.usageMissing ? 1 : 0,
+                input.priceBand ?? null,
+            )
+        return id
+    },
+
+    /** range: today | 7d | 30d —— 按本地日历日起算 */
+    aiUsageReport(
+        this: Store,
+        range: 'today' | '7d' | '30d',
+    ): {
+        summary: {
+            calls: number
+            promptTokens: number
+            completionTokens: number
+            totalTokens: number
+            costUsdMicros: number | null
+            pricedCalls: number
+            unpricedCalls: number
+            peakCalls: number
+            offpeakCalls: number
+        }
+        byModel: Array<{
+            model: string
+            calls: number
+            promptTokens: number
+            completionTokens: number
+            totalTokens: number
+            costUsdMicros: number | null
+            priceSource: string | null
+            peakCalls: number
+            offpeakCalls: number
+        }>
+        byDay: Array<{
+            day: string
+            calls: number
+            promptTokens: number
+            completionTokens: number
+            totalTokens: number
+            costUsdMicros: number | null
+        }>
+    } {
+        const since = aiUsageSinceIso(range)
+        const rows = this.db
+            .prepare(
+                `SELECT model, purpose, kind, prompt_tokens, completion_tokens, total_tokens,
+                        cost_usd_micros, price_source, price_band, created_at, usage_missing
+                 FROM ai_usage_event WHERE created_at >= ? ORDER BY created_at ASC`,
+            )
+            .all(since) as Array<{
+            model: string
+            purpose: string
+            kind: string
+            prompt_tokens: number
+            completion_tokens: number
+            total_tokens: number
+            cost_usd_micros: number | null
+            price_source: string | null
+            price_band: string | null
+            created_at: string
+            usage_missing: number
+        }>
+
+        let calls = 0
+        let promptTokens = 0
+        let completionTokens = 0
+        let totalTokens = 0
+        let costSum = 0
+        let pricedCalls = 0
+        let unpricedCalls = 0
+        let peakCalls = 0
+        let offpeakCalls = 0
+        const modelMap = new Map<
+            string,
+            {
+                model: string
+                calls: number
+                promptTokens: number
+                completionTokens: number
+                totalTokens: number
+                costSum: number
+                priced: number
+                priceSource: string | null
+                peakCalls: number
+                offpeakCalls: number
+            }
+        >()
+        const dayMap = new Map<
+            string,
+            {
+                day: string
+                calls: number
+                promptTokens: number
+                completionTokens: number
+                totalTokens: number
+                costSum: number
+                priced: number
+            }
+        >()
+
+        for (const r of rows) {
+            calls++
+            promptTokens += r.prompt_tokens
+            completionTokens += r.completion_tokens
+            totalTokens += r.total_tokens
+            const hasCost = r.cost_usd_micros != null
+            if (hasCost) {
+                costSum += r.cost_usd_micros!
+                pricedCalls++
+            } else unpricedCalls++
+            if (r.price_band === 'peak') peakCalls++
+            if (r.price_band === 'offpeak') offpeakCalls++
+
+            const m = modelMap.get(r.model) ?? {
+                model: r.model,
+                calls: 0,
+                promptTokens: 0,
+                completionTokens: 0,
+                totalTokens: 0,
+                costSum: 0,
+                priced: 0,
+                priceSource: null as string | null,
+                peakCalls: 0,
+                offpeakCalls: 0,
+            }
+            m.calls++
+            m.promptTokens += r.prompt_tokens
+            m.completionTokens += r.completion_tokens
+            m.totalTokens += r.total_tokens
+            if (hasCost) {
+                m.costSum += r.cost_usd_micros!
+                m.priced++
+            }
+            if (r.price_source) m.priceSource = r.price_source
+            if (r.price_band === 'peak') m.peakCalls++
+            if (r.price_band === 'offpeak') m.offpeakCalls++
+            modelMap.set(r.model, m)
+
+            const day = r.created_at.slice(0, 10)
+            const d = dayMap.get(day) ?? {
+                day,
+                calls: 0,
+                promptTokens: 0,
+                completionTokens: 0,
+                totalTokens: 0,
+                costSum: 0,
+                priced: 0,
+            }
+            d.calls++
+            d.promptTokens += r.prompt_tokens
+            d.completionTokens += r.completion_tokens
+            d.totalTokens += r.total_tokens
+            if (hasCost) {
+                d.costSum += r.cost_usd_micros!
+                d.priced++
+            }
+            dayMap.set(day, d)
+        }
+
+        return {
+            summary: {
+                calls,
+                promptTokens,
+                completionTokens,
+                totalTokens,
+                costUsdMicros: pricedCalls > 0 ? costSum : calls === 0 ? 0 : null,
+                pricedCalls,
+                unpricedCalls,
+                peakCalls,
+                offpeakCalls,
+            },
+            byModel: [...modelMap.values()]
+                .map(m => ({
+                    model: m.model,
+                    calls: m.calls,
+                    promptTokens: m.promptTokens,
+                    completionTokens: m.completionTokens,
+                    totalTokens: m.totalTokens,
+                    costUsdMicros: m.priced > 0 ? m.costSum : null,
+                    priceSource: m.priceSource,
+                    peakCalls: m.peakCalls,
+                    offpeakCalls: m.offpeakCalls,
+                }))
+                .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls),
+            byDay: [...dayMap.values()]
+                .map(d => ({
+                    day: d.day,
+                    calls: d.calls,
+                    promptTokens: d.promptTokens,
+                    completionTokens: d.completionTokens,
+                    totalTokens: d.totalTokens,
+                    costUsdMicros: d.priced > 0 ? d.costSum : null,
+                }))
+                .sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : 0)),
+        }
+    },
+}
+
+function aiUsageSinceIso(range: 'today' | '7d' | '30d'): string {
+    const now = new Date()
+    if (range === 'today') {
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+        return start.toISOString()
+    }
+    const days = range === '7d' ? 7 : 30
+    return new Date(Date.now() - days * 86400_000).toISOString()
 }

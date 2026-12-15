@@ -1,5 +1,5 @@
 import type { Bookmark, DupSuggestion, DupView, FolderTreeNode, LinkCheckReport, NavScopePreview } from '../api'
-import { PRIVATE_FOLDER_NAME, isSensitiveContent, sortFoldersByName } from '@mf/shared'
+import { PRIVATE_FOLDER_NAME, navFolders, isHttpUrl, isSensitiveContent, sortFoldersByName } from '@mf/shared'
 import { type MockVersion, type DemoBookmark, cacheFail, db, nid, now, type MockCtx } from './db'
 
 // ---------- 派生数据 ----------
@@ -191,8 +191,15 @@ export function navScopeItems(scope: {
         for (const id of scope.excludeFolderIds ?? []) hideSubtree(id)
     }
     return db.bookmarks.filter(
-        b => !hidden.has(b.folder_id) && (!custom || scopeFolders.has(b.folder_id)) && b.is_private !== 1 && b.status !== 'archived',
+        b => !(b as DemoBookmark).materialized && !hidden.has(b.folder_id) && (!custom || scopeFolders.has(b.folder_id)) && b.is_private !== 1 && b.status !== 'archived',
     )
+}
+
+export function navScopeFolders(scope: { scopeMode?: string; folderIds?: string[] }, items: DemoBookmark[]) {
+    return navFolders(db.folders, items.filter(i => isHttpUrl(i.url_raw)), {
+        mode: scope.scopeMode === 'all' ? 'all' : 'custom',
+        folderIds: scope.folderIds ?? [],
+    })
 }
 
 /** D170 parity：公开范围统计（发布计数与 /nav/scope/preview 共用，预览的数才对得上发布结果） */
@@ -202,12 +209,12 @@ export function navScopeStats(scope: {
     excludeFolderIds?: string[]
 }): NavScopePreview {
     const items = navScopeItems(scope)
-    const names = new Set(items.map(b => db.folders.find(f => f.id === b.folder_id)?.name ?? '未整理'))
+    const groups = navScopeFolders(scope, items)
     let sensitiveCount = 0
     for (const b of items) {
         if (isSensitiveContent(b.url_canonical, b.title, { words: db.sensitiveWords })) sensitiveCount++
     }
-    return { itemCount: items.length, groupCount: names.size, sensitiveCount }
+    return { itemCount: items.length, groupCount: groups.length, sensitiveCount }
 }
 
 export function hostOf(url: string): string {

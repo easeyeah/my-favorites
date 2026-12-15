@@ -1,3 +1,5 @@
+import { Icon } from '../components/icon'
+import type { IconName } from '@mf/shared'
 /**
  * 小组件内联渲染（D41，2026-11-20 用户反馈「卡片太俗，要和页面融为一体」；
  * v0.3.3 位置修订「别把搜索框挤开」）：不给组件加盒子——统一沉页脚信息组，
@@ -78,6 +80,10 @@ function InlineError({ label, onRetry }: { label: string; onRetry: () => void })
 }
 
 /** 天气：融进日期行——「怀化 ☀️ 14°」，体感/湿度/风/三日收进 hover */
+const weatherSymbols: Record<string, IconName> = {
+    '☀️': 'sun', '🌤️': 'cloud', '☁️': 'cloud', '🌫️': 'fog', '🌦️': 'rain', '🌧️': 'rain',
+    '🌨️': 'snow', '❄️': 'snow', '⛈️': 'storm',
+}
 export function WeatherInline() {
     const { data, stale, error, loading, reload } = useWidgetData<WeatherSnapshot>(getWeather)
     if (!data) {
@@ -94,7 +100,7 @@ export function WeatherInline() {
             data-testid="widget-weather"
             title={`体感 ${data.now.feelsC}° · 湿度 ${data.now.humidity}% · 风 ${data.now.windKph}km/h${days ? ` · ${days}` : ''}${stale ? ' · 数据未更新' : ''}`}
         >
-            {data.city} {w.icon} {data.now.tempC}°{stale && '·未更新'}
+            {data.city} <span role="img" aria-label={w.label}><Icon name={weatherSymbols[w.icon] ?? 'cloud'} /></span> {data.now.tempC}°{stale && '·未更新'}
         </span>
     )
 }

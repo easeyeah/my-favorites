@@ -2,17 +2,13 @@
  * 设置：一级入口列表 + 二级页面（#settings/<sub>）。
  * D67：连接类配置收敛到插件 options「服务」分区——管理台是服务端托管的页面，
  * 天然"已在服务端"，只保留账号安全（改密码/令牌/退出）与运行时偏好。
- * G（信息一致性）：分区按用途分四组（常用 / 内容与隐私 / 高级 / 管理）——15 个平铺入口
- * 顺序即找路的全部成本；「高级」组默认收起，hash 深链直达子项时自动展开。
+ * D191：原「高级」组（功能模块 / AI / MCP / Webhook）迁到顶栏「能力」独立入口；
+ * 本组只留常用 / 内容与隐私 / 管理。旧高级深链在此 replace 到 #capabilities/<sub>。
  */
-import { Fragment, useEffect, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import {
     Bell,
-    Bot,
-    ChevronDown,
-    ChevronRight,
-    Database,
     Download,
     KeyRound,
     Library,
@@ -23,33 +19,27 @@ import {
     ShieldCheck,
     Sparkles,
     UsersRound,
-    Webhook,
 } from 'lucide-react'
 import { PageScroll } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
 import { SystemAdminCard } from '@/pages/system-admin'
-import { ModulesCard } from '@/components/settings/modules-card'
-import { LearningCard } from '@/components/settings/learning-card'
 import { OrganizeRulesCard } from '@/components/settings/organize-rules-card'
 import { NotifyCard } from '@/components/settings/notify-card'
 import { AccountCard } from '@/components/settings/account-card'
-import { ProvidersCard } from '@/components/settings/providers-card'
-import { WebhooksCard } from '@/components/settings/webhooks-card'
 import { PrivacyCard } from '@/components/settings/privacy-card'
 import { SensitiveCard } from '@/components/settings/sensitive-card'
 import { DataCard } from '@/components/settings/data-card'
 import { AuditCard } from '@/components/settings/audit-card'
 import { MaterialPolicyCard } from '@/components/settings/material-policy-card'
-import { McpCard } from '@/components/settings/mcp-card'
 import { CaptureCard } from '@/components/settings/capture-card'
+import { CAPABILITY_SUBS } from '@/pages/capabilities'
 
-type SectionGroup = '常用' | '内容与隐私' | '高级' | '管理'
+type SectionGroup = '常用' | '内容与隐私' | '管理'
 
-/** 组顺序即导航顺序；组内条目按此清单排列，SECTIONS 里多余的 sub 不会被任何组引用（防串号） */
-const SECTION_GROUPS: Array<{ label: SectionGroup; subs: string[]; collapsible?: boolean }> = [
+/** 组顺序即导航顺序；组内条目按此清单排列 */
+const SECTION_GROUPS: Array<{ label: SectionGroup; subs: string[] }> = [
     { label: '常用', subs: ['account', 'notify', 'organize-rules', 'data'] },
     { label: '内容与隐私', subs: ['materials', 'capture', 'privacy', 'sensitive'] },
-    { label: '高级', subs: ['modules', 'ai', 'learning', 'mcp', 'webhooks'], collapsible: true },
     { label: '管理', subs: ['system', 'audit'] },
 ]
 
@@ -136,46 +126,6 @@ const SECTIONS: Array<{
         group: '内容与隐私',
     },
     {
-        sub: 'modules',
-        icon: <Sparkles className="size-4" />,
-        title: '功能模块',
-        desc: '导航站 / AI 接入 / 知识库导出的开关（收纳盒与整理随书签库内置）',
-        content: () => <ModulesCard />,
-        group: '高级',
-    },
-    {
-        sub: 'ai',
-        icon: <Database className="size-4" />,
-        title: 'AI 模型',
-        desc: 'BYOK 供应商，驱动整理与摘要',
-        content: () => <ProvidersCard />,
-        group: '高级',
-    },
-    {
-        sub: 'learning',
-        icon: <Sparkles className="size-4" />,
-        title: 'AI 学习',
-        desc: '私有分类记忆、模型版本与新分类候选（D129）',
-        content: () => <LearningCard />,
-        group: '高级',
-    },
-    {
-        sub: 'mcp',
-        icon: <Bot className="size-4" />,
-        title: 'MCP 接入',
-        desc: 'AI 工具读写书签与资料：Claude / Cursor 检索、收藏与阅读全文（D64/D143）',
-        content: () => <McpCard />,
-        group: '高级',
-    },
-    {
-        sub: 'webhooks',
-        icon: <Webhook className="size-4" />,
-        title: '集成与自动化',
-        desc: '出站 Webhook：收藏动作触发外部工具',
-        content: () => <WebhooksCard />,
-        group: '高级',
-    },
-    {
         sub: 'audit',
         icon: <ScrollText className="size-4" />,
         title: '操作日志',
@@ -188,15 +138,17 @@ const SECTIONS: Array<{
 export function Settings() {
     const { sub, go } = useRoute()
     const { cfg, serverInfo, currentUser } = useShell()
+
+    // D191：旧「高级」深链迁到能力页（书签/文档/E2E 存量 URL 不失效）
+    useEffect(() => {
+        if (sub && (CAPABILITY_SUBS as readonly string[]).includes(sub)) {
+            location.replace(`#capabilities/${sub}`)
+        }
+    }, [sub])
+
     const sections = SECTIONS.filter(s => (!s.adminOnly || currentUser?.isAdmin) && s.group !== undefined)
     const active = sections.some(s => s.sub === sub) ? (sub as string) : sections[0]!.sub
     const activeDef = sections.find(s => s.sub === active)!
-
-    // 「高级」组默认收起；hash 深链 / 前进后退落到组内子项时自动展开（点击组头手动开合）
-    const [advancedOpen, setAdvancedOpen] = useState(() => activeDef.group === '高级')
-    useEffect(() => {
-        if (activeDef.group === '高级') setAdvancedOpen(true)
-    }, [activeDef])
 
     useEffect(() => {
         window.scrollTo(0, 0)
@@ -221,6 +173,15 @@ export function Settings() {
         </button>
     )
 
+    // 迁移中的旧深链：先别闪设置首分区，等 replace 完成
+    if (sub && (CAPABILITY_SUBS as readonly string[]).includes(sub)) {
+        return (
+            <PageScroll>
+                <p className="text-muted-foreground text-sm">正在前往能力…</p>
+            </PageScroll>
+        )
+    }
+
     return (
         <PageScroll>
             <header className="mb-5">
@@ -233,105 +194,43 @@ export function Settings() {
             </header>
 
             <div className="grid grid-cols-1 gap-5 md:grid-cols-[200px_1fr]">
-                {/* 左：分区子导航（按组分层；「高级」默认收起） */}
                 <aside className="hidden md:block">
                     <div className="md:sticky md:top-24 space-y-0.5">
                         {groups.map((g, gi) => (
                             <div key={g.label} className={cn(gi > 0 && 'mt-3')}>
-                                {g.collapsible ? (
-                                    <>
-                                        <button
-                                            onClick={() => setAdvancedOpen(o => !o)}
-                                            aria-expanded={advancedOpen}
-                                            className="text-muted-foreground/70 hover:text-foreground flex w-full items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium tracking-wide transition-colors"
-                                        >
-                                            {advancedOpen ? (
-                                                <ChevronDown className="size-3" />
-                                            ) : (
-                                                <ChevronRight className="size-3" />
-                                            )}
-                                            {g.label}
-                                        </button>
-                                        {/* 收起必须真正隐藏（R3 复审）：深链/前进后退由上方 effect 自动展开，
-                                            用户主动折叠后即使当前分区在本组内也保持隐藏 */}
-                                        {advancedOpen && g.items.map(renderSectionButton)}
-                                    </>
-                                ) : (
-                                    <>
-                                        <p className="text-muted-foreground/70 px-2.5 py-1.5 text-[11px] font-medium tracking-wide">
-                                            {g.label}
-                                        </p>
-                                        {g.items.map(renderSectionButton)}
-                                    </>
-                                )}
+                                <p className="text-muted-foreground/70 px-2.5 py-1.5 text-[11px] font-medium tracking-wide">
+                                    {g.label}
+                                </p>
+                                {g.items.map(renderSectionButton)}
                             </div>
                         ))}
                     </div>
                 </aside>
 
-                {/* 移动端分区（R5 复审：与桌面同构按组分层，「高级」同样默认收起——窄屏不丢失入口也不平铺噪音） */}
                 <div className="flex flex-wrap items-center gap-1.5 md:hidden">
                     {groups.map(g => (
                         <Fragment key={g.label}>
                             <p className="text-muted-foreground/70 mt-1 w-full text-[11px] font-medium tracking-wide">
                                 {g.label}
                             </p>
-                            {g.collapsible ? (
-                                <>
-                                    <button
-                                        onClick={() => setAdvancedOpen(o => !o)}
-                                        aria-expanded={advancedOpen}
-                                        className={cn(
-                                            'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors',
-                                            advancedOpen
-                                                ? 'bg-accent font-medium text-foreground'
-                                                : 'bg-muted/70 text-muted-foreground',
-                                        )}
-                                    >
-                                        {advancedOpen ? (
-                                            <ChevronDown className="size-3" />
-                                        ) : (
-                                            <ChevronRight className="size-3" />
-                                        )}
-                                        展开「{g.label}」组（{g.items.length}）
-                                    </button>
-                                    {advancedOpen &&
-                                        g.items.map(s => (
-                                            <button
-                                                key={s.sub}
-                                                onClick={() => go('settings', undefined, s.sub)}
-                                                className={cn(
-                                                    'rounded-full px-2.5 py-1 text-xs transition-colors',
-                                                    active === s.sub
-                                                        ? 'bg-primary font-medium text-primary-foreground'
-                                                        : 'bg-muted/70 text-muted-foreground',
-                                                )}
-                                            >
-                                                {s.title}
-                                            </button>
-                                        ))}
-                                </>
-                            ) : (
-                                g.items.map(s => (
-                                    <button
-                                        key={s.sub}
-                                        onClick={() => go('settings', undefined, s.sub)}
-                                        className={cn(
-                                            'rounded-full px-2.5 py-1 text-xs transition-colors',
-                                            active === s.sub
-                                                ? 'bg-primary font-medium text-primary-foreground'
-                                                : 'bg-muted/70 text-muted-foreground',
-                                        )}
-                                    >
-                                        {s.title}
-                                    </button>
-                                ))
-                            )}
+                            {g.items.map(s => (
+                                <button
+                                    key={s.sub}
+                                    onClick={() => go('settings', undefined, s.sub)}
+                                    className={cn(
+                                        'rounded-full px-2.5 py-1 text-xs transition-colors',
+                                        active === s.sub
+                                            ? 'bg-primary font-medium text-primary-foreground'
+                                            : 'bg-muted/70 text-muted-foreground',
+                                    )}
+                                >
+                                    {s.title}
+                                </button>
+                            ))}
                         </Fragment>
                     ))}
                 </div>
 
-                {/* 右：当前分区内容 */}
                 <div className="min-w-0">
                     <h2 className="mb-4 text-sm font-semibold">{activeDef.title}</h2>
                     {activeDef.content()}

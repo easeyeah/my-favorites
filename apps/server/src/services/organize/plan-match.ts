@@ -1,3 +1,4 @@
+import { supportsPurpose } from '../pipeline/purpose-match'
 import { PRIVATE_FOLDER_NAME, matchFolderByCodePrefix, matchFolderExact, stripFolderCodePrefix } from '@mf/shared'
 import { GENERIC_TOP_MATCH } from './plan-data'
 
@@ -16,6 +17,7 @@ export function matchExistingChildFolder(
     let bestId: string | null = null
     let tie = false
     for (const f of children) {
+        if (!supportsPurpose({ label: name }, f.name)) continue
         const n = stripFolderCodePrefix(f.name.trim()).replace(/\s+/g, '').toLowerCase()
         if (n.length < 2) continue
         if (n.startsWith(target) || target.startsWith(n)) {
@@ -37,6 +39,7 @@ export function matchExistingTopFolder(
     let tie = false
     for (const f of folders) {
         if (f.parent_id !== null || f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME) continue
+        if (!supportsPurpose({ label: name }, f.name)) continue
         const n = stripFolderCodePrefix(f.name.trim()).replace(/\s+/g, '').toLowerCase()
         if (n.length < 2 || GENERIC_TOP_MATCH.has(n)) continue
         let score = 0

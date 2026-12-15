@@ -1,5 +1,6 @@
 /** M2/M3：鉴权/同步/死链/查重/体检/语义/BYOK/偏好/模板/密码/配额/私密/迁移 */
 import http from 'node:http'
+import { navTemplates } from '@mf/shared'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fixtureDummyApiKey, fixturePassword, makeEnv, waitForTaskDone, type TestEnv } from '../test-env'
 import { checkLink } from '../../src/services/maintenance/link-probe'
@@ -287,14 +288,18 @@ describe('导航模板 + 密码访问（F4.2/F4.4 + DEV-01 显式发布集合）
         ).json()) as { slug: string; itemCount: number }
     }
 
-    it.each(['grid', 'list', 'cards', 'home'] as const)('%s 模板渲染', async template => {
+    it.each(navTemplates.map(t => t.id))('%s 模板渲染', async template => {
         env = makeEnv()
         await seed(env)
         const pub = await publishAll(env, { title: 'T', template })
         expect(pub.itemCount).toBeGreaterThan(0)
         const html = await (await env.app.request(`/s/${pub.slug}`)).text()
         expect(html).toContain('T')
-        if (template === 'cards') expect(html).toContain('minmax(230px')
+        expect(html).toContain(`data-template="${template}"`)
+        if (template === 'cards') {
+            expect(html).toContain('class="cards"')
+            expect(html).not.toMatch(/repeating-conic-gradient|hue-rotate|\.cards .card:before/)
+        }
         if (template === 'list') expect(html).toContain('border-bottom')
         if (template === 'home') expect(html).toContain('greet')
         if (template === 'grid') expect(html).toContain('minmax(210px') // 原型 16：站点卡两行摘要加宽

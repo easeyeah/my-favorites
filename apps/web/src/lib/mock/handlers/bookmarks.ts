@@ -246,8 +246,23 @@ interface BookmarkDetailLike {
     if (method === 'POST' && path === '/bookmarks') {
         const body = (ctx.body ?? {}) as { url: string; title?: string; folderId?: string }
         const canon = body.url.trim()
-        if (db.bookmarks.some(b => b.url_canonical.replace(/\/$/, '') === canon.replace(/\/$/, '')))
-            return { ...db.bookmarks[0], duplicate: true }
+        const existing = db.bookmarks.find(
+            b => b.url_canonical.replace(/\/$/, '') === canon.replace(/\/$/, ''),
+        )
+        if (existing) {
+            const materialized = Boolean((existing as DemoBookmark).materialized)
+            // 与服务端返工 E1 同口径：隐藏私密不回传真实标题/ID
+            if (existing.is_private === 1 && !privateVisibleIn(ctx)) {
+                return {
+                    duplicate: true,
+                    private: true,
+                    materialized,
+                    title: materialized ? '已在资料库' : '已收藏（私密）',
+                    id: '',
+                }
+            }
+            return { ...existing, duplicate: true, materialized }
+        }
         const b: Bookmark = {
             id: nid('b'),
             folder_id: body.folderId ?? 'f-inbox',
@@ -313,10 +328,10 @@ interface BookmarkDetailLike {
             const param = ctx.query.get('scope')
             const scope = param === 'bar' || param === 'other' ? param : 'all'
             const total = filterItemsByRootScope(parseNetscapeBookmarks(ctx.html), scope).length
-            if (total > 0) return { imported: total, skipped_duplicate: 0, total }
+            if (total > 0) return { imported: total, skipped_duplicate: 0, skipped_invalid: 0, total }
         }
         const n = (ctx.html?.match(/<a\s/g) ?? []).length || 18
-        return { imported: n, skipped_duplicate: 2 }
+        return { imported: n, skipped_duplicate: 2, skipped_invalid: 0, total: n + 2 }
     }
 
     if (method === 'POST' && path === '/bookmarks/reset-library') {

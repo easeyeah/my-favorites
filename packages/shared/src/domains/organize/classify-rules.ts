@@ -78,6 +78,19 @@ const DOMAIN_MAP: Record<string, DomainRule> = {
     'excalidraw.com': '工具',
 }
 
+/** 明示的站点用途与域名映射同档，可独立过自动归位门槛。普通主题词仍只作弱提示。 */
+export const EXPLICIT_PURPOSE_CONFIDENCE = 0.85
+
+/** 只读标题主段的自我定位，避免文章尾部的站名、导航栏、地图导航触发自动归位。 */
+function titlePurpose(title: string): RuleResult | undefined {
+    const [subject = '', tagline = ''] = title.trim().split(/\s*[|｜—–_·-]+\s*/, 2)
+    const directory = /(?:网址|网站|工具|资源|站点|链接)导航(?:站|网)?$/
+    if (/如何|怎么|搭建|制作|教程|评测|推荐|源码/.test(subject)) return
+    if (directory.test(subject) || (/导航(?:站|网)?$/.test(subject) && directory.test(tagline))) {
+        return { category: '网址导航', confidence: EXPLICIT_PURPOSE_CONFIDENCE, source: 'keyword' }
+    }
+}
+
 /** 标题关键词 → 类目（次级信号，置信度低于域名映射） */
 const KEYWORD_RULES: Array<{ pattern: RegExp; category: string }> = [
     { pattern: /教程|指南| handbook|guide|tutorial/i, category: '学习' },
@@ -93,6 +106,9 @@ export function classifyByRules(registrableDomain: string, title: string): RuleR
             ? { category: byDomain, confidence: 0.85, source: 'domain_map' }
             : { category: byDomain.domain, siteType: byDomain.siteType, confidence: 0.85, source: 'domain_map' }
     }
+
+    const purpose = titlePurpose(title)
+    if (purpose) return purpose
 
     for (const rule of KEYWORD_RULES) {
         if (rule.pattern.test(title)) {

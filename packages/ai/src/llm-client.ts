@@ -3,12 +3,32 @@
  *
  * 零依赖：用全局 fetch。服务端注入 LLM_BASE_URL/LLM_API_KEY/LLM_MODEL，
  * 三档切换（llm-mock / Ollama / 真实端点）只改环境变量。
+ * D192：成功调用经 onUsage 上报 token（调用方落库；本模块不碰存储）。
  */
 
 export interface LlmConfig {
     baseUrl: string
     apiKey: string | null
     model: string
+    /** D192：用途标签，随 onUsage 回传 */
+    purpose?: LlmPurpose
+    /** D192：成功解析响应后回调（缺 usage 字段时 token=0 且 usageMissing=true） */
+    onUsage?: (event: LlmUsageEvent) => void
+}
+
+export type LlmPurpose = 'organize' | 'summarize' | 'embedding' | 'other'
+
+export type LlmUsageKind = 'chat' | 'embeddings'
+
+export interface LlmUsageEvent {
+    model: string
+    kind: LlmUsageKind
+    purpose: LlmPurpose
+    promptTokens: number
+    completionTokens: number
+    totalTokens: number
+    usageMissing: boolean
+    baseUrl: string
 }
 
 export interface ChatMessage {
@@ -116,6 +136,28 @@ async function endpointFetch(
     throw new LlmUnavailableError('too many redirects')
 }
 
+/** 解析 OpenAI 兼容 usage 块；缺字段 → usageMissing */
+export function parseUsageBlock(
+    usage: { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown } | null | undefined,
+): { promptTokens: number; completionTokens: number; totalTokens: number; usageMissing: boolean } {
+    if (!usage || typeof usage !== 'object') {
+        return { promptTokens: 0, completionTokens: 0, totalTokens: 0, usageMissing: true }
+    }
+    const prompt = Number(usage.prompt_tokens)
+    const completion = Number(usage.completion_tokens)
+    const total = Number(usage.total_tokens)
+    const hasPrompt = Number.isFinite(prompt) && prompt >= 0
+    const hasCompletion = Number.isFinite(completion) && completion >= 0
+    const hasTotal = Number.isFinite(total) && total >= 0
+    if (!hasPrompt && !hasCompletion && !hasTotal) {
+        return { promptTokens: 0, completionTokens: 0, totalTokens: 0, usageMissing: true }
+    }
+    const promptTokens = hasPrompt ? Math.trunc(prompt) : 0
+    const completionTokens = hasCompletion ? Math.trunc(completion) : 0
+    const totalTokens = hasTotal ? Math.trunc(total) : promptTokens + completionTokens
+    return { promptTokens, completionTokens, totalTokens, usageMissing: false }
+}
+
 export class LlmClient {
     constructor(private config: LlmConfig) {}
 
@@ -127,9 +169,33 @@ export class LlmClient {
         return this.config.model
     }
 
+    private emitUsage(
+        kind: LlmUsageKind,
+        model: string,
+        parsed: ReturnType<typeof parseUsageBlock>,
+    ): void {
+        const hook = this.config.onUsage
+        if (!hook) return
+        try {
+            hook({
+                model,
+                kind,
+                purpose: this.config.purpose ?? 'other',
+                promptTokens: parsed.promptTokens,
+                completionTokens: parsed.completionTokens,
+                totalTokens: parsed.totalTokens,
+                usageMissing: parsed.usageMissing,
+                baseUrl: this.config.baseUrl,
+            })
+        } catch {
+            // 用量上报失败绝不影响主调用
+        }
+    }
+
     /** embeddings 端点（语义搜索/聚类；模型由 LLM_EMBEDDING_MODEL 或供应商配置决定） */
     async embeddings(input: string, embeddingModel?: string, timeoutMs = 30_000): Promise<number[]> {
         // AbortSignal.timeout：Node 原生类型源，规避 DOM/Node AbortSignal 双类型冲突
+        const model = embeddingModel ?? this.config.model
         try {
             const res = await endpointFetch(`${this.config.baseUrl.replace(/\/$/, '')}/embeddings`, {
                 method: 'POST',
@@ -137,15 +203,19 @@ export class LlmClient {
                     'content-type': 'application/json',
                     ...(this.config.apiKey ? { authorization: `Bearer ${this.config.apiKey}` } : {}),
                 },
-                body: JSON.stringify({ model: embeddingModel ?? this.config.model, input }),
+                body: JSON.stringify({ model, input }),
                 signal: AbortSignal.timeout(timeoutMs),
             })
             if (!res.ok) throw new LlmUnavailableError(`HTTP ${res.status} embeddings`, await readErrorDetail(res))
-            const body = (await res.json()) as { data?: Array<{ embedding?: number[] }> }
+            const body = (await res.json()) as {
+                data?: Array<{ embedding?: number[] }>
+                usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
+            }
             const vector = body.data?.[0]?.embedding
             if (!Array.isArray(vector) || vector.length === 0) {
                 throw new LlmUnavailableError('empty embedding')
             }
+            this.emitUsage('embeddings', model, parseUsageBlock(body.usage))
             return vector
         } catch (err) {
             if (err instanceof LlmUnavailableError) throw err
@@ -180,9 +250,11 @@ export class LlmClient {
             }
             const body = (await res.json()) as {
                 choices?: Array<{ message?: { content?: string } }>
+                usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
             }
             const content = body.choices?.[0]?.message?.content
             if (!content) throw new LlmUnavailableError('empty completion')
+            this.emitUsage('chat', this.config.model, parseUsageBlock(body.usage))
             return content
         } catch (err) {
             if (err instanceof LlmUnavailableError) throw err

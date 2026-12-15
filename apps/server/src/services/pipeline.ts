@@ -27,6 +27,7 @@ import { inboxMethods } from './pipeline/inbox'
 import { pipelineQueues } from './pipeline/queues'
 
 export interface SuggestResult {
+    emptyReason?: 'unconfigured' | 'restricted' | 'invalid_evidence' | 'uncertain' | 'no_match' | 'model_failed'
     category: string
     confidence: number
     source: 'domain_cache' | 'domain_map' | 'keyword' | 'llm' | 'none'
@@ -57,7 +58,7 @@ export type CrawlFetcher = (
 ) => Promise<{
     ok: boolean
     status: number
-    readBody: (max: number) => Promise<Buffer>
+    readBody: (max: number, mode?: 'full' | 'prefix') => Promise<Buffer>
     dispose: () => void
 }>
 

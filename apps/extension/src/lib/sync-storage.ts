@@ -22,6 +22,7 @@ export const LEGACY_RECOVER_PENDING_KEY = 'mfSyncRecoverPending'
 export const REVISIONS_KEY = 'mfSyncRevisions'
 /** 库代际标识（与服务端 sync_meta.generation 比对，DB 替换判定） */
 export const GENERATION_KEY = 'mfSyncGeneration'
+export const ORDER_HASH_KEY = 'mfSyncOrderHash'
 /** 出站操作队列：发送前落盘，成功 / 终态回执才出队 */
 export const OUTBOX_KEY = 'mfSyncOutbox'
 /** 终态拒绝记录（同指纹操作不无限重试） */

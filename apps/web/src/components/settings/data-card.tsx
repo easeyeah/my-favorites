@@ -84,8 +84,16 @@ export function DataCard() {
             const r = (await apiPostHtml(cfg, path, await file.text())) as {
                 imported?: number
                 skipped_duplicate?: number
+                skipped_invalid?: number
+                total?: number
             }
-            toast.ok(`导入完成：${r.imported ?? 0} 条 · 重复跳过 ${r.skipped_duplicate ?? 0} 条（按规范 URL 幂等去重）`)
+            const parts = [
+                `共 ${r.total ?? 0} 条`,
+                `导入 ${r.imported ?? 0}`,
+                `重复 ${r.skipped_duplicate ?? 0}`,
+                `无效 ${r.skipped_invalid ?? 0}`,
+            ]
+            toast.ok(`导入完成：${parts.join(' · ')}（按规范 URL 幂等去重，目录结构保留）`)
         } catch (e) {
             toast.err(`导入失败：${e instanceof Error ? e.message : String(e)}`)
         }

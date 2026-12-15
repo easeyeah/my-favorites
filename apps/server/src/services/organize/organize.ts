@@ -25,6 +25,7 @@
  */
 import {
     canonicalizeUrl,
+    AUTO_MOVE_CONFIDENCE,
     classifyByRules,
     isPrivacyDomain,
     isSensitiveContent,
@@ -39,6 +40,8 @@ import { now, newId } from '../../db/connection'
 import { assertLibraryWriteAllowed } from '../../db/reimport-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
 import { SensitiveSemanticIndex } from '../sensitive/sensitive-semantic'
+import { CLASSIFY_PRINCIPLE } from '../pipeline/classify-prompt'
+import { decidePurpose, PURPOSE_INSTRUCTIONS, PURPOSE_SCHEMA } from '../pipeline/purpose'
 import { rejectFingerprintOf, runWithIsolation } from './llm-isolation'
 
 /** D104：LLM 分类批次大小（常数即决策：单条 title+url+摘要 ≈ 200–300 字符，40 条 ≈ 10KB prompt，
@@ -406,7 +409,7 @@ export class OrganizeService {
             if (gate(bm)) continue
             const parsed = canonicalizeUrl(bm.url_canonical)
             const rule = parsed ? classifyByRules(parsed.registrableDomain, bm.title) : null
-            if (rule && rule.source === 'domain_map') {
+            if (rule && rule.confidence >= AUTO_MOVE_CONFIDENCE) {
                 // D155：规则带站点类型时按层级路径解析（仅复用现有目录：有「开发/技术社区」落子目录，
                 // 无则退回领域「开发」，绝不新建命名带分隔符的目录——新建语义归 ensureFolder 的领域级分支）。
                 const ruleSegments = rulePathOf(rule)
@@ -578,19 +581,22 @@ export class OrganizeService {
     }> {
         if (items.length === 0) return { classified: [], quarantined: [], unprocessed: [] }
         const call = async (slice: PendingItem[]) => {
+            const summaries = slice.map(item => this.store.getCache(item.id)?.l1_summary ?? '')
             const out = await llm.chatJson<{
-                results: Array<{ index: number; category: string; confidence: number }>
+                results: Array<{ index: number; category: string; confidence: number; purpose?: unknown }>
             }>([
                 {
                     role: 'system',
                     content:
-                        '你是书签分类助手。' +
+                        '你是书签分类助手。' + CLASSIFY_PRINCIPLE +
                         (folderContext
                             ? `现有目录（格式「路径：代表书签」——按代表书签归纳各目录的实际收录范围，不要仅凭目录名字面猜测）：\n${folderContext}\n`
                             : `现有目录：${JSON.stringify(folderNames)}`) +
-                        (prefs.length > 0 ? `。用户常用目录（优先参考）：${JSON.stringify(prefs)}` : '') +
+                        (prefs.length > 0 ? `。用户常用目录（仅供同用途时参考）：${JSON.stringify(prefs)}` : '') +
                         (userRules.length > 0 ? `。用户整理偏好（必须遵守）：${JSON.stringify(userRules)}` : '') +
-                        `。为每条书签选择目录（优先使用现有目录；仅当没有合适目录时才建议新目录${folderContext && scopeLabel ? `，新目录将创建在「${scopeLabel}」下` : ''}）。只返回 JSON {"results":[{"index":0,"category":"...","confidence":0.0}]}。`,
+                        PURPOSE_INSTRUCTIONS +
+                        (folderContext && scopeLabel ? `新目录将创建在「${scopeLabel}」下。` : '') +
+                        `只返回 JSON {"results":[{"index":0,${PURPOSE_SCHEMA}}]}，每条独立判断。`,
                 },
                 {
                     role: 'user',
@@ -599,7 +605,7 @@ export class OrganizeService {
                             index: i,
                             title: p.title,
                             url: p.url,
-                            summary: this.store.getCache(p.id)?.l1_summary ?? '',
+                            summary: summaries[i],
                         })),
                     ),
                 },
@@ -607,7 +613,13 @@ export class OrganizeService {
             const rows: Array<{ item: PendingItem; category: string }> = []
             for (const r of out.results ?? []) {
                 const item = slice[r.index]
-                if (!item || (r.confidence ?? 0) < 0.5 || !r.category || r.category === '未分类') {
+                if (!item) continue
+                const decision = decidePurpose(r.purpose, [item.title, summaries[r.index]], folderNames)
+                if (decision !== undefined) {
+                    if (decision) rows.push({ item, category: decision.category })
+                    continue
+                }
+                if ((r.confidence ?? 0) < 0.5 || !r.category || r.category === '未分类') {
                     continue
                 }
                 rows.push({ item, category: r.category })

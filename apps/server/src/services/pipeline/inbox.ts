@@ -13,6 +13,7 @@ import {
     splitCategoryPath,
 } from '@mf/shared'
 import { enqueueMirrorMoves } from '../organize/organize'
+import { decidePurpose, PURPOSE_INSTRUCTIONS, PURPOSE_SCHEMA } from './purpose'
 import { CLASSIFY_PRINCIPLE, userRulesNote } from './classify-prompt'
 import { currentUserId, runAsUser } from '../../db/tenancy'
 import { bookmarkGate } from '../sensitive/sensitive'
@@ -106,7 +107,7 @@ export const inboxMethods = {
                     ? classifyByRules(parsed.registrableDomain, bm.title)
                     : { category: '未分类', confidence: 0.3, source: 'none' as const }
 
-                if (rule.source === 'domain_map' && rule.confidence >= AUTO_MOVE_CONFIDENCE) {
+                if (rule.confidence >= AUTO_MOVE_CONFIDENCE) {
                     // D155：规则带站点类型时按层级路径「准确新建」——已有「开发/技术社区」精确复用，
                     // 缺失的子级在正确父目录下补建（D144 逐级建目录），绝不建成带分隔符的单体目录、
                     // 也不退化成泛目录「开发」。域名规则置信 0.85 ≥ 自动归位门槛 0.8，符合 D71 新建门槛。
@@ -114,7 +115,7 @@ export const inboxMethods = {
                     const before = this.store.moveBookmark(id, target.id)
                     if (before) this.store.rebaseMaterialCandidate(id, before.content_revision ?? 1)
                     // D99：偏好缓存记落点目录名（用户词汇），不记规则类目原词——回流建议/prompt 时不带偏
-                    this.store.bumpDomain(parsed!.registrableDomain, target.name)
+                    if (rule.source === 'domain_map') this.store.bumpDomain(parsed!.registrableDomain, target.name)
                     if (before) {
                         versionActionsA.push({
                             type: 'move',
@@ -217,23 +218,25 @@ export const inboxMethods = {
             const baseRevisions = new Map(pending.map(p => [p.id, this.store.getBookmark(p.id)?.content_revision ?? 1]))
             // D76：目录上下文 = 完整路径 + 代表书签（按内容归纳语义，不凭名字字面猜）
             const { context: folderContext, names: folderNames } = this.folderContextForPrompt()
+            const summaries = pending.map(p => this.store.getCache(p.id)?.l1_summary ?? '')
             try {
                 const prefs = this.store.topCategories()
                 const out = await llm.chatJson<{
-                    results: Array<{ index: number; category: string; confidence: number; material?: boolean }>
+                    results: Array<{ index: number; category: string; confidence: number; purpose?: unknown }>
                 }>([
                     {
                         role: 'system',
                         content:
-                            '你是书签分类助手。现有目录（格式「路径：代表书签」——按代表书签归纳各目录的实际收录范围，不要仅凭目录名字面猜测；category 填目录名，即路径最后一段）：\n' +
+                            '你是书签分类助手。现有目录（格式「路径：代表书签」——按代表书签归纳各目录的实际收录范围，不要仅凭目录名字面猜测）：\n' +
                             folderContext +
-                            (prefs.length > 0 ? `\n用户常用目录（优先参考）：${JSON.stringify(prefs)}` : '') +
+                            (prefs.length > 0 ? `\n用户常用目录（仅供同用途时参考）：${JSON.stringify(prefs)}` : '') +
                             '\n条目携带 protoCandidates（原型向量匹配的最可能目录，按可靠度降序）时优先在候选中判断；但原型只按标题相似度，仅供参考，明确不合适可越过。' +
                             'protoWarning 表示此前相似内容自动移入对应候选被用户撤销——避免再选该目录，改选其他候选或保留原位。' +
                             '\n' +
                             CLASSIFY_PRINCIPLE +
                             userRulesNote(this.store.getOrganizeRules()) +
-                            '\n为每条书签选择最合适的目录：优先使用现有目录；仅当确实没有合适目录时才建议新目录，且新目录名必须通用宽泛（如「视频」「开发」，禁止具体项目名/一次性词语）。只返回 JSON：{"results":[{"index":0,"category":"...","confidence":0.0}]}，confidence∈[0,1]。',
+                            PURPOSE_INSTRUCTIONS +
+                            `只返回 JSON：{"results":[{"index":0,${PURPOSE_SCHEMA}}]}，每条独立判断，不得遗漏 index。`,
                     },
                     {
                         role: 'user',
@@ -242,6 +245,7 @@ export const inboxMethods = {
                                 index: i,
                                 title: p.title,
                                 url: p.url,
+                                summary: summaries[i],
                                 ...(p.hints && p.hints.length > 0 ? { protoCandidates: p.hints } : {}),
                                 ...(p.warning ? { protoWarning: p.warning } : {}),
                             })),
@@ -253,9 +257,12 @@ export const inboxMethods = {
                 const movedB: Array<{ id: string; to: string; source: string }> = []
                 db.exec('BEGIN')
                 try {
-                    for (const r of out.results ?? []) {
-                        const item = pending[r.index]
-                        if (!item) continue
+                    for (const [index, item] of pending.entries()) {
+                        const row = out.results?.find(r => r?.index === index)
+                        const decision = decidePurpose(row?.purpose, [item.title, summaries[index]], folderNames)
+                        const r = decision === undefined && row ? row : {
+                            category: decision?.category ?? '', confidence: decision?.confidence ?? 0,
+                        }
                         if (!((r.confidence ?? 0) >= 0.6 && r.category && r.category !== '未分类')) {
                             left.push({ id: item.id, reason: 'low_confidence' })
                             // D37：歧义阈值 80% 起步（AUTO_MOVE_CONFIDENCE）——低于 0.6 直接歧义滞留，0.6–0.8 之间

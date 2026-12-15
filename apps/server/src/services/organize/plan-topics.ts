@@ -1,3 +1,6 @@
+import { supportsPurpose } from '../pipeline/purpose-match'
+import { canonicalizeUrl, classifyByRules, AUTO_MOVE_CONFIDENCE } from '@mf/shared'
+import { readPurpose } from '../pipeline/purpose'
 import { rejectFingerprintOf, runWithIsolation } from './llm-isolation'
 import { classifyByPrototypes, isExcludedPrototype, type PrototypeEntry } from '../embedding/proto-classify'
 import { type BookmarkRow, type OrganizeTaskItemRow } from '../../db/store'
@@ -34,7 +37,21 @@ export async function discoverTopics(ctx: PlanContext): Promise<void> {
     for (const batch of chunk(usable, PLAN_BATCH)) {
         await host.checkpoint()
         host.note(`正在归纳内容主题 · ${analyzed} / ${usable.length}`)
-        const rows = batch.map(it => ({ it, bm: store.getBookmark(it.bookmark_id)! }))
+        // 明示的页面用途优先于旧主题缓存。后续仍按同一套成组门槛和目录映射规划。
+        const rows = batch.flatMap(it => {
+            const bm = store.getBookmark(it.bookmark_id)!
+            const parsed = canonicalizeUrl(bm.url_canonical)
+            const rule = parsed && classifyByRules(parsed.registrableDomain, bm.title)
+            if (!rule || rule.source !== 'keyword' || rule.confidence < AUTO_MOVE_CONFIDENCE) return [{ it, bm }]
+            const topic = rule.category
+            verdicts.set(bm.id, {
+                use: 'site', topic, subtopic: '', topicKey: `t:${topic}`, subKey: null,
+                confidence: rule.confidence, reason: '标题明确标注站点用途',
+            })
+            analyzed += 1
+            return []
+        })
+        if (!rows.length) continue
         // D121 主题结论缓存：同指纹（缓存版本+标题+URL+模型）直接复用——重跑/继续/重新生成不再对已判条目重复计费
         const fps = rows.map(({ bm }) => topicFingerprintOf(bm.title, bm.url_canonical, modelTag))
         const cached = store.getTopicVerdictCache(fps, modelTag)
@@ -84,10 +101,18 @@ export async function discoverTopics(ctx: PlanContext): Promise<void> {
                             ),
                         },
                     ])
-                    return slice.map(({ bm }, i) => ({
-                        bm,
-                        raw: (out.results ?? []).find(r => r?.index === i) ?? null,
-                    }))
+                    return slice.map(({ bm }, i) => {
+                        const raw = (out.results ?? []).find(r => r?.index === i) ?? null
+                        if (raw?.evidence !== undefined) {
+                            const summary = store.getCache(bm.id)?.l1_summary
+                            const proof = readPurpose({ ...raw, label: raw.topic }, [
+                                bm.title.slice(0, 200), bm.description?.slice(0, 200),
+                                typeof summary === 'string' ? summary.slice(0, 200) : '',
+                            ])
+                            if (!proof) return { bm, raw: { use: 'unsure' } as TopicResult }
+                        }
+                        return { bm, raw }
+                    })
                 },
                 isolationBudget,
             ).catch(() => null) // 非审核错误（故障 / 限流 / 返回无效）由下面按批如实记失败
@@ -225,11 +250,11 @@ export async function consolidateTopics(ctx: PlanContext): Promise<void> {
             const subMap = new Map<string, string>() // 原主题/原子主题 → 规范子主题
             for (const t of out?.topics ?? []) {
                 const canonical = cleanTopic(t?.canonical)
-                if (!t?.name || !canonical) continue
+                if (!t?.name || !canonical || !supportsPurpose({ label: t.name }, canonical)) continue
                 topicMap.set(t.name, canonical)
                 for (const s of t.subtopics ?? []) {
                     const subCanonical = cleanTopic(s?.canonical)
-                    if (s?.name && subCanonical && subCanonical !== canonical)
+                    if (s?.name && subCanonical && subCanonical !== canonical && supportsPurpose({ label: s.name }, subCanonical))
                         subMap.set(`${t.name}/${s.name}`, subCanonical)
                 }
             }

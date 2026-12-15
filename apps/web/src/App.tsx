@@ -4,7 +4,7 @@
  * 演示模式（?mock / VITE_MOCK=1）：mock 层接管全部网络请求，无服务端直接进入。
  */
 import { useCallback, useEffect, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Puzzle, WifiOff, Loader2 } from 'lucide-react'
 import { Shell, useRoute, useShell, type TabKey } from '@/components/layout'
 
 import { Btn, EmptyState, PageScroll } from '@/components/shared'
@@ -14,18 +14,24 @@ import { Library } from '@/pages/library'
 import { Materials } from '@/pages/materials'
 import { NavSites } from '@/pages/navsites'
 import { Settings } from '@/pages/settings'
+import { Capabilities } from '@/pages/capabilities'
 import { MODULES, type ModuleId } from '@/lib/modules'
 import { loadConfig, probeAuthorized, probeHealth, saveServerUrl, type AdminConfig } from '@/lib/api'
 
 type Phase = 'probe' | 'login' | 'ready' | 'offline'
 
 export function App() {
-    const [cfg, setCfgState] = useState<AdminConfig>(loadConfig)
+    // 身份资料晚到不能重建正在输入的表单。连接变更时才换会话，令牌不进入 React key。
+    const [{ cfg, session }, setCfgState] = useState(() => ({ cfg: loadConfig(), session: 0 }))
     const [phase, setPhase] = useState<Phase>('probe')
 
     const setCfg = useCallback((c: AdminConfig) => {
         saveServerUrl(c.serverUrl)
-        setCfgState(c)
+        setCfgState(prev =>
+            prev.cfg.serverUrl === c.serverUrl && prev.cfg.token === c.token
+                ? prev
+                : { cfg: c, session: prev.session + 1 },
+        )
     }, [])
 
     const probe = useCallback(async () => {
@@ -55,7 +61,7 @@ export function App() {
         return (
             <div className="text-foreground flex min-h-screen flex-col items-center justify-center gap-4 p-6 text-center">
                 <div className="flex size-14 items-center justify-center rounded-2xl border bg-muted text-2xl shadow-sm">
-                    📡
+                    <WifiOff aria-hidden size={24} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" />
                 </div>
                 <div>
                     <p className="font-semibold">连不上服务端</p>
@@ -101,7 +107,7 @@ export function App() {
 
     return (
         <Shell cfg={cfg} setCfg={setCfg}>
-            <RoutePages />
+            <RoutePages key={session} />
         </Shell>
     )
 }
@@ -113,19 +119,18 @@ const TAB_MODULE: Partial<Record<TabKey, ModuleId>> = {
 
 function RoutePages() {
     const { tab } = useRoute()
-    const { modules, cfg, currentUser } = useShell()
-    const account = JSON.stringify([cfg.serverUrl, currentUser?.userId])
+    const { modules } = useShell()
     const need = TAB_MODULE[tab]
     if (need && !modules[need]) {
         const def = MODULES.find(m => m.id === need)
         return (
             <PageScroll>
                 <EmptyState
-                    icon="🧩"
+                    icon={<Puzzle aria-hidden />}
                     title={`「${def?.title ?? need}」模块未开启`}
-                    hint="在设置 → 功能模块里打开后，这里就会出现对应内容。历史数据不会丢失。"
+                    hint="在能力 → 功能模块里打开后，这里就会出现对应内容。历史数据不会丢失。"
                     action={
-                        <Btn primary onClick={() => (location.hash = '#settings')}>
+                        <Btn primary onClick={() => (location.hash = '#capabilities/modules')}>
                             去开启
                         </Btn>
                     }
@@ -134,13 +139,15 @@ function RoutePages() {
         )
     }
     // 兜底：未注册页签（如已回滚的独立 #inbox）落回概览，杜绝白屏死路由
+    const known = ['bookmarks', 'materials', 'nav', 'settings', 'capabilities']
     return (
         <>
-            {tab === 'bookmarks' && <Library key={account} />}
+            {tab === 'bookmarks' && <Library />}
             {tab === 'materials' && <Materials />}
             {tab === 'nav' && <NavSites />}
             {tab === 'settings' && <Settings />}
-            {(tab === 'overview' || !['bookmarks', 'materials', 'nav', 'settings'].includes(tab)) && <Overview key={account} />}
+            {tab === 'capabilities' && <Capabilities />}
+            {(tab === 'overview' || !known.includes(tab)) && <Overview />}
         </>
     )
 }

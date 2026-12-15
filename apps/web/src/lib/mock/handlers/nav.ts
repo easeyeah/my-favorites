@@ -1,5 +1,5 @@
 import { db, nid, type MockCtx } from '../db'
-import { hostOf, navScopeItems, navScopeStats } from '../helpers'
+import { hostOf, navScopeFolders, navScopeItems, navScopeStats } from '../helpers'
 import type { NavSiteConfig } from '../../api'
 
 export function handleNav(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
@@ -67,11 +67,12 @@ export function handleNav(method: string, path: string, seg: string[], ctx: Mock
             s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
         const accent = /^#[0-9a-fA-F]{6}$/.test(body.config?.themeColor ?? '') ? body.config!.themeColor! : '#4f6ef7'
         const items = navScopeItems(body)
-        const groups = new Map<string, typeof items>()
-        for (const b of items) {
-            const name = db.folders.find(f => f.id === b.folder_id)?.name ?? '未整理'
-            groups.set(name, [...(groups.get(name) ?? []), b])
-        }
+        const paths = new Map<string, string>()
+        const groups = navScopeFolders(body, items).map(g => {
+            const path = g.parentId ? paths.get(g.parentId) + ' / ' + g.name : g.name
+            paths.set(g.folderId, path)
+            return [path, g.items] as const
+        })
         const title = body.title?.trim() || '我的导航'
         const dark = body.config?.themeMode === 'dark'
         return `<!doctype html>
@@ -90,7 +91,7 @@ export function handleNav(method: string, path: string, seg: string[], ctx: Mock
   footer { color:var(--muted); font-size:12px; margin-top:32px; }
 </style></head><body>
 <h1>${esc(title)}</h1>
-${[...groups.entries()]
+${groups
             .map(
                 ([name, arr]) =>
                     `<h2>${esc(name)}</h2><ul>${arr

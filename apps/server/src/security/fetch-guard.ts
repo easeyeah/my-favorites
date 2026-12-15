@@ -247,8 +247,8 @@ export interface PinnedResponse {
     status: number
     ok: boolean
     header(name: string): string | undefined
-    /** 读取全部响应体（强制 maxBytes 上限；超限抛 BodyTooLargeError 并中止连接） */
-    readBody(maxBytes: number): Promise<Buffer>
+    /** 读取全部响应体（强制 maxBytes 上限；默认超限抛 BodyTooLargeError，prefix 到限截断并关闭连接） */
+    readBody(maxBytes: number, mode?: 'full' | 'prefix'): Promise<Buffer>
     /** 丢弃并关闭响应流（重定向跳不再需要 body 时必须调用） */
     dispose(): void
 }
@@ -313,7 +313,7 @@ function pinnedRequest(
                             const v = res.headers[name.toLowerCase()]
                             return Array.isArray(v) ? v[0] : v
                         },
-                        readBody: (maxBytes: number) =>
+                        readBody: (maxBytes: number, mode = 'full') =>
                             new Promise<Buffer>((res2, rej2) => {
                                 const chunks: Buffer[] = []
                                 let total = 0
@@ -325,6 +325,14 @@ function pinnedRequest(
                                     rej2(err)
                                 }
                                 res.on('data', (chunk: Buffer) => {
+                                    if (done) return
+                                    if (mode === 'prefix' && total + chunk.length >= maxBytes) {
+                                        chunks.push(chunk.subarray(0, maxBytes - total))
+                                        done = true
+                                        res.destroy()
+                                        res2(Buffer.concat(chunks))
+                                        return
+                                    }
                                     total += chunk.length
                                     if (total > maxBytes) {
                                         abort(new BodyTooLargeError(maxBytes))

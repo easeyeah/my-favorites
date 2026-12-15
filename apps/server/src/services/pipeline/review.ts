@@ -1,3 +1,5 @@
+import { CLASSIFY_PRINCIPLE, userRulesNote } from './classify-prompt'
+import { decidePurpose, PURPOSE_INSTRUCTIONS, PURPOSE_SCHEMA } from './purpose'
 /** D137④：Pipeline review 域方法组（partial-class，this: Pipeline；D130 store 模式） */
 import { matchCategoryFolderGlobally } from '@mf/shared'
 import { enqueueMirrorMoves } from '../organize/organize'
@@ -30,15 +32,17 @@ export const reviewMethods = {
         const tags = Array.isArray(cache?.l1_tags) ? (cache!.l1_tags as string[]).join('、') : ''
         const rulesRevBefore = this.store.privacyRevision()
         const revBefore = bm.content_revision ?? 1
-        let out: { category?: string; confidence?: number }
+        let out: { category?: string; confidence?: number; purpose?: unknown }
         try {
-            out = await llm.chatJson<{ category?: string; confidence?: number }>([
+            out = await llm.chatJson<{ category?: string; confidence?: number; purpose?: unknown }>([
                 {
                     role: 'system',
                     content:
+                        CLASSIFY_PRINCIPLE +
                         '你是书签分类复核助手。现有目录（格式「路径：代表书签」——按代表书签归纳各目录的实际收录范围，不要仅凭目录名字面猜测）：\n' +
                         context +
-                        '\n任务：复核这条书签的当前目录是否合适。仅当存在明显更合适的「现有目录」时输出其目录名（路径最后一段）；当前目录合适或无法确定时 category 输出空字符串。禁止建议新目录。只返回 JSON：{"category":"...","confidence":0.0}，confidence∈[0,1]。',
+                        PURPOSE_INSTRUCTIONS + userRulesNote(this.store.getOrganizeRules()) +
+                        `复核当前目录，只允许移到现有等价目录。只返回 JSON：{${PURPOSE_SCHEMA}}。`,
                 },
                 {
                     role: 'user',
@@ -55,8 +59,9 @@ export const reviewMethods = {
             console.warn('[placement-review] llm failed:', String(err).slice(0, 120))
             return 'failed'
         }
-        const category = String(out.category ?? '').trim()
-        const confidence = out.confidence ?? 0
+        const decision = decidePurpose(out.purpose, [bm.title, summary], names)
+        const category = decision === undefined ? String(out.category ?? '').trim() : decision?.existing ? decision.category : ''
+        const confidence = decision === undefined ? out.confidence ?? 0 : decision?.confidence ?? 0
         const targetName =
             category && names.includes(category) && category !== currentName && confidence >= REVIEW_MOVE_CONFIDENCE
                 ? category
