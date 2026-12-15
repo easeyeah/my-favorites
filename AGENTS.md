@@ -1,7 +1,7 @@
 # AGENTS.md — my-favorites 项目规范（AI 会话必读）
 
 > AI 辅助开发项目。任何接手本仓库的 AI 会话先读完本文件再动手。
-> 文档入口：[docs/README.md](docs/README.md)。**功能现状分篇**：[`docs/功能设计文档/README.md`](docs/功能设计文档/README.md)（D114，22 篇 as-built 功能文档索引——开发/验收/排障某功能前先读对应编号篇）。权威现状文档：[`docs/产品.md`](docs/产品.md)（功能与状态）、[`docs/技术方案.md`](docs/技术方案.md)（架构/API/数据模型）、[`docs/决策记录.md`](docs/决策记录.md)（D1–D152，只追加）。**提交信息规范**：[`docs/开发规范/提交与发版规范.md`](docs/开发规范/提交与发版规范.md)（D90，代写提交前必读）。**容器开发与更新规范**：[`docs/开发规范/容器开发与更新规范.md`](docs/开发规范/容器开发与更新规范.md)（D93，功能开发完成后的收尾必读——不更新到容器不算交付）。**功能实现规范**：[`docs/开发规范/功能实现规范.md`](docs/开发规范/功能实现规范.md)（D112，设计文档定稿后、开工前必读——禁止分期实现，设计范围 = 交付范围）。
+> 文档入口：[docs/README.md](docs/README.md)。**功能现状分篇**：[`docs/功能设计文档/README.md`](docs/功能设计文档/README.md)（D114，22 篇 as-built 功能文档索引——开发/验收/排障某功能前先读对应编号篇）。权威现状文档：[`docs/产品.md`](docs/产品.md)（功能与状态）、[`docs/技术方案.md`](docs/技术方案.md)（架构/API/数据模型）、[`docs/决策记录.md`](docs/决策记录.md)（D1–D176，只追加）。**提交信息规范**：[`docs/开发规范/提交与发版规范.md`](docs/开发规范/提交与发版规范.md)（D90，代写提交前必读）。**容器开发与更新规范**：[`docs/开发规范/容器开发与更新规范.md`](docs/开发规范/容器开发与更新规范.md)（D93，功能开发完成后的收尾必读——不更新到容器不算交付）。**功能实现规范**：[`docs/开发规范/功能实现规范.md`](docs/开发规范/功能实现规范.md)（D112，设计文档定稿后、开工前必读——禁止分期实现，设计范围 = 交付范围）。
 > 原型 `docs/原型/`（17 屏 + 流程图）**已冻结，仅作历史参考，其中部分界面已被推翻（侧栏聊天、popup 页签、三档新标签页）**——界面规范以本文件「管理台 UI 设计规范」节为准，改动直接落 `apps/web` 代码并用 `?mock` 演示模式验收。
 
 ## 项目一句话
@@ -15,7 +15,7 @@
 - 服务端：Hono（Node）；自建 **node:sqlite 内置驱动**，SQL 集中在仓储层 `apps/server/src/db/store.ts`（ORM 后置到云端引 PostgreSQL 时评估）
 - 队列/调度：**现状无框架**——浏览器镜像走 SQLite 表 `pending_browser_ops`，后台任务走 setInterval；📋 云端规划 pgboss/JobQueue 抽象，**不引入 Redis**
 - LLM：`packages/ai` 统一出口，OpenAI 兼容协议 + `providers.json` 纯数据注册表（15 预设）；无 BYOK/env LLM 时全线降级规则引擎
-- 正文提取：D97 起扩展端 `@mozilla/readability` 为主干提取（未列出脚本 files 注入 + DOM 属性回传），主干 <200 字/抛错/受限页回退旧 `innerText` 口径（2 万字截断），服务端 guardedFetch + 正则 meta/粗取正文；快照以扩展 `chrome.pageCapture.captureMHTML` 为主通道（2026-12-01 回写，旧「无 Readability 依赖」陈述已过时）
+- 正文提取：D97 起扩展端 `@mozilla/readability` 为主干提取（未列出脚本 files 注入 + DOM 属性回传），主干 <200 字/抛错/受限页回退旧 `innerText` 口径（2 万字截断），服务端 guardedFetch + 正则 meta/粗取正文；快照以扩展 `chrome.pageCapture.saveAsMHTML` 为主通道（2026-12-01 回写，旧「无 Readability 依赖」陈述已过时）
 - 向量：`bookmark_embedding`（D97，JSON，向量来自本机 embedding 服务）+ `content_cache.embedding` 语义搜索 + 内存余弦 + k-means-lite 聚类；D97 目录原型分类 + D124 敏感内容语义第二道闸（双质心 margin，只读已有向量），无外部向量库
 
 ## 仓库结构（实际）
@@ -262,3 +262,5 @@ docker build --target prod -t my-favorites:ci -f docker/Dockerfile .   # 生产�
 - providers.json：**MiniMax / 小米 MiMo / 腾讯 TokenHub 的 baseUrl 当前为 null（TODO_VERIFY）**，添加时不预填——2026-11-18 曾核实填入、后又退回待核实，以文件为准；腾讯疑似订阅型网关倾向移出；Anthropic 预设 apiStyle=anthropic 但 llm-client 对话未适配其协议（拉模型列表已兼容），选用前需补适配
 - captureMHTML 兼容性探针清单（`docs/归档/开发工作/A4-3-pageCapture探针.md`，真实 Chrome/Edge 矩阵回填；E2E 探针 RUN_REAL_PROBE=1）
 - 浏览器平台约束（写扩展必须遵守）：书签栏文件夹原生下拉不可定制、文件夹无角标 API——收纳盒文件夹只做投递口，管理入口 = 工具栏图标角标 → popup；contextMenus 支持 page/link 右键但不支持 bookmark 树右键（书签的自定义右键只能在管理台页面内做，D52 行右键菜单即此定位）
+
+- [x] **统一检索与结果直达（D175，2026-12-15）**：`GET /search/unified` 多来源去重排序分页；快照正文索引 v37，D176 追加 v38 代际校验与失效触发器；⌘K 直达资料/目录/快照；旧 `/search` 字面量 ESCAPE 兼容。详见决策记录 D175、任务书《任务A-统一检索与结果直达》。

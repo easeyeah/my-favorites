@@ -1,6 +1,6 @@
 # 任务 A · 统一检索与结果直达
 
-2026-12-15 · 待开发。与[体验计划 A 卡](书签体验开发计划.md#a--统一检索与结果直达)及其通用约束、统一验收一起执行。G、B 已验收。只做 A，一次交付。本文中的接口、路由参数与测试规模是建议实现，可复用等价能力。
+2026-12-15 · 已完成开发与隔离验收（D175、D176）。与[体验计划 A 卡](书签体验开发计划.md#a--统一检索与结果直达)及其通用约束、统一验收一起执行。G、B 已验收。只做 A，一次交付。本文中的接口、路由参数与测试规模是建议实现，可复用等价能力。
 
 ## 用户怎样验收
 
@@ -44,3 +44,74 @@
 - 执行 pnpm -r typecheck、pnpm test、git diff --check。先构建当前源码的 server、web，涉及扩展再构建 extension。运行新增统一检索 E2E，核对现有 library-query-scope、materials、material-convert、snapshot-probe、organize-version-detail 等相关用例，补缺失的旧搜索回归。不得使用旧 dist 作为证据。
 - 按 D93 成对完成构建、开发容器更新、健康检查及资源文件比对。报告真实迁移与备份、未运行的用例和原因。更新活文档、编号篇、changeset，新增决策用下一个可用编号。只交付 A，不顺带改新标签页布局或其他任务，不提交、推送、发版。
 - 最后按体验计划的交付回执逐项附证据，列出实际改动文件和复验命令。没有验证的项目明确标出。
+
+## D176 交付回执
+
+2026-12-15。接手 D175 未提交的本地实现，未执行 Git 提交、推送和发版。真实开发库只执行正常升级和只读核验。功能数据来自 makeEnv 临时库、Edge 临时配置和隔离 fixture。
+
+### 复现、根因和处理
+
+| 复现场景 | 处理位置与结果 |
+|---|---|
+| 域名禁读后查看返回 403，搜索仍暴露正文与数量 | `db/store/search.ts` 的 snapshotScope 统一筛选。查看、下载和索引使用 shared 同一策略，即使显示私密书签也不授予快照权限 |
+| 文件清理失败后回填复活，普通删除后派生正文仍在 | v38 触发器覆盖删除、替换、待删和转私密。回填只接受有主记录的快照，提交复核当前账号库、写入闸、源代际及权限。保留原文件既有生命周期 |
+| 修改关键词立刻按 Enter 跳到旧结果 | CommandPalette 按请求范围隔离数据，防抖期间不打开旧对象，关闭时取消请求。初始清空在首帧前完成 |
+| 搜完整目录路径为空 | folderPathMap 先计算路径，再把命中目录 ID 用于书签候选和定位。按 ID 展开祖先，列表刷新不重复定位 |
+| 恢复书签仍打开资料，同一书签多版快照只有一个入口 | 以 materialized_at 和有效资料共同判定，恢复后可从附加入口继续阅读。快照按实际命中时间和 ID 区分。原网址点击前重新查询 |
+| 回填阻塞、合法大文件跳过、失败没有恢复入口 | 单线程后台解析、每批五份、上传与索引共用 20 MiB，最多保留前十万字符。失败原因按安全分类返回，支持重新排队 |
+| Edge 新快照无法上传 | 扩展共用 saveAsMHTML 和 Blob 字节读取。实测过一次临时文件消失，回调内立即读取，仅该类错误在再次检查隐私和标签页后重拍一次 |
+
+### 验收证据
+
+- `pnpm -r typecheck`、`pnpm test`、`git diff --check` 通过。Shared 168、AI 8、扩展 202、Server 814、Web 85，共 1277 项，Turbo 复用了未变化包的结果。Server 统一检索 13 项，包括跨库、匿名、MCP、公开站、编码、20 MiB、重试、晚到写回和 23 个同分对象跨三页的稳定顺序。
+- `pnpm --filter @mf/e2e test tests/unified-search.spec.ts --repeat-each=2` 两轮共 12 次通过。真实 fixture 验证资料阅读、原网址、同名目录、指定快照版本、离线、无模型和重试。延迟响应和页外私密详情通过拦截合成响应验证跨标签页撤权。
+- `pnpm --filter @mf/e2e test tests/extension.spec.ts -g 'newtab|D176' --repeat-each=3` 三轮共 9 次通过。Edge 扩展使用隔离服务下发的隐私规则，实际捕获由测试提供的中文页，验证上传、检索和查看。
+- `pnpm --filter @mf/e2e test tests/library-query-scope.spec.ts tests/materials.spec.ts tests/material-convert.spec.ts tests/snapshot-probe.spec.ts tests/organize-version-detail.spec.ts` 12 项通过，1 项跳过。旧探针默认要求显式开启外网且仅为占位断言。本次未跑外网站点矩阵、全仓 E2E 或真实外部模型。
+- Edge `?mock` 截图 A176-320、390、768、1360 随会话交付。页面 scrollWidth 分别等于 320、390、768、1360，面板宽度依次为 320、390、576、576，无横向溢出。
+
+### 性能与部署
+
+在 macOS、Node 24.22.2 上用相同生成规则分别创建临时库，5000 书签、500 资料、100 个 MHTML 共 2022300 字节。每次轮询 Probe、needle、Probe427、absent，共 40 次本地 app.request。计时不含灌数。每组仅一次采样，耗时包含系统负载波动。
+
+| 指标 | 接手时 D175 | D176 |
+|---|---:|---:|
+| 临时 app 冷初始化 | 24.85 ms | 56.38 ms |
+| 100 份索引完成 | 45.58 ms | 1012.37 ms |
+| 平均 SQL prepare 次数，含中间件 | 9.075 | 9.075 |
+| p50 / p95 | 8.12 / 22.05 ms | 6.89 / 25.18 ms |
+| 索引正文带来的数据库页增量 | 2027520 B | 2027520 B |
+
+后台索引总耗时增加。原实现同步占用请求线程，新实现每批创建独立线程并复核权限，索引进行中可以响应查询。本组 p95 略有上升，未据此认定整体加速。页增量不含迁移元数据和原始文件。
+
+- 执行 `pnpm --filter @mf/server build`、`pnpm --filter @mf/extension build`、`pnpm --filter @mf/web build`、`docker restart my-favorites-server`、`docker compose -f docker/docker-compose.dev.yml up -d --build server`。最后一次 Web 调整已再次构建、重启并逐文件比对首页及全部 assets。开发实例 /healthz 正常。用户日常浏览器的扩展仍需重新加载。
+- 开发容器挂载源码时自动完成主库和 59 个用户库的 v37→v38 升级。逐库只读确认版本，60 份迁移前备份均为 v37 且 PRAGMA quick_check 返回 ok。
+- 生产镜像命令为 `docker build --target prod -t my-favorites:d176-smoke -f docker/Dockerfile .`。测试镜像使用隔离数据卷、关闭外部网络，内存取 cgroup memory.peak，包含容器内的 HTTP 压测客户端。
+- ARM64 生产镜像 243060623 字节，峰值内存 206041088 字节，均在 NAS 预算内。从启动命令到首次健康响应 617 ms，首次检索时 4 份已完成、96 份仍在处理。启动后 1557 ms 观测到 100 份均可检索。40 次容器内 HTTP 请求 p50 为 9.05 ms，p95 为 27.77 ms。接手前未保存相同负载的生产容器峰值，不能作该项前后比较。
+
+### A 工作区文件
+
+含接手时已有的未提交实现与本次修改，不含工具个人目录。旧 GET /search 仍供扩展与批量管理使用。新增的管理端接口、权限和版本见技术方案、决策 D176 和 changeset。
+
+- `.changeset` 下的 `unified-search-d175.md`、`unified-search-web.md`、`snapshot-edge.md`
+- `.` 下的 `AGENTS.md`
+- `apps/e2e/tests` 下的 `extension.spec.ts`、`unified-search.spec.ts`
+- `apps/extension/entrypoints` 下的 `background.ts`
+- `apps/server` 下的 `package.json`
+- `apps/server/src` 下的 `app.ts`、`index.ts`
+- `apps/server/src/db` 下的 `migrate.ts`、`store.ts`
+- `apps/server/src/db/store` 下的 `bookmarks.ts`、`materials.ts`、`nav.ts`、`privacy.ts`、`search.ts`
+- `apps/server/src/jobs` 下的 `scheduler.ts`
+- `apps/server/src/routes` 下的 `search.ts`、`snapshots.ts`
+- `apps/server/src/services/search` 下的 `mhtml-text.ts`、`rank.ts`、`snapshot-index.ts`、`unified-search.ts`
+- `apps/server/src/views` 下的 `snapshot.ts`
+- `apps/server/test/search` 下的 `unified-search.test.ts`
+- `apps/web/src/components` 下的 `command-palette.tsx`、`layout.tsx`
+- `apps/web/src/lib/api` 下的 `resources.ts`、`types.ts`
+- `apps/web/src/lib/mock/handlers` 下的 `bookmarks.ts`
+- `apps/web/src/pages` 下的 `library.tsx`、`materials.tsx`
+- `docker` 下的 `Dockerfile`
+- `docs` 下的 `书签体验开发计划.md`、`产品.md`、`任务A-统一检索与结果直达.md`、`决策记录.md`、`技术方案.md`
+- `docs/功能设计文档` 下的 `05-页面快照.md`、`11-资料库.md`、`13-内容摘要与语义向量.md`、`16-管理台书签库.md`、`17-管理台框架与首页.md`、`20-隐私保护与出站守卫.md`、`22-后台任务与数据保留.md`
+- `packages/shared/src/domains/content` 下的 `search-like.ts`
+- `packages/shared/src` 下的 `index.ts`
+- `packages/shared/src/testing` 下的 `search-like.test.ts`
