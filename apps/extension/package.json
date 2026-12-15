@@ -6,8 +6,9 @@
         "dev": "wxt",
         "build": "wxt build",
         "zip": "wxt zip",
-        "compile": "tsc --noEmit",
-        "typecheck": "tsc --noEmit",
+        "compile": "wxt prepare && tsc --noEmit",
+        "typecheck": "wxt prepare && tsc --noEmit",
+        "postinstall": "wxt prepare",
         "test": "vitest run",
         "lint": "node ../../scripts/lint.mjs"
     },
