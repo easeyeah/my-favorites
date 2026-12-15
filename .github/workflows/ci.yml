@@ -61,7 +61,8 @@ jobs:
       - run: pnpm --filter @mf/extension build
       - run: pnpm --filter @mf/server build
       - run: pnpm --filter @mf/web build
-      - run: pnpm exec playwright install --with-deps msedge
+      # playwright 只在 @mf/e2e 依赖树，根目录 pnpm exec 找不到 CLI
+      - run: pnpm --filter @mf/e2e exec playwright install --with-deps msedge
       - run: pnpm --filter @mf/e2e test
 
   docker-smoke:
