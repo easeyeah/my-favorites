@@ -133,7 +133,7 @@ async function saveFromTab(
     tab: chrome.tabs.Tab | undefined,
     overrideUrl?: string,
     opts: { folderId?: string; note?: string; snapshot?: boolean; userChoice?: boolean; titleHint?: string } = {},
-): Promise<{ saved: boolean; bookmarkId?: string; folderName?: string } | null> {
+): Promise<{ saved: boolean; bookmarkId: string; isPrivate: boolean; folderName?: string } | null> {
     if (!tab?.id) return null
     const url = overrideUrl ?? tab.url
     if (!url || !/^https?:/.test(url)) return null
@@ -185,7 +185,7 @@ async function saveFromTab(
         }
     }
 
-    const created = await api<BookmarkDto & { suggest?: { folderPath?: string[] }; materialized?: boolean }>(
+    const created = await api<BookmarkDto & { is_private: number; suggest?: { folderPath?: string[] }; materialized?: boolean }>(
         '/bookmarks',
         {
             method: 'POST',
@@ -200,7 +200,6 @@ async function saveFromTab(
         },
     )
     void sendEvent('bookmark_saved')
-    lastSavedBookmarkId = created.id
 
     // A1-2 上传前二次校验：上传【前】判定（禁止"先上传，再由服务端补校验"）
     if (capture) {
@@ -241,10 +240,10 @@ async function saveFromTab(
 
     // 原型 02 变体 A：「同时保存页面快照」开关（默认开）；链接上下文不快照（当前页 ≠ 目标页）
     if (opts.snapshot && !isLinkContext) {
-        void snapshotById(tab, created.id).catch(() => undefined)
+        void snapshotById(tab, created.id, created.is_private !== 0).catch(() => console.warn('[snapshot] capture or upload failed'))
     }
 
-    return { saved: !created.duplicate, bookmarkId: created.id, folderName }
+    return { saved: !created.duplicate, bookmarkId: created.id, isPrivate: created.is_private !== 0, folderName }
 }
 
 interface InboxInfo {
@@ -304,8 +303,6 @@ function saveIntoInbox(url: string, title: string): Promise<BookmarkDto> {
     })
 }
 
-let lastSavedBookmarkId: string | null = null
-
 // D133：建议缓存逻辑在 lib/suggest-cache.ts（注入缝可单测）；此处只装配 browser/api 依赖。
 // '/bookmarks/suggest' 路径契约锁见 src/lib/suggest-contract.test.ts（读本文件）。
 const getSuggestCached = createSuggestCache({
@@ -324,48 +321,42 @@ const getSuggestCached = createSuggestCache({
     save: cache => browser.storage.local.set({ [SUGGEST_CACHE_KEY]: cache }),
 })
 
-/** 就地捕获当前标签页 MHTML（A4-3 base64 解码；隐私校验由调用方完成） */
-async function captureTabMhtml(tabId: number): Promise<ArrayBuffer | null> {
-    return new Promise<ArrayBuffer | null>(resolve => {
-        // wxt/browser shim 未实现 pageCapture，直接用 chrome 命名空间
-        const pageCapture = (
-            globalThis as unknown as {
-                chrome: {
-                    pageCapture: { captureMHTML: (opts: { tabId: number }, cb: (data?: string) => void) => void }
-                }
-            }
-        ).chrome.pageCapture
-        pageCapture.captureMHTML({ tabId }, (data?: string) => {
-            if (!data) return resolve(null)
-            // A4-3：Chrome/Edge captureMHTML 返回 base64 编码字符串（非原始 MHTML 文本）。
-            // 直接 new Blob([data]) 会把 base64 字符当 UTF-8 字节存 → 文件损坏。
-            // 正确路径：atob 解码为字节。若返回的已是明文 MHTML（未来规范变化），探测失败则按原文。
-            try {
-                const bin = atob(data)
-                const bytes = new Uint8Array(bin.length)
-                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-                const head = new TextDecoder('latin1').decode(bytes.slice(0, 200))
-                if (/content-type:\s*multipart|mime-version/i.test(head)) {
-                    resolve(bytes.buffer)
-                } else {
-                    // 解码后不像 MHTML → 原文可能是明文（旧实现兼容）
-                    resolve(new Blob([data]).arrayBuffer())
-                }
-            } catch {
-                resolve(new Blob([data]).arrayBuffer())
-            }
+// Edge 的 Blob 可能引用浏览器临时文件。回调内立即启动读取，不延迟到下一次任务。
+function captureTabMhtml(tabId: number): Promise<ArrayBuffer | null> {
+    return new Promise((resolve, reject) => {
+        chrome.pageCapture.saveAsMHTML({ tabId }, file => {
+            if (chrome.runtime.lastError) return reject(new Error('snapshot_capture_failed'))
+            if (!file?.size) return resolve(null)
+            file.arrayBuffer().then(resolve, reject)
         })
     })
 }
 
-/** 对已收藏书签就地快照（popup 快照开关 / 右键菜单） */
-async function snapshotById(tab: chrome.tabs.Tab | undefined, bookmarkId: string): Promise<boolean> {
-    if (!tab?.id) return false
-    // A1-2 快照前校验：隐私页面禁止 captureMHTML（读取行为本身就是敏感动作）
-    const snapDecision = await decidePrivacy('snapshot', tab.url ?? '')
-    if (!snapDecision.allowed) return false
-    const mhtml = await captureTabMhtml(tab.id)
-    if (!mhtml) return false
+// 仅对尚未上传时临时文件消失重拍一次。每次都重新判定隐私和当前页面。
+const SNAPSHOT_CAPTURE_ATTEMPTS = 2
+
+async function snapshotById(
+    tab: chrome.tabs.Tab | undefined,
+    bookmarkId: string,
+    isPrivateBookmark: boolean,
+): Promise<boolean> {
+    if (!tab?.id || !tab.url) return false
+    const { id, url } = tab
+    const allowed = async () =>
+        (await decidePrivacy('snapshot', url, { isPrivateBookmark })).allowed &&
+        (await chrome.tabs.get(id)).url === url
+    let mhtml: ArrayBuffer | null = null
+    for (let attempt = 1; attempt <= SNAPSHOT_CAPTURE_ATTEMPTS; attempt++) {
+        if (!(await allowed())) return false
+        try {
+            mhtml = await captureTabMhtml(id)
+            break
+        } catch (error) {
+            if (!(error instanceof DOMException && error.name === 'NotFoundError') ||
+                attempt === SNAPSHOT_CAPTURE_ATTEMPTS) throw error
+        }
+    }
+    if (!mhtml || !(await allowed())) return false
     const { uploadSnapshot, sendEvent: ev } = await import('../src/lib/api')
     await uploadSnapshot(bookmarkId, mhtml)
     void ev('snapshot_created')
@@ -377,22 +368,8 @@ async function snapshotCurrentTab(tab: chrome.tabs.Tab | undefined): Promise<{ o
     if (!tab?.id) return { ok: false }
     const save = await saveFromTab(tab)
     if (!save) return { ok: false }
-    // 收藏已存在（重复）时拿不到新建 id → 先按 URL 反查
-    let bookmarkId = save.bookmarkId ?? lastSavedBookmarkId
-    if (!bookmarkId && tab.url) {
-        // 按URL 精确查重（服务端索引命中，不拉列表遍历）
-        try {
-            const lookup = await api<{ found: boolean; bookmark?: { id: string } }>(
-                `/bookmarks/by-url?url=${encodeURIComponent(tab.url)}`,
-                {},
-            )
-            bookmarkId = lookup.found ? (lookup.bookmark?.id ?? null) : null
-        } catch {
-            bookmarkId = null
-        }
-    }
-    if (!bookmarkId) return { ok: false }
-    const ok = await snapshotById(tab, bookmarkId)
+    // 只接受本次收藏返回的身份，避免并发保存时串到其他书签。
+    const ok = await snapshotById(tab, save.bookmarkId, save.isPrivate)
     return { ok }
 }
 
@@ -654,7 +631,7 @@ export default defineBackground((): void => {
                 }
             })()
         } else if (info.menuItemId === MENU_SNAPSHOT_ID) {
-            void snapshotCurrentTab(tab)
+            void snapshotCurrentTab(tab).catch(() => console.warn('[snapshot] capture or upload failed'))
         } else if (info.menuItemId === MENU_MATERIAL_ID) {
             void (async () => {
                 try {

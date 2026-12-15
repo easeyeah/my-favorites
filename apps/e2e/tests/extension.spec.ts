@@ -55,6 +55,17 @@ test('扩展 newtab：原生式极简（D40）——搜索 + 最常访问', asyn
     await expect(page.getByPlaceholder(/搜索你的书签/)).toBeVisible()
     await expect(page.locator('footer', { hasText: 'my-favorites' })).toBeVisible()
     await expect(page.getByText('📁')).toHaveCount(0)
+    // D176 旧搜索仍向扩展提供纯书签数组，字面量百分号不能命中整库。
+    const input = page.getByPlaceholder(/搜索你的书签/)
+    await input.fill('MDN')
+    await input.press('Enter')
+    await expect(page.locator('section').getByText('MDN 文档', { exact: true })).toBeVisible()
+    await input.fill('%')
+    const response = page.waitForResponse(r => r.url().includes('/search?q=%25'))
+    await input.press('Enter')
+    expect((await (await response).json()).results).toEqual([])
+    await expect(page.locator('section').getByText('无结果', { exact: true })).toBeVisible()
+    await input.fill('')
     // 自定义面板可开（常用区数量 + 外部搜索引擎 + 小组件显隐）
     await page.getByTitle('自定义').click()
     await expect(page.getByText('自定义新标签页')).toBeVisible()
@@ -945,3 +956,40 @@ test('收纳盒兜底清扫（D57）：卡 pending 的条目被定时 alarm 自�
         .poll(classified, { timeout: 90_000, message: 'mf-inbox-sweep 定时兜底应把卡 pending 的条目分类' })
         .toBe(true)
 }, 150_000)
+
+test('D176 真实 Edge 捕获合成网页、检索并读取净化快照', async () => {
+    const control = await context.newPage()
+    const page = await context.newPage()
+    try {
+        await control.goto(`chrome-extension://${extensionId}/options.html`)
+        // 无登录 fixture 也必须装载本实例实际下发的完整隐私规则。
+        const rules = await (await fetch(BASE + '/api/v1/privacy/rules')).json()
+        expect(rules.patterns.length).toBeGreaterThan(0)
+        await control.evaluate(
+            ({ base, rules }) =>
+                chrome.storage.local.set({ ['privacyRules:' + base]: { instance: base, rules, syncedAt: Date.now() } }),
+            { base: BASE, rules },
+        )
+        const url = 'https://sample.example.org/article/176'
+        await page.route(url, r =>
+            r.fulfill({
+                contentType: 'text/html',
+                body: '<!DOCTYPE html><meta charset="UTF-8"><title>EdgeCapture</title><p>唯一快照词Edge176</p>',
+            }),
+        )
+        await page.goto(url)
+        await page.bringToFront()
+        const result = await control.evaluate(() => chrome.runtime.sendMessage({ type: 'snapshot-current' }))
+        expect(result).toMatchObject({ ok: true })
+        const read = async () =>
+            (await (await fetch(BASE + '/api/v1/search/unified?q=Edge176')).json()).results[0]?.targets.find(
+                (t: { type: string }) => t.type === 'snapshot',
+            )?.id
+        await expect.poll(read).toBeTruthy()
+        const view = await fetch(BASE + '/api/v1/snapshots/' + (await read()) + '/view')
+        expect(await view.text()).toContain('唯一快照词Edge176')
+    } finally {
+        await control.close()
+        await page.close()
+    }
+})
