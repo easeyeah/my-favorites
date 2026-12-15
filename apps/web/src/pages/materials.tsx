@@ -39,7 +39,8 @@ import { Input } from '@/components/ui/input'
 import { EmptyState, NumberedPagination, PageScroll, PageHeader, timeAgo, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
 import { useLiveRefresh } from '@/lib/live-refresh'
-import { fetchers, type MaterialCounts, type MaterialDismissedItem, type MaterialFacets, type MaterialRow } from '@/lib/api'
+import {usePrivateVisible} from '@/lib/use-private-visible'
+import { fetchers, type MaterialDetail, type MaterialCounts, type MaterialDismissedItem, type MaterialFacets, type MaterialRow } from '@/lib/api'
 import { categoryEmoji, tagEmoji } from '@/lib/tag-emoji'
 import { cn } from '@/lib/utils'
 
@@ -69,6 +70,8 @@ export function Materials() {
     const { cfg, modules } = useShell()
     // D92 深链：整理结果里的「查看资料分类」跳 #materials?category=一级/二级，进入即选中该分类
     const deepCategory = useRoute().params.get('category')
+    // D175：统一检索直达资料（不依赖当前列表页）
+    const deepMaterialId = useRoute().params.get('id')
     const [items, setItems] = useState<MaterialRow[]>([])
     const [counts, setCounts] = useState<MaterialCounts>({ total: 0, article: 0, video: 0, image: 0 })
     const [facets, setFacets] = useState<MaterialFacets | null>(null)
@@ -98,6 +101,29 @@ export function Materials() {
         setUncategorized(false)
         setPage(1)
     }, [deepCategory])
+
+    const privateVisible = usePrivateVisible()
+    const detailScope = useMemo(() => ({ cfg, deepMaterialId, privateVisible }), [cfg, deepMaterialId, privateVisible])
+    const [reading, setReading] = useState<{ scope: typeof detailScope; detail: MaterialDetail } | null>(null)
+    const detail = reading?.scope === detailScope ? reading.detail : null
+    useEffect(() => {
+        setReading(null)
+        if (!deepMaterialId) return
+        let cancelled = false
+        void fetchers
+            .materialDetail(cfg, deepMaterialId)
+            .then(row => {
+                if (cancelled) return
+                if (!privateVisible && row.is_private) throw Error()
+                setReading({ scope: detailScope, detail: row })
+            })
+            .catch(() => {
+                if (!cancelled) toast.err('资料不存在或无权查看，请重新搜索')
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [detailScope, cfg, deepMaterialId, privateVisible])
     const view = useMemo(
         () => ({ cfg, filter, q, catFilter, uncategorized, page }),
         [cfg, filter, q, catFilter, uncategorized, page],
@@ -786,6 +812,25 @@ export function Materials() {
             </div>
 
             {/* D158/D160 知识库导出弹窗：只选范围（唯一形态 = Markdown 压缩包；在线查看在行内「查看 Markdown」） */}
+            <Dialog
+                open={!!detail}
+                onOpenChange={open => {
+                    if (!open) {
+                        setReading(null)
+                        location.hash = '#materials'
+                    }
+                }}
+            >
+                <DialogContent className="sm:max-w-2xl">
+                    <DialogHeader>
+                        <DialogTitle className="break-words pr-5">{detail?.title}</DialogTitle>
+                        <DialogDescription>资料正文</DialogDescription>
+                    </DialogHeader>
+                    <article className="scroll-slim max-h-[65vh] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-7">
+                        {detail?.l2_text || detail?.l1_summary || '暂无正文'}
+                    </article>
+                </DialogContent>
+            </Dialog>
             <Dialog open={kbOpen} onOpenChange={setKbOpen}>
                 <DialogContent className="sm:max-w-md">
                     <DialogHeader>

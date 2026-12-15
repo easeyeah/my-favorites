@@ -121,6 +121,10 @@ export function Library() {
     const { cfg, refreshBadges, modules } = useShell()
     const { go } = useRoute()
     const routeQ = useRoute().params.get('q') ?? ''
+    // D175：统一检索定位目录（按 ID 展开祖先并选中，避免同名误跳）
+    const folderRoute = useRoute().params
+    const routeFolderId = folderRoute.get('folderId') ?? ''
+    const consumedRoute = useRef<typeof folderRoute | null>(null)
     // D143：bookmarklet / PWA 分享落在 #bookmarks?add=<url>&title=<t>（与 ?mock/?q 同一 hash query 口径）
     const addParam = useRoute().params.get('add') ?? ''
     const addTitleParam = useRoute().params.get('title') ?? ''
@@ -991,6 +995,19 @@ export function Library() {
         if (ancestors.length > 0) updateExpanded(new Set([...expanded, ...ancestors]))
         selectFolder(id)
     }
+
+    // D175：#bookmarks?folderId= 按 ID 展开祖先并选中（树加载后生效）
+    useEffect(() => {
+        if (!routeFolderId || tree.length === 0 || consumedRoute.current === folderRoute) return
+        consumedRoute.current = folderRoute
+        setStatusFilter('all')
+        if (!tree.some(f => f.id === routeFolderId)) {
+            toast.err('目录不存在或无权查看——请重新搜索')
+            return
+        }
+        revealFolder(routeFolderId)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [folderRoute, routeFolderId, tree])
 
     // D137③：归位记录簇抽 hook（D54 去向可见 + 可撤销；独立分页/加载/错误态）
     const { placedRows, placedPage, setPlacedPage, placedTotal, placedLoading, placedError, loadPlaced } =

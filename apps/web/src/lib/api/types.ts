@@ -610,3 +610,37 @@ export interface MaterialFacets {
     categories: Array<{ category: string; count: number }>
     tags: Array<{ tag: string; count: number }>
 }
+
+/** D175 统一检索结果 */
+export type UnifiedSearchType = 'bookmark' | 'material' | 'folder' | 'snapshot'
+
+export interface UnifiedSearchItem {
+    id: string
+    type: UnifiedSearchType
+    title: string
+    hitField: string
+    snippet: string
+    primary: { type: UnifiedSearchType; id: string }
+    targets: Array<{ type: UnifiedSearchType; id: string; createdAt?:string }>
+    url?: string
+    path?: string
+    isPrivate: boolean
+    sortAt: string
+}
+
+export interface UnifiedSearchResponse {
+    q: string
+    page: number
+    pageSize: number
+    total: number
+    mode: 'fulltext' | 'semantic' | 'hybrid'
+    index: {
+        pending: number
+        ready: number
+        failed: number
+        skipped: number
+        reasons?: string[]
+        status: 'idle' | 'indexing' | 'degraded'
+    }
+    results: UnifiedSearchItem[]
+}

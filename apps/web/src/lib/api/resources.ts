@@ -158,6 +158,25 @@ export const fetchers = {
             `/search?q=${encodeURIComponent(q)}${semantic ? '&semantic=1' : ''}`,
             { headers: privateHeaders(), signal },
         ),
+    /** D175：统一检索（书签/资料/目录/快照）；旧 /search 保留给书签库批量管理 */
+    searchBookmarkUrl: (cfg: AdminConfig, id: string) =>
+        api<{ url: string }>(cfg, `/search/bookmarks/${encodeURIComponent(id)}`, { headers: privateHeaders() }),
+    retrySnapshotIndex: (cfg: AdminConfig) =>
+        api<{ queued: number }>(cfg, '/search/snapshots/retry', { method: 'POST' }),
+    searchUnified: (
+        cfg: AdminConfig,
+        opts: { q: string; page?: number; pageSize?: number; semantic?: boolean; signal?: AbortSignal },
+    ) => {
+        const p = new URLSearchParams()
+        p.set('q', opts.q)
+        p.set('page', String(opts.page ?? 1))
+        p.set('pageSize', String(opts.pageSize ?? 10))
+        if (opts.semantic) p.set('semantic', '1')
+        return api<Types.UnifiedSearchResponse>(cfg, `/search/unified?${p}`, {
+            headers: privateHeaders(),
+            signal: opts.signal,
+        })
+    },
     versions: (cfg: AdminConfig, opts?: { limit?: number; offset?: number; signal?: AbortSignal }) =>
         api<{ versions: Types.VersionRow[]; total?: number }>(
             cfg,

@@ -66,6 +66,155 @@ interface BookmarkDetailLike {
         }
     }
 
+    // D176 统一检索演示，示例快照使用 mockBlob 净化页
+    if (method === 'POST' && path === '/search/snapshots/retry') return { queued: 0 }
+    if (method === 'GET' && path.startsWith('/search/bookmarks/')) {
+        const row = db.bookmarks.find(
+            b => b.id === seg[2] && !b.archived_into && (!b.is_private || privateVisibleIn(ctx)),
+        )
+        return row ? { url: row.url_raw } : undefined
+    }
+    if (method === 'GET' && path === '/search/unified') {
+        const qRaw = (ctx.query.get('q') ?? '').trim()
+        const q = qRaw.toLowerCase()
+        const page = Math.max(1, Number(ctx.query.get('page') ?? 1) || 1)
+        const pageSize = Math.min(50, Math.max(1, Number(ctx.query.get('pageSize') ?? 10) || 10))
+        if (!q) {
+            return {
+                q: qRaw,
+                page,
+                pageSize,
+                total: 0,
+                mode: 'fulltext',
+                index: { pending: 0, ready: 0, failed: 0, skipped: 0, status: 'idle' },
+                results: [],
+            }
+        }
+        type UItem = {
+            id: string
+            type: 'bookmark' | 'material' | 'folder' | 'snapshot'
+            title: string
+            hitField: string
+            snippet: string
+            primary: { type: 'bookmark' | 'material' | 'folder' | 'snapshot'; id: string }
+            targets: Array<{ type: 'bookmark' | 'material' | 'folder' | 'snapshot'; id: string }>
+            url?: string
+            path?: string
+            isPrivate: boolean
+            sortAt: string
+        }
+        const items: UItem[] = []
+        const paths = new Map<string, string>()
+        for (const folder of db.folders) {
+            const names: string[] = []
+            let f: typeof folder | undefined = folder
+            const seen = new Set<string>()
+            while (f && !seen.has(f.id)) {
+                seen.add(f.id)
+                names.unshift(f.name)
+                const parent: string | null = f.parent_id
+                f = db.folders.find(x => x.id === parent)
+            }
+            paths.set(folder.id, names.join(' / '))
+        }
+        const titleField = (title: string) =>
+            title.toLowerCase() === q
+                ? 'title_exact'
+                : title.toLowerCase().startsWith(q)
+                  ? 'title_prefix'
+                  : 'title_partial'
+        const demoSnapshot = '这是一份演示快照'
+        const sample = db.bookmarks.find(b => !b.is_private && !b.archived_into && b.status !== 'archived')
+        for (const b of db.bookmarks) {
+            if (b.archived_into || b.status === 'archived' || (b.is_private && !privateVisibleIn(ctx))) continue
+            const m = db.materials.find(x => x.bookmark_id === b.id && x.status !== 'dismissed')
+            const folder = paths.get(b.folder_id)
+            const summary = (b as BookmarkDetailLike).cache?.l1_summary
+            const fields = [
+                [titleField(b.title), b.title],
+                ['path', folder],
+                ['path', m?.category],
+                ['url', b.url_canonical],
+                ['description', b.description],
+                ['summary', summary],
+                ['body', m?.textLen ? '这是一段演示正文' : null],
+                ['snapshot', b === sample ? demoSnapshot : null],
+            ] as const
+            const match = fields.find(([, text]) => text?.toLowerCase().includes(q))
+            if (!match) continue
+            const bookmark = { type: 'bookmark', id: b.id } as const
+            const targets: UItem['targets'] = [bookmark]
+            if (folder) targets.push({ type: 'folder', id: b.folder_id })
+            if (m) targets.push({ type: 'material', id: m.id })
+            const snap = { type: 'snapshot', id: 'demo-01' } as const
+            if (b === sample && demoSnapshot.includes(q)) targets.push(snap)
+            const primary: UItem['primary'] =
+                match[0] === 'snapshot'
+                    ? snap
+                    : m && ((b as DemoBookmark).materialized ?? m.materialized)
+                      ? { type: 'material', id: m.id }
+                      : bookmark
+            items.push({
+                id: 'bm:' + b.id,
+                type: primary.type,
+                title: b.title,
+                hitField: match[0],
+                snippet: match[1] ?? '',
+                primary,
+                targets,
+                url: b.url_raw,
+                path: folder,
+                isPrivate: !!b.is_private,
+                sortAt: b.added_at,
+            })
+        }
+        for (const f of db.folders) {
+            const path = paths.get(f.id)!
+            if (!path.toLowerCase().includes(q)) continue
+            const primary = { type: 'folder', id: f.id } as const
+            items.push({
+                id: 'folder:' + f.id,
+                type: 'folder',
+                title: path,
+                hitField: f.name.toLowerCase().includes(q) ? titleField(f.name) : path.toLowerCase()===q?'title_exact':'path',
+                snippet: path,
+                primary,
+                targets: [primary],
+                path,
+                isPrivate: false,
+                sortAt: '',
+            })
+        }
+        const order = [
+            'title_exact',
+            'title_prefix',
+            'title_partial',
+            'path',
+            'url',
+            'description',
+            'summary',
+            'body',
+            'snapshot',
+        ]
+        items.sort(
+            (a, b) =>
+                order.indexOf(a.hitField) - order.indexOf(b.hitField) ||
+                b.sortAt.localeCompare(a.sortAt) ||
+                a.id.localeCompare(b.id),
+        )
+        const total = items.length
+        const start = (page - 1) * pageSize
+        return {
+            q: qRaw,
+            page,
+            pageSize,
+            total,
+            mode: 'fulltext',
+            index: { pending: 0, ready: 0, failed: 0, skipped: 0, status: 'idle' },
+            results: items.slice(start, start + pageSize),
+        }
+    }
+
     // ---------- 书签写操作 ----------
     if (method === 'PATCH' && seg[0] === 'bookmarks' && seg.length === 2) {
         const b = db.bookmarks.find(x => x.id === seg[1])

@@ -272,7 +272,7 @@ export function Shell({
                                 </span>
                             </div>
                             {/* V2 复审：页签独立横向滚动，「设置」常驻不被挤出——窄屏不再需要横滚整条导航找设置；
-                                「搜索 ⌘K」是桌面快捷键入口，窄屏隐藏（页面内已有搜索框） */}
+                                窄屏保留全局搜索图标 */}
                             <nav className="mt-3 flex items-center gap-1 pb-4">
                                 <div className="scroll-slim -mx-1 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1">
                                     {visibleNav.map(({ key, label, icon: Icon }) => navBtn(key, label, Icon))}
@@ -280,10 +280,10 @@ export function Shell({
                                 <button
                                     onClick={() => setPaletteOpen(true)}
                                     title="全局搜索（Ctrl/⌘+K）"
-                                    className="text-muted-foreground hover:bg-accent/60 hover:text-foreground mr-1 hidden items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors sm:flex"
+                                    className="text-muted-foreground hover:bg-accent/60 hover:text-foreground mr-1 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors"
                                 >
-                                    <Search className="size-3.5" /> 搜索
-                                    <kbd className="text-muted-foreground/60 rounded border px-1 text-[10px]">⌘K</kbd>
+                                    <Search className="size-3.5" /> <span className="hidden sm:inline">搜索</span>
+                                    <kbd className="text-muted-foreground/60 hidden sm:inline rounded border px-1 text-[10px]">⌘K</kbd>
                                 </button>
                                 {navBtn('settings', '设置', Settings)}
                             </nav>
