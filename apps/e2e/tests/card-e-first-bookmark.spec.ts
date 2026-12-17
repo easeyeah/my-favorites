@@ -2,7 +2,7 @@
  * Card E · 第一次收藏和找回（真服务端 AUTH fixture）+ 返工 E2–E4。
  */
 import { expect, test } from '@playwright/test'
-import { AUTH_BASE, FIXTURE_ADMIN, startAuthServer, stopServer } from './fixtures'
+import { AUTH_BASE, FIXTURE_ADMIN, createAuthUser, startAuthServer, stopServer } from './fixtures'
 
 test.beforeAll(async () => {
     await startAuthServer()
@@ -91,10 +91,7 @@ test.describe('Card E · 第一次收藏和找回', () => {
         const stamp = Date.now()
         const userB = `e4-bob-${stamp}`
         const passB = 'pass-e4-bob-123456'
-        const reg = await request.post(`${AUTH_BASE}/auth/register`, {
-            data: { username: userB, password: passB },
-        })
-        expect(reg.ok()).toBeTruthy()
+        await createAuthUser(userB, passB)
         const tokenA = await loginToken()
         const tokenB = await loginToken(userB, passB)
 

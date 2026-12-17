@@ -1,35 +1,93 @@
 import { groupDuplicateBookmarks } from '../duplicates'
 import { newId, now } from '../connection'
+import { currentUserId } from '../tenancy'
 import { type BookmarkRow, type LinkCheckTaskRow, type DuplicateSuggestion } from './rows'
 import type { Store } from '../store'
+import type { AuditMeta, AuditQuery, AuditRecord } from '../registry'
 
 export const maintenanceMethods = {
-    // ---------- 操作审计日志（D58：认证/令牌/配置/发布四类事件） ----------
+    // ---------- 操作审计日志（D58；D214 范围/操作者/归属主体/实例） ----------
     /**
      * 记一条审计事件。红线：detail 是一行人类可读摘要，
      * 绝不落密码/token 原值或摘要/apiKey——调用方负责脱敏。
-     * source = 客户端标识（IP 或 clientKey），单用户部署下用于追溯来源。
+     * source = 客户端标识（IP 或 clientKey）。
+     * D214 缺省 = personal（当前请求用户既是操作者也是归属主体）；需要实例/受限范围时显式传 meta。
      */
-    audit(this: Store, kind: string, detail: string, source?: string | null): void {
+    audit(this: Store, kind: string, detail: string, source?: string | null, meta: AuditMeta = {}): void {
+        const uid = currentUserId()
         this.db
-            .prepare('INSERT INTO audit_log (kind, detail, source, created_at) VALUES (?,?,?,?)')
-            .run(kind, detail.slice(0, 300), source?.slice(0, 100) ?? null, now())
+            .prepare(
+                `INSERT INTO audit_log
+           (kind, detail, source, created_at, scope, actor_user_id, subject_user_id, instance_id)
+         VALUES (?,?,?,?,?,?,?,?)`,
+            )
+            .run(
+                kind,
+                detail.slice(0, 300),
+                source?.slice(0, 100) ?? null,
+                now(),
+                meta.scope ?? 'personal',
+                meta.actorUserId === undefined ? uid : meta.actorUserId,
+                meta.subjectUserId === undefined ? uid : meta.subjectUserId,
+                meta.instanceId ?? this.auditInstanceId ?? null,
+            )
     },
 
-    listAudit(this: Store, 
-        limit = 100,
-    ): Array<{ id: number; kind: string; detail: string | null; source: string | null; created_at: string }> {
+    queryAudit(this: Store, q: AuditQuery): AuditRecord[] {
+        const clauses = [`scope IN (${q.scopes.map(() => '?').join(',')})`]
+        const args: string[] = [...q.scopes]
+        if (q.subjectUserId) {
+            clauses.push('subject_user_id = ?')
+            args.push(q.subjectUserId)
+        }
+        if (q.actorUserId) {
+            clauses.push('actor_user_id = ?')
+            args.push(q.actorUserId)
+        }
+        const limit = Math.min(Math.max(1, Math.trunc(q.limit ?? 25)), 2000)
+        const offset = Math.max(0, Math.trunc(q.offset ?? 0))
         return this.db
             .prepare(
-                'SELECT id, kind, detail, source, created_at FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?',
+                `SELECT id, kind, detail, source, created_at, scope, actor_user_id, subject_user_id, instance_id
+         FROM audit_log WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
             )
-            .all(Math.min(Math.max(1, Math.trunc(limit)), 2000)) as unknown as Array<{
-            id: number
-            kind: string
-            detail: string | null
-            source: string | null
-            created_at: string
-        }>
+            .all(...args, limit, offset) as unknown as AuditRecord[]
+    },
+
+    countAudit(this: Store, q: Pick<AuditQuery, 'scopes' | 'subjectUserId' | 'actorUserId'>): number {
+        const clauses = [`scope IN (${q.scopes.map(() => '?').join(',')})`]
+        const args: string[] = [...q.scopes]
+        if (q.subjectUserId) {
+            clauses.push('subject_user_id = ?')
+            args.push(q.subjectUserId)
+        }
+        if (q.actorUserId) {
+            clauses.push('actor_user_id = ?')
+            args.push(q.actorUserId)
+        }
+        const row = this.db
+            .prepare(`SELECT COUNT(*) AS c FROM audit_log WHERE ${clauses.join(' AND ')}`)
+            .get(...args) as { c: number }
+        return row.c
+    },
+
+    getAuditById(this: Store, id: number): AuditRecord | undefined {
+        return this.db
+            .prepare(
+                `SELECT id, kind, detail, source, created_at, scope, actor_user_id, subject_user_id, instance_id
+         FROM audit_log WHERE id = ?`,
+            )
+            .get(id) as AuditRecord | undefined
+    },
+
+    /** 兼容旧调用：按时间倒序返回（含全部范围；D214 起受控查询走 queryAudit/countAudit） */
+    listAudit(this: Store, limit = 100): AuditRecord[] {
+        return this.db
+            .prepare(
+                `SELECT id, kind, detail, source, created_at, scope, actor_user_id, subject_user_id, instance_id
+         FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?`,
+            )
+            .all(Math.min(Math.max(1, Math.trunc(limit)), 2000)) as unknown as AuditRecord[]
     },
 
     /**
@@ -48,6 +106,14 @@ export const maintenanceMethods = {
         audit: number
         rejects: number
         aiUsage: number
+        analytics: {
+            events: number
+            placements: number
+            searchSessions: number
+            bookmarkOpens: number
+            anonymousClicks: number
+            rollups: number
+        }
     } {
         const count = (sql: string, ...args: Array<string | number>): number => {
             const r = this.db.prepare(sql).run(...args)
@@ -68,6 +134,8 @@ export const maintenanceMethods = {
         } catch {
             aiUsage = 0
         }
+        // D213：分析原始事件 90 天（裁剪前先结算入日汇总）、关联键/会话到期清理、日汇总 13 个月
+        const analytics = this.pruneAnalytics()
         return {
             changes: count('DELETE FROM changes WHERE created_at < ?', daysAgo(14)),
             events: count('DELETE FROM events WHERE created_at < ?', daysAgo(90)),
@@ -76,6 +144,7 @@ export const maintenanceMethods = {
             rejects: count('DELETE FROM llm_reject_cache WHERE created_at < ?', daysAgo(90)),
             audit: count('DELETE FROM audit_log WHERE id <= (SELECT MAX(id) - 1000 FROM audit_log)'),
             aiUsage,
+            analytics,
         }
     },
 

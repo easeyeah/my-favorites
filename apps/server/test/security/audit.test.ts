@@ -30,8 +30,8 @@ interface AuditRow {
     created_at: string
 }
 
-async function auditRows(e: TestEnv, token?: string): Promise<AuditRow[]> {
-    const res = await e.app.request('/api/v1/audit?limit=500', {
+async function auditRows(e: TestEnv, token?: string, scope?: string): Promise<AuditRow[]> {
+    const res = await e.app.request(`/api/v1/audit?limit=500${scope ? `&scope=${scope}` : ''}`, {
         headers: token ? { authorization: `Bearer ${token}` } : {},
     })
     expect(res.status).toBe(200)
@@ -64,15 +64,19 @@ describe('D58 认证审计（env 密码模式）', () => {
         expect(ok.status).toBe(200)
         const { token } = (await ok.json()) as { token: string }
 
-        const rows = await auditRows(env, token)
-        const failed = rows.find(r => r.kind === 'auth.failed')
-        expect(failed).toBeDefined()
-        expect(failed!.detail).toContain('登录失败')
-        expect(failed!.detail).not.toContain(wrong) // 红线：密码绝不落日志
-        expect(failed!.source).not.toBeNull()
-        const login = rows.find(r => r.kind === 'auth.login')
+        // D218：成功登录进个人记录；匿名失败进受限审计（用户 API 不可读，查主库）
+        const personal = await auditRows(env, token)
+        const login = personal.find(r => r.kind === 'auth.login')
         expect(login).toBeDefined()
         expect(login!.detail).toContain('web-admin')
+        expect((await env.app.request('/api/v1/audit?scope=restricted', { headers: { authorization: `Bearer ${token}` } })).status).toBe(410)
+        const failed = env.registry
+            .queryAudit({ scopes: ['restricted'], limit: 50, offset: 0 })
+            .find(r => r.kind === 'auth.failed')
+        expect(failed).toBeDefined()
+        expect(failed!.detail).toContain('登录失败')
+        expect(failed!.detail).not.toContain(wrong)
+        expect(failed!.source).not.toBeNull()
     })
 
     it('限速触发入审计（auth.rate_limited）', async () => {
@@ -110,15 +114,16 @@ describe('D58 令牌与配置审计', () => {
         expect((await env.app.request('/api/v1/auth/tokens/revoke-others', { method: 'POST' })).status).toBe(401)
     })
 
-    it('分页不遗漏超过 500 条的记录，同时间同内容事件不误去重', async () => {
+    it('个人审计分页不遗漏超过 500 条；实例/受限 scope 已拆除', async () => {
         env = makeEnv()
+        const uid = 'self'
         const insert = env.store.db.prepare(
-            "INSERT INTO audit_log (kind, detail, source, created_at) VALUES ('auth.failed', '重复登录失败', null, ?)",
+            "INSERT INTO audit_log (kind, detail, source, created_at, scope, subject_user_id) VALUES ('auth.failed', '重复登录失败', null, ?, 'personal', ?)",
         )
-        for (let i = 0; i < 537; i++) insert.run('2026-11-23T00:00:00.000Z')
+        for (let i = 0; i < 537; i++) insert.run('2026-11-23T00:00:00.000Z', uid)
         const ids = new Set<string>()
         for (let page = 1; page <= 22; page++) {
-            const res = await env.app.request(`/api/v1/audit?page=${page}&limit=25`)
+            const res = await env.app.request(`/api/v1/audit?scope=personal&page=${page}&limit=25`)
             const body = (await res.json()) as {
                 events: Array<AuditRow & { eventId: string }>
                 total: number
@@ -132,31 +137,22 @@ describe('D58 令牌与配置审计', () => {
             body.events.forEach(e => ids.add(e.eventId))
         }
         expect(ids.size).toBe(537)
-        const invalid = (await (await env.app.request('/api/v1/audit?page=Infinity&limit=-1')).json()) as {
+        expect((await env.app.request('/api/v1/audit?scope=restricted')).status).toBe(410)
+        const last = (await (await env.app.request('/api/v1/audit?scope=personal&page=9999&limit=25')).json()) as {
             page: number
-            pageSize: number
         }
-        expect(invalid).toMatchObject({ page: 1, pageSize: 25 })
-        const last = (await (await env.app.request('/api/v1/audit?page=9999&limit=25')).json()) as { page: number }
         expect(last.page).toBe(22)
     })
 
-    it('注册策略未变化不记重复日志，实际变化有明确摘要', async () => {
+    it('D218：系统管理 API 已拆除（410）', async () => {
         env = makeEnv()
-        const initial = env.registry.registrationOpen()
-        const update = (registrationOpen: boolean) =>
-            env.app.request('/api/v1/admin/system', {
-                method: 'PATCH',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ registrationOpen }),
-            })
-        expect((await update(initial)).status).toBe(200)
-        expect(env.store.listAudit()).toHaveLength(0)
-        expect((await update(!initial)).status).toBe(200)
-        expect((await update(!initial)).status).toBe(200)
-        expect(env.store.listAudit()).toMatchObject([
-            { kind: 'system.registration_changed', detail: initial ? '关闭公开注册' : '开放公开注册' },
-        ])
+        const res = await env.app.request('/api/v1/admin/system', {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ registrationOpen: true }),
+        })
+        expect(res.status).toBe(410)
+        expect(((await res.json()) as { error: string }).error).toBe('instance_management_gone')
     })
 
     it('撤销令牌入审计（列表 ID 与 logout 两路）', async () => {

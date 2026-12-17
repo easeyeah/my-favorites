@@ -159,6 +159,7 @@ describe('快照（F2.4 + DEV-02 旧直读封堵）', () => {
         expect(legacy.status).toBe(410)
 
         // 埋点计数（snapshot_created 属于扩展上报，此处仅验证接口可用）
+        env.store.setAnalyticsConsent(true)
         const summary = (await (await env.app.request('/api/v1/analytics/summary')).json()) as Record<string, number>
         expect(summary).toHaveProperty('snapshot_created', 0)
     })
@@ -167,6 +168,7 @@ describe('快照（F2.4 + DEV-02 旧直读封堵）', () => {
 describe('埋点与 stats', () => {
     it('批量上报与汇总', async () => {
         env = makeEnv()
+        env.store.setAnalyticsConsent(true)
         await env.app.request('/api/v1/analytics/events', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },

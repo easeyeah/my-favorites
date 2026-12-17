@@ -1,3 +1,4 @@
+import { driveSync } from './sync-driver'
 /** 扩展浏览器功能测试：SW 存活、newtab 导航渲染、popup UI、书签入库
  *  浏览器：本机 Microsoft Edge（首发目标浏览器，无需下载 chromium） */
 import { expect, test } from '@playwright/test'
@@ -47,9 +48,9 @@ test.afterAll(async () => {
     stopServer()
 })
 
-test('扩展 newtab：原生式极简（D40）——统一检索 + 最常访问', async () => {
+test('起始页：原生式极简（D40）——统一检索 + 最常访问', async () => {
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/newtab.html`)
+    await page.goto(`${BASE}/newtab.html`)
     // D40 = 原生式极简：品牌头 + 搜索框；不再渲染全量书签分组
     await expect(page.locator('h1', { hasText: 'my-favorites' })).toBeVisible({ timeout: 10_000 })
     await expect(page.getByPlaceholder(/搜索书签、资料与目录/)).toBeVisible()
@@ -85,9 +86,9 @@ test('扩展 newtab：原生式极简（D40）——统一检索 + 最常访问'
     await page.close()
 })
 
-test('扩展 newtab：键盘直达与切换账号清结果（任务书 F）', async () => {
+test('起始页：键盘直达与切换账号清结果（任务书 F）', async () => {
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/newtab.html`)
+    await page.goto(`${BASE}/newtab.html`)
     const input = page.getByPlaceholder(/搜索书签、资料与目录/)
     await expect(input).toBeFocused()
     const res = page.waitForResponse(r => r.url().includes('/search/unified?'))
@@ -99,16 +100,19 @@ test('扩展 newtab：键盘直达与切换账号清结果（任务书 F）', as
     await expect(input).toHaveValue('')
     await expect(page.getByTestId('ntp-search-results')).toHaveCount(0)
     // 清令牌模拟退出：结果世代作废，常用区走重试路径
-    await page.evaluate(async () => {
-        await chrome.storage.local.remove('token')
-    })
-    await page.waitForTimeout(300)
+    const other = await context.newPage()
+    await other.goto(BASE + '/healthz')
+    await input.fill('旧身份')
+    await other.evaluate(() => localStorage.setItem('mf-admin-token', 'temporary'))
+    await expect(input).toHaveValue('')
+    await other.evaluate(() => localStorage.removeItem('mf-admin-token'))
+    await other.close()
     await page.close()
 })
 
-test('扩展 newtab：小组件（D41）——只有显示/隐藏，黄历离线渲染', async () => {
+test('起始页：小组件（D41）——只有显示/隐藏，黄历离线渲染', async () => {
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/newtab.html`)
+    await page.goto(`${BASE}/newtab.html`)
     await expect(page.locator('h1', { hasText: 'my-favorites' })).toBeVisible({ timeout: 10_000 })
     // 出厂全关（保 D40「安静」承诺）：页面上不存在任何组件字层
     await expect(page.getByTestId('widget-almanac')).toHaveCount(0)
@@ -136,10 +140,10 @@ test('扩展 newtab：小组件（D41）——只有显示/隐藏，黄历离线
 test('扩展 popup：单面化——页面信息 + 底部唯一主按钮，无页签（2026-11-20 用户拍板，替代 ptabs 标签制）', async () => {
     const page = await context.newPage()
     await page.goto(`chrome-extension://${extensionId}/popup.html`)
-    await expect(page.locator('h1')).toHaveText('my-favorites')
+    await expect(page.locator('h1')).toHaveText('连接你的书签库')
     await expect(page.getByRole('tab')).toHaveCount(0)
-    // 底部固定按钮：headless 直开（无活动标签页）时为「此页不支持」置灰态；真实 http 页为收藏主操作
-    await expect(page.getByRole('button', { name: /收藏/ })).toBeVisible()
+    // 未连接时只显示服务入口，收藏交互由 popup-compact 覆盖。
+    await expect(page.getByRole('button', { name: /保存并前往管理台/ })).toBeVisible()
     await page.close()
 })
 
@@ -219,11 +223,9 @@ test('双向同步（D46）：开关对齐 + 两侧增删收敛并保留浏览�
 
     // ② 开总开关 → 全量对齐
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
-    await expect(page.locator('#sync-status-line')).toBeVisible()
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
     await page.waitForTimeout(800)
-    await page.locator('#sync-master').check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    await driveSync(page,'on')
 
     // 浏览器→库：S1 入库；库→浏览器：seed 的 GitHub 主页出现在浏览器
     // D55 防复发：对齐绝不把浏览器虚拟顶层（收藏夹栏/书签栏…）当用户目录复制进库/浏览器
@@ -308,7 +310,7 @@ test('双向同步（D46）：开关对齐 + 两侧增删收敛并保留浏览�
     expect(titles.filter(t => t === 'S1' || t === 'S1b')).toEqual(['S1', 'S1b'])
 
     // 收尾：关掉同步，避免影响同 worker 后续用例
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(500)
     await page.close()
 }, 240_000)
@@ -322,9 +324,8 @@ test('动作即同步（D50）：管理台改动零手动收敛到浏览器', as
     const url = `https://d50-e2e-${tag}.test/auto`
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
-    await page.locator('#sync-master').check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
+    await driveSync(page,'on')
 
     // 只写库，不发 sync-now、不碰浏览器——纯靠推送/告警收敛
     await fetch(`${BASE}/api/v1/bookmarks`, {
@@ -347,7 +348,7 @@ test('动作即同步（D50）：管理台改动零手动收敛到浏览器', as
         )
         .toBe(true)
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(500)
     await page.close()
 }, 240_000)
@@ -363,7 +364,7 @@ test('收纳盒不参与同步（D51/D78）：对齐后书签栏仅一个 📥 �
 
     // 浏览器侧建收纳盒（走正规管线：setup-inbox 幂等）
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
     const inboxInfo = (await page.evaluate(
         () =>
             new Promise<{ serverId: string; extId: string }>(res =>
@@ -380,10 +381,8 @@ test('收纳盒不参与同步（D51/D78）：对齐后书签栏仅一个 📥 �
     })
 
     // 开总开关触发全量对齐（若上个用例已开，先关再开保证走 align）
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
 
     // 断言 1：书签栏根下「📥 收纳盒」有且只有一个
     const inboxCount = await sw.evaluate(
@@ -407,7 +406,7 @@ test('收纳盒不参与同步（D51/D78）：对齐后书签栏仅一个 📥 �
     expect(parents.length).toBe(1)
     expect(parents[0]).toBe(inboxInfo.extId) // 在投递口内，而非普通目录
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(500)
     await page.close()
 }, 240_000)
@@ -428,11 +427,9 @@ test('浏览器删除自动同步到库（D53）：零手动，事件驱动', as
     }, url)
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
 
     const libHas = async () => {
         const r = (await (await fetch(`${BASE}/api/v1/bookmarks/by-url?url=${encodeURIComponent(url)}`)).json()) as {
@@ -448,7 +445,7 @@ test('浏览器删除自动同步到库（D53）：零手动，事件驱动', as
         .poll(libHas, { timeout: 100_000, message: 'onRemoved → 8s 防抖 tick 应把删除推到库（兜底 1min 告警）' })
         .toBe(false)
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(400)
     await page.close()
 }, 240_000)
@@ -480,11 +477,9 @@ test('浏览器删嵌套目录（D56 复现 B）：父子目录都应消失', as
     )
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
     expect(await libFolderByName(parent)).not.toBeNull()
     expect(await libFolderByName(child)).not.toBeNull()
 
@@ -497,7 +492,7 @@ test('浏览器删嵌套目录（D56 复现 B）：父子目录都应消失', as
     expect(pAfter).toBeNull()
     expect(cAfter).toBeNull()
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(400)
     await page.close()
 }, 240_000)
@@ -533,11 +528,9 @@ test('浏览器删目录同步（D56 复现）：目录+子书签都应从库消
     )
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
 
     const libFolder = await libFolderByName(fname)
     expect(libFolder).not.toBeNull()
@@ -554,7 +547,7 @@ test('浏览器删目录同步（D56 复现）：目录+子书签都应从库消
     console.log('[D56] after delete: folder=', afterFolder?.id ?? 'GONE', 'bookmarksLeft=', stillThere)
     expect(afterFolder).toBeNull()
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(400)
     await page.close()
 }, 240_000)
@@ -589,11 +582,9 @@ test('浏览器删大目录（D56 复现 C）：目录级删除不受书签保�
     )
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
     const libFolder = await libFolderByName(fname)
     expect(libFolder).not.toBeNull()
 
@@ -604,7 +595,7 @@ test('浏览器删大目录（D56 复现 C）：目录级删除不受书签保�
     expect(guard).toBeUndefined() // 目录级删除不应挂保险丝
     expect(await libFolderByName(fname)).toBeNull()
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(400)
     await page.close()
 }, 240_000)
@@ -627,11 +618,9 @@ test('浏览器删对齐后新建目录（D75 回归）：库目录+子书签应
     }
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
 
     // ★ 对齐「之后」建目录 + 书签（用户动作）→ 事件 tick 推入库
     const folderId = await sw.evaluate(
@@ -663,7 +652,7 @@ test('浏览器删对齐后新建目录（D75 回归）：库目录+子书签应
     }
     expect(after).toBeNull()
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(400)
     await page.close()
 }, 240_000)
@@ -691,7 +680,7 @@ test('收纳盒入口双向收敛（D78）：管理台移入盒浏览器跟随�
     }
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
     const inbox = (await page.evaluate(
         () =>
             new Promise<{ serverId: string; extId: string }>(res =>
@@ -699,10 +688,8 @@ test('收纳盒入口双向收敛（D78）：管理台移入盒浏览器跟随�
             ),
     )) as { serverId: string; extId: string }
     expect(inbox.extId).toBeTruthy()
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
 
     // 两条浏览器书签（栏根）→ 同步入库
     const nodeIds = await sw.evaluate(
@@ -762,7 +749,7 @@ test('收纳盒入口双向收敛（D78）：管理台移入盒浏览器跟随�
     )
     expect(bInSlot).toBe(true) // 节点未被弹回（无 LLM → 留盒待分类，两侧一致）
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(400)
     await page.close()
 }, 240_000)
@@ -783,11 +770,9 @@ test('重开同步不复活关闭期间删除的目录（D79）', async () => {
     }
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
 
     // 建目录+书签 → 入库入基线
     const folderId = await sw.evaluate(
@@ -808,13 +793,12 @@ test('重开同步不复活关闭期间删除的目录（D79）', async () => {
     await page.waitForTimeout(1500)
 
     // 关闭同步 → 浏览器删目录（关闭期间引擎不工作）
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await sw.evaluate((id: string) => chrome.bookmarks.removeTree(id), folderId)
 
     // 重开 → 旧实现 align 复活目录；D79 先 tick 收敛删除
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启', { timeout: 90_000 })
+    await driveSync(page,'on')
     let after: { id: string } | null = libFolder
     for (let t = 0; t < 20 && after; t++) {
         await page.waitForTimeout(1500)
@@ -830,7 +814,7 @@ test('重开同步不复活关闭期间删除的目录（D79）', async () => {
     )
     expect(browserGone).toBe(true) // 浏览器侧也没有被 align 重建
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(400)
     await page.close()
 }, 240_000)
@@ -843,17 +827,15 @@ test('浏览器删盒内待分类条目即取消（D79）：库不残留、节�
     const url = `https://d79-cancel-${tag}.example.com/`
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
     const inbox = (await page.evaluate(
         () =>
             new Promise<{ serverId: string; extId: string }>(res =>
                 chrome.runtime.sendMessage({ type: 'setup-inbox' }, res),
             ),
     )) as { serverId: string; extId: string }
-    const master = page.locator('#sync-master')
-    if (await master.isChecked()) await master.uncheck()
-    await master.check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启并完成全量对齐', { timeout: 90_000 })
+    if ((await driveSync(page,'status')).on) await driveSync(page,'off')
+    await driveSync(page,'on')
 
     // 丢入投递口 → 库内盒中条目（无 LLM → 留 pending）
     const nodeId = await sw.evaluate(
@@ -893,7 +875,7 @@ test('浏览器删盒内待分类条目即取消（D79）：库不残留、节�
     )
     expect(revived).toBe(0)
 
-    await master.uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(400)
     await page.close()
 }, 240_000)
@@ -908,7 +890,7 @@ test('收纳盒自动分类（D57）：丢入后零手动归位到类目目录',
     const url = `https://github.com/d57-inbox-${tag}/repo`
 
     const page = await context.newPage()
-    await page.goto(`chrome-extension://${extensionId}/options.html`)
+    await page.goto(`chrome-extension://${extensionId}/popup.html`)
     // 建收纳盒（浏览器投递口 + 服务端目录），拿 extId/serverId
     const inbox = (await page.evaluate(
         () =>
@@ -993,7 +975,7 @@ test('D176 真实 Edge 捕获合成网页、检索并读取净化快照', async 
     const control = await context.newPage()
     const page = await context.newPage()
     try {
-        await control.goto(`chrome-extension://${extensionId}/options.html`)
+        await control.goto(`chrome-extension://${extensionId}/popup.html`)
         // 无登录 fixture 也必须装载本实例实际下发的完整隐私规则。
         const rules = await (await fetch(BASE + '/api/v1/privacy/rules')).json()
         expect(rules.patterns.length).toBeGreaterThan(0)

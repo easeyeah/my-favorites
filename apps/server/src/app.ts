@@ -3,6 +3,7 @@
  * buildApp 注入依赖便于测试（app.request 直调）。路由实现全部在 ./routes/，
  * 本文件只保留对全部路由生效的中间件与 /healthz。
  */
+import { withImportScope } from './deployment/import-trial'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { bodyLimit } from 'hono/body-limit'
@@ -11,6 +12,7 @@ import { SERVER_VERSION } from './version'
 import type { Store } from './db/store'
 import type { Registry } from './db/registry'
 import type { UserDbManager } from './db/tenancy'
+import { currentUserId } from './db/tenancy'
 import type { Pipeline } from './services/pipeline'
 import type { OrganizeService } from './services/organize/organize'
 import type { OrganizeTaskService } from './services/organize/organize-task'
@@ -18,13 +20,19 @@ import type { SemanticService } from './services/embedding/semantic'
 import type { MaintenanceService } from './services/maintenance/maintenance'
 import type { LinkCheckTaskService } from './services/maintenance/links-task'
 import { isProductionLike, mountSecurity, setupRequired } from './security/security'
+import { authEnabled } from './security/auth'
 import type { FetchGuardConfig } from './security/fetch-guard'
 import { createRouteContext } from './routes/context'
+import { entitlementJson } from './deployment/guards'
+import type { RuntimeDeployment } from './deployment/runtime'
+import { mountAccount } from './routes/account'
+import { mountInternalOps } from './routes/internal-ops'
 import type { MiddlewareHandler } from 'hono'
 import { mountAdmin } from './routes/admin'
 import { mountImportExport } from './routes/import-export'
 import { mountBrowserReimport } from './routes/browser-reimport'
 import { libraryWriteError, libraryWriteGuard } from './security/library-write-guard'
+import { trackOperationFinished } from './services/analytics'
 import { mountBookmarks } from './routes/bookmarks'
 import { mountSearch } from './routes/search'
 import { mountInbox } from './routes/inbox'
@@ -40,6 +48,7 @@ import { mountMaintenance } from './routes/maintenance'
 import { mountSettings } from './routes/settings'
 import { mountSensitive } from './routes/sensitive'
 import { mountStats } from './routes/stats'
+import { mountAnalytics } from './routes/analytics'
 import { mountAudit } from './routes/audit'
 import { mountAuth } from './routes/auth'
 import { mountStatic } from './routes/static'
@@ -68,12 +77,32 @@ export interface AppDeps {
     userDbs?: UserDbManager
     /** 网络守卫配置（favicon 等出站抓取用）；缺省按环境变量推断，测试可注入回环放行 */
     guardConfig?: FetchGuardConfig
+    /** D214 运行时部署（形态/身份/策略/权益）；缺省按数据卷身份装配 selfhosted */
+    deployment?: RuntimeDeployment
 }
 
 /**
  * D127：基线安全响应头。管理台/API/公开导航站同源；CSP 允许内联样式与脚本
  * （导航站模板与快照查看器含内联样式），但禁止外部脚本与 frame 嵌入。
  */
+/** D213：API 路径 → 受控路由模板（只用于稳定性统计，绝不记录查询串/URL/自由文本） */
+function routeTemplateOf(p: string): import('@mf/shared').AnalyticsRouteTemplate | null {
+    if (p === '/api/v1/bookmarks' || p === '/api/v1/bookmarks/batch-move') return '/api/v1/bookmarks'
+    if (/^\/api\/v1\/bookmarks\/[^/]+$/.test(p)) return '/api/v1/bookmarks/:id'
+    if (/^\/api\/v1\/bookmarks\/[^/]+\/click$/.test(p)) return '/api/v1/bookmarks/:id/click'
+    if (p === '/api/v1/organize/sessions') return '/api/v1/organize/sessions'
+    if (p === '/api/v1/organize/tasks') return '/api/v1/organize/tasks'
+    if (/^\/api\/v1\/organize\/rollback\/[^/]+$/.test(p)) return '/api/v1/organize/rollback/:id'
+    if (p === '/api/v1/search/unified') return '/api/v1/search/unified'
+    if (p === '/api/v1/inbox/process') return '/api/v1/inbox/process'
+    if (p === '/api/v1/snapshots') return '/api/v1/snapshots'
+    if (/^\/api\/v1\/snapshots\/[^/]+\/view$/.test(p)) return '/api/v1/snapshots/:id/view'
+    if (p === '/api/v1/sync/apply') return '/api/v1/sync/apply'
+    if (p.startsWith('/api/v1/import') || p.startsWith('/api/v1/bookmarks/ingest')) return '/api/v1/import'
+    if (p.startsWith('/api/v1/nav/sites') || p === '/api/v1/nav/publish') return '/api/v1/nav/sites'
+    return null
+}
+
 const baselineHeaders: MiddlewareHandler = async (c, next) => {
     await next()
     c.header('x-content-type-options', 'nosniff')
@@ -151,10 +180,41 @@ export function buildApp(deps: AppDeps): Hono {
         }),
     )
 
-    // ---------- 鉴权（F6.2 + A4-1 + DEV-05 + D68 统一） ----------
-    // 注册/用户名登录对一切部署形态开放（root 级公开路由）；令牌即请求上下文。
-    // setup 门槛仅在「生产语义 + 无管理员 + 无任何注册用户」时拦截（首部署可 setup 或 register 二选一）。
-    mountSecurity(api, registry, adminPassword)
+    // ---------- 鉴权（F6.2 + A4-1 + DEV-05 + D68 统一 + D214 部署形态） ----------
+    // 自建：首启 setup 门槛（生产语义 + 无管理员 + 无注册用户）；官方云：一律令牌门槛。
+    mountSecurity(api, registry, adminPassword, { kind: ctx.deployment.kind })
+    // D213 稳定性：API 路由模板与错误码/耗时（只记录受控模板；分析接口自身不记，避免反馈循环）
+    api.use('*', async (c, next) => {
+        const start = Date.now()
+        await next()
+        const p = c.req.path
+        if (!p.startsWith('/api/v1/analytics')) {
+            const tpl = routeTemplateOf(p)
+            if (tpl) {
+                const status = c.res?.status ?? 500
+                const errCode =
+                    status === 401
+                        ? 'unauthorized'
+                        : status === 403
+                          ? 'forbidden'
+                          : status === 404
+                            ? 'not_found'
+                            : status === 409
+                              ? 'conflict'
+                              : status === 429
+                                ? 'rate_limited'
+                                : status >= 500
+                                  ? 'server_error'
+                                  : status >= 400
+                                    ? 'invalid'
+                                    : undefined
+                trackOperationFinished(ctx.store, 'api', Date.now() - start, status < 400, {
+                    routeTemplate: tpl,
+                    ...(errCode ? { errorCode: errCode } : {}),
+                })
+            }
+        }
+    })
     api.use('*', libraryWriteGuard(ctx.store, () => ctx.browserReimport.recover()))
     // D127：服务端感知能力模块开关（随账号 prefs 落库）。关闭只拒绝该能力入口，数据与公开页保留。
     // D158：kbexport（知识库导出）接入同一汇聚点——新模块门控进这里，不另起灶台。
@@ -171,6 +231,28 @@ export function buildApp(deps: AppDeps): Hono {
             return c.json({ error: 'module_disabled', module: 'kbexport' }, 404)
         }
         return next()
+    })
+    // D214 云端权益写入闸：只拦受限写操作；查看/导出/账号安全/自建恒放行。
+    // 具体配额（书签/快照/导航站）与官方 AI 预留在实际消耗点校验。
+    api.use('*', async (c, next) => {
+        if (ctx.deployment.kind !== 'cloud') return next()
+        const method = c.req.method.toUpperCase()
+        const p = c.req.path
+        if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && p !== '/api/v1/materials/scan/stream') return next()
+        // MCP 查询也使用 POST。写工具在协议分发处单独校验。
+        if (p === '/api/v1/mcp') return next()
+        if (
+            p.startsWith('/api/v1/auth/') ||
+            p.startsWith('/api/v1/account/') ||
+            p.startsWith('/api/v1/analytics') ||
+            p.startsWith('/api/v1/devices/') ||
+            /^\/api\/v1\/browser\/ops\/[^/]+\/result$/.test(p)
+        ) {
+            return next()
+        }
+        const decision = await ctx.entitlements.checkWrite(currentUserId(), `${method} ${p}`)
+        if (!decision.allowed && decision.failure) return entitlementJson(c, decision.failure)
+        return ctx.entitlements.kind === 'cloud' ? withImportScope(currentUserId(), p, next) : next()
     })
 
     // ---------- 业务路由（实现见 ./routes/；挂载顺序不影响匹配——各资源前缀互不遮蔽，
@@ -193,7 +275,9 @@ export function buildApp(deps: AppDeps): Hono {
     mountSettings(api, ctx)
     mountSensitive(api, ctx)
     mountStats(api, ctx)
+    mountAnalytics(api, ctx)
     mountAudit(api, ctx)
+    mountAccount(api, ctx)
     mountLearning(api, ctx)
 
     // ---------- 根级路由：健康检查 / 登录注册 / 管理台静态托管 / 公开导航站 ----------
@@ -208,18 +292,23 @@ export function buildApp(deps: AppDeps): Hono {
             onError: c => c.json({ error: 'payload_too_large', hint: '认证请求超过 64KB 上限' }, 413),
         }),
     )
-    root.get('/healthz', c =>
-        c.json({
+    root.get('/healthz', c => {
+        const registrationOpen = ctx.policy.registrationOpen(registry)
+        const canSetup =
+            ctx.policy.isSelfhosted && !authEnabled(adminPassword) && setupRequired(registry)
+        return c.json({
             ok: true,
             form: process.env.MF_FORM ?? 'self-hosted',
             version: SERVER_VERSION,
-            // D73：所有部署同一张登录页；注册入口只由管理员控制的持久化开关决定。
+            // D73：所有部署同一张登录页；D214：登录前只暴露初始化与注册能力
             deployMode: 'unified',
-            registrationOpen: registry.registrationOpen(),
-            // D134：全新生产实例首账号需引导凭据——登录/注册页据此显示凭据输入
-            setupRequired: setupRequired(registry),
-        }),
-    )
+            deployment: ctx.deployment.kind,
+            registrationOpen,
+            setupRequired: canSetup,
+            capabilities: { setup: canSetup, register: registrationOpen },
+        })
+    })
+    mountInternalOps(root, ctx)
     mountAuth(root, api, ctx)
     mountStatic(root)
     mountNavSite(root, ctx)

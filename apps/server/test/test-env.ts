@@ -16,6 +16,10 @@ import { buildApp, type AppDeps } from '../src/app'
 import type { CoverFetcher } from '../src/services/pipeline'
 import type { LlmClient } from '@mf/ai/llm-client'
 import { initAiPricing } from '../src/services/ai-pricing'
+import type { DeploymentConfig } from '../src/deployment/config'
+import { ensureDeploymentIdentity } from '../src/deployment/identity'
+import { createRuntimeDeployment, type RuntimeDeployment, type RuntimeDeploymentOptions } from '../src/deployment/runtime'
+import type { DeploymentKind } from '@mf/shared'
 
 // A4-1：测试进程默认显式 dev 语义（未设 MF_ENV 时不触发生产 setup 门槛）
 if (!process.env.MF_ENV) process.env.MF_ENV = 'test'
@@ -23,6 +27,8 @@ if (!process.env.MF_ENV) process.env.MF_ENV = 'test'
 export interface TestEnv extends AppDeps {
     app: ReturnType<typeof buildApp>
     cleanup: () => void
+    /** 显式关闭数据库连接（复用同一 dataDir 重启用例） */
+    close: () => void
     dataDir: string
     store: Store
     registry: Registry
@@ -47,14 +53,41 @@ export function makeEnv(
         crawlFetcher?: import('../src/services/pipeline').CrawlFetcher
         /** D143：创建触发（收纳盒自动归位/元数据补抓）——存量用例显式驱动 /inbox/process，缺省关 */
         autoCaptureTriggers?: boolean
+        /** D214 部署形态（缺省 selfhosted；云端测试传入运营协议模拟/传输） */
+        deploymentKind?: DeploymentKind
+        instanceId?: string
+        opsClient?: RuntimeDeploymentOptions['opsClient']
+        cloudEntitlements?: RuntimeDeploymentOptions['cloudEntitlements']
+        cloudConfig?: DeploymentConfig
+        /** 视为存量数据卷（升级用例） */
+        existingDataVolume?: boolean
+        /** 复用已有 dataDir（升级/重启用例） */
+        dataDir?: string
     } = {},
 ): TestEnv {
-    const dataDir = mkdtempSync(path.join(os.tmpdir(), 'mf-test-'))
+    const dataDir = opts.dataDir ?? mkdtempSync(path.join(os.tmpdir(), 'mf-test-'))
     initAiPricing(dataDir)
     const mainDb = openDb(dataDir)
     const userDbs = new UserDbManager(dataDir, mainDb)
     const store = new Store(() => userDbs.dbFor(currentUserId()))
     const registry = new Registry(mainDb)
+    const deploymentKind = opts.deploymentKind ?? 'selfhosted'
+    const deploymentConfig: DeploymentConfig =
+        opts.cloudConfig ??
+        (deploymentKind === 'cloud'
+            ? {
+                  kind: 'cloud',
+                  instanceId: opts.instanceId ?? 'test-instance-1',
+                  ops: { baseUrl: 'http://127.0.0.1:9', serviceToken: 'test-ops-service-token-123' },
+              }
+            : { kind: 'selfhosted' })
+    const identity = ensureDeploymentIdentity(registry, deploymentConfig, {
+        existingDataVolume: opts.existingDataVolume ?? false,
+    })
+    const deployment: RuntimeDeployment = createRuntimeDeployment(deploymentConfig, identity, registry, {
+        opsClient: opts.opsClient,
+        cloudEntitlements: opts.cloudEntitlements,
+    })
     const llmFor = () => llm
     const pipeline = new Pipeline(store, llmFor, {
         syncAi,
@@ -90,6 +123,7 @@ export function makeEnv(
         adminPassword: opts.adminPassword,
         registry,
         userDbs,
+        deployment,
         guardConfig: { mode: 'selfhosted_allowlist', allowedCidrs: ['127.0.0.1/32', '::1/128'] },
     })
     // D120：存量测试锁定「已有目录优先」行为（生产缺省 = 关，按内容重新规划）
@@ -107,7 +141,18 @@ export function makeEnv(
         maintenance,
         linkTasks,
         dataDir,
-        cleanup: () => rmSync(dataDir, { recursive: true, force: true }),
+        deployment,
+        close: () => {
+            try {
+                userDbs.closeAll()
+                mainDb.close()
+            } catch {
+                // 已关闭
+            }
+        },
+        cleanup: () => {
+            if (!opts.dataDir) rmSync(dataDir, { recursive: true, force: true })
+        },
     }
 }
 

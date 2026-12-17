@@ -1,3 +1,4 @@
+import { attachFixtureAccount } from './fixtures'
 import { test, expect } from '@playwright/test'
 import { chromium } from '@playwright/test'
 import {
@@ -36,19 +37,16 @@ test('收纳盒卡死自愈：登录建盒 → 掉登录丢书签（401 卡队�
     }
     const extId = new URL(sw!.url()).host
     const page = await ctx.newPage()
-    await page.goto(`chrome-extension://${extId}/options.html`)
+    await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
     await pointExtensionTo(page, BASE)
 
     // ① 登录（表单可见=未登录态）
-    await page.getByPlaceholder('alice').fill('admin')
-    await page.locator('#cloud-pw').fill('123456')
-    await page.locator('#cloud-login').click()
+    await attachFixtureAccount(page)
     await page.waitForTimeout(1200)
-    await expect(page.locator('#acct-in')).toBeVisible()
+    await expect(page.getByLabel('管理插件连接')).toBeVisible()
 
     // ② 建系统收纳盒（需登录：ensureInboxFolder 先调服务端）
-    await page.getByRole('button', { name: '创建收纳盒' }).click()
     await page.waitForTimeout(800)
     const inboxId = await page.evaluate(
         () =>
@@ -59,9 +57,11 @@ test('收纳盒卡死自愈：登录建盒 → 掉登录丢书签（401 卡队�
     expect(inboxId).toBeTruthy()
 
     // ③ 切换账号（清本机令牌，模拟掉登录——真实场景：令牌失效/换了密码/另一台设备撤销）
-    await page.getByRole('button', { name: '切换账号' }).click()
+    await page.getByLabel('管理插件连接').click()
+    await page.getByText('断开连接').click()
+    await page.getByText('确认断开').click()
     await page.waitForTimeout(800)
-    await expect(page.locator('#acct-out')).toBeVisible()
+    await expect(page.getByText('连接你的书签库')).toBeVisible()
 
     // ④ 掉登录状态丢第一条 → /inbox/map 401 → 卡本机队列 + 失败可见
     await page.evaluate(
@@ -79,16 +79,14 @@ test('收纳盒卡死自愈：登录建盒 → 掉登录丢书签（401 卡队�
     const ops = (stored.mfPendingOps as Array<{ status: string }>) ?? []
     expect(ops.filter(o => o.status === 'pending').length).toBeGreaterThanOrEqual(1)
     expect(String(stored.mfInboxLastError ?? '')).toMatch(/401|unauthorized/i)
-    // options 状态行可见告警（D62 ③：失败不许静默）
+    // 弹窗可见告警（D62 ③：失败不许静默）
     await expect(page.locator('#inbox-pending')).toContainText('待同步', { timeout: 20_000 })
     await expect(page.locator('#inbox-pending')).toContainText('未登录')
 
     // ⑤ 再登录 → 再丢一条 → 触发 flush → 队列两条一起补投
-    await page.getByPlaceholder('alice').fill('admin')
-    await page.locator('#cloud-pw').fill('123456')
-    await page.locator('#cloud-login').click()
+    await attachFixtureAccount(page)
     await page.waitForTimeout(1200)
-    await expect(page.locator('#acct-in')).toBeVisible()
+    await expect(page.getByLabel('管理插件连接')).toBeVisible()
     await page.evaluate(
         parentId =>
             new Promise<void>(resolve => {

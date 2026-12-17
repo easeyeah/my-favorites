@@ -1,12 +1,14 @@
 /**
- * D134 安全批回归：首账号引导凭据保护（注册抢注面收口）+ 注册人数闸 + 限速器内存保护。
- * 原则：「全新生产实例的第一个管理员身份只能由持有引导凭据者建立」——setup 与 register 同等保护。
+ * D214：自建取消公开注册后的首账号/初始化约定 + 云端注册人数闸 + 限速器内存保护。
+ * 原则：自建第一个管理员只能由持有引导凭据的 setup 原子建立（并发只成功一次）；
+ * 云端自助注册永远只产生普通用户（首位也无管理权）。
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fixturePassword, makeEnv, type TestEnv } from '../test-env'
 import { loginRateLimited, recordLoginFailure, resetRateLimits } from '../../src/security/security'
+import { MockOps } from '../deployment/mock-ops'
 
 let env: TestEnv | undefined
 const savedEnv: Record<string, string | undefined> = {}
@@ -38,63 +40,88 @@ const register = (body: Record<string, unknown>, token?: string) =>
         body: JSON.stringify(body),
     })
 
+const setup = (password: string, token?: string) =>
+    env!.app.request('/api/v1/admin/setup', {
+        method: 'POST',
+        headers: {
+            'content-type': 'application/json',
+            ...(token ? { 'x-mf-setup-token': token } : {}),
+        },
+        body: JSON.stringify({ password }),
+    })
+
 const bootstrapOf = () => fs.readFileSync(path.join(env!.dataDir, 'bootstrap-token.txt'), 'utf8').trim()
 
-describe('D134：首账号注册抢注面收口（生产语义）', () => {
-    it('全新实例无凭据注册首账号 → 403 setup_token_required，不建用户', async () => {
+describe('D214 自建首启初始化（生产语义）', () => {
+    it('公开注册在自建恒被拒绝（即使持引导凭据），不创建用户', async () => {
         setEnv('MF_ENV', 'production')
         env = makeEnv(null)
+        expect(env.deployment!.kind).toBe('selfhosted')
+        expect(env.deployment!.ops).toBeUndefined() // 自建不持有运营客户端/不调用运营系统
         const res = await register({ username: 'stranger', password: fixturePassword() })
         expect(res.status).toBe(403)
-        expect(((await res.json()) as { error: string }).error).toBe('setup_token_required')
+        expect(((await res.json()) as { error: string }).error).toBe('register_closed')
         expect(env.registry.countUsers()).toBe(0)
-        // healthz 如实上报 setupRequired（登录/注册页据此显示凭据输入）
-        const health = (await (await env.app.request('/healthz')).json()) as { setupRequired?: boolean }
+        // 触发引导凭据生成后带凭据注册同样被拒绝
+        await setup(fixturePassword(), undefined)
+        const bootstrap = bootstrapOf()
+        const withToken = await register({ username: 'stranger', password: fixturePassword() }, bootstrap)
+        expect(withToken.status).toBe(403)
+        expect(env.registry.countUsers()).toBe(0)
+        const health = (await (await env.app.request('/healthz')).json()) as {
+            setupRequired?: boolean
+            capabilities: { setup: boolean; register: boolean }
+        }
         expect(health.setupRequired).toBe(true)
+        expect(health.capabilities).toEqual({ setup: true, register: false })
     })
 
-    it('错误凭据 → 403；正确凭据（header）→ 201 admin，凭据用后即焚', async () => {
+    it('setup 校验引导凭据、并发只成功一次（原子唯一首位管理员）', async () => {
         setEnv('MF_ENV', 'production')
         env = makeEnv(null)
-        // 先触发凭据生成（setup 通道 503 门槛外的 healthz 不生成；用错误凭据注册触发 ensure）
-        await register({ username: 'stranger', password: fixturePassword() }, 'wrong-token')
+        const denied = await setup(fixturePassword('a'))
+        expect(denied.status).toBe(403)
         const bootstrap = bootstrapOf()
-        const bad = await register({ username: 'stranger', password: fixturePassword() }, 'still-wrong')
-        expect(bad.status).toBe(403)
-        const ok = await register({ username: 'owner', password: fixturePassword() }, bootstrap)
-        expect(ok.status).toBe(201)
-        const user = env.registry.findUserByUsername('owner')!
-        expect(user.role).toBe('admin')
-        // 用后即焚：settings 内凭据已删（与 setup 同口径）
-        expect(env.registry.getSetting('setup_bootstrap_token')).toBeNull()
-        const health = (await (await env.app.request('/healthz')).json()) as { setupRequired?: boolean }
+        expect(bootstrap.length).toBeGreaterThanOrEqual(24)
+        const [r1, r2] = await Promise.all([
+            setup(fixturePassword('a'), bootstrap),
+            setup(fixturePassword('b'), bootstrap),
+        ])
+        expect([r1.status, r2.status].sort()).toEqual([200, 400])
+        const admin = env.registry.findUserById('self')
+        expect(admin).toMatchObject({ username: 'admin', role: 'admin' })
+        expect(env.registry.listUsers().filter(u => u.role === 'admin')).toHaveLength(1)
+        // 初始化完成后再 setup 一律拒绝
+        const again = await setup(fixturePassword('new'), bootstrap)
+        expect(again.status).toBe(400)
+        expect(((await again.json()) as { error: string }).error).toBe('already_initialized')
+        const health = (await (await env.app.request('/healthz')).json()) as {
+            setupRequired?: boolean
+            capabilities: { setup: boolean; register: boolean }
+        }
         expect(health.setupRequired).toBe(false)
+        expect(health.capabilities).toEqual({ setup: false, register: false })
     })
 
-    it('body.bootstrapToken 通道等价；首账号之后注册普通用户免凭据', async () => {
-        setEnv('MF_ENV', 'production')
-        env = makeEnv(null)
-        await register({ username: 'probe', password: fixturePassword() }) // 触发凭据生成
-        const bootstrap = bootstrapOf()
-        const ok = await register({ username: 'owner', password: fixturePassword(), bootstrapToken: bootstrap })
-        expect(ok.status).toBe(201)
-        const second = await register({ username: 'alice', password: fixturePassword() })
-        expect(second.status).toBe(201)
-        expect(env.registry.findUserByUsername('alice')!.role).toBe('user')
-    })
-
-    it('dev/test 语义首账号免凭据（本地开发体验不回归）', async () => {
+    it('云端首位注册者只是普通用户（无管理员/无引导凭据要求）', async () => {
         setEnv('MF_ENV', 'test')
-        env = makeEnv(null)
-        const res = await register({ username: 'devowner', password: fixturePassword() })
+        env = makeEnv(null, false, { deploymentKind: 'cloud', opsClient: new MockOps() })
+        const res = await register({ username: 'first', password: fixturePassword() })
         expect(res.status).toBe(201)
-        expect(env.registry.findUserByUsername('devowner')!.role).toBe('admin')
+        const user = env.registry.findUserByUsername('first')!
+        expect(user.role).toBe('user')
+        const me = (await (
+            await env.app.request('/api/v1/auth/me', {
+                headers: { authorization: `Bearer ${((await res.clone().json()) as { token: string }).token}` },
+            })
+        ).json()) as { isAdmin: boolean; role: string }
+        expect(me).toMatchObject({ isAdmin: false, role: 'user' })
     })
 
-    it('MF_MAX_USERS 人数闸：达上限拒绝注册（防分布式批量注册耗尽磁盘）', async () => {
+    it('云端 MF_MAX_USERS 人数闸：达上限拒绝注册（防分布式批量注册耗尽磁盘）', async () => {
         setEnv('MF_ENV', 'test')
         setEnv('MF_MAX_USERS', '1')
-        env = makeEnv(null)
+        env = makeEnv(null, false, { deploymentKind: 'cloud', opsClient: new MockOps() })
         const first = await register({ username: 'owner', password: fixturePassword() })
         expect(first.status).toBe(201)
         const second = await register({ username: 'alice', password: fixturePassword() })
@@ -105,14 +132,10 @@ describe('D134：首账号注册抢注面收口（生产语义）', () => {
 
 describe('D134：限速器内存保护（海量唯一 key 不无界增长）', () => {
     it('洪水 key 全未过期时按最近尝试淘汰最旧，最新攻击 key 仍被限速', () => {
-        // 最近的关键 key：6 次失败 → 应被限速
         for (let i = 0; i < 6; i++) recordLoginFailure('recent-attacker')
         expect(loginRateLimited('recent-attacker')).toBe(true)
-        // 10001 个唯一 key 各 1 次失败（全部未过期，旧清理路径挡不住）
         for (let i = 0; i < 10_001; i++) recordLoginFailure(`flood-${i}`)
-        // 触发清理后：最新 key 不被误淘汰（淘汰最旧），限速仍生效
         expect(loginRateLimited('recent-attacker')).toBe(true)
-        // 洪水中的新 key 仍可正常计数（map 未被整体清空）
         expect(loginRateLimited('flood-10000')).toBe(false)
     })
 })

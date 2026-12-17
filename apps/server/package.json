@@ -8,7 +8,10 @@
         "build": "esbuild src/index.ts src/services/search/mhtml-text.ts --bundle --platform=node --format=esm --outbase=src --outdir=dist",
         "typecheck": "tsc --noEmit",
         "test": "vitest run",
-        "lint": "node ../../scripts/lint.mjs"
+        "lint": "node ../../scripts/lint.mjs",
+        "test:selfhosted": "vitest run --exclude 'test/deployment/**'",
+        "test:cloud": "vitest run test/deployment",
+        "test:contract": "vitest run test/deployment/contract.test.ts"
     },
     "dependencies": {
         "@hono/node-server": "^1.14.0",

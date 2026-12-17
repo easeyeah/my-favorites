@@ -14,6 +14,7 @@ import { isPrivacyDomain } from '@mf/shared'
 import type { Store } from '../db/store'
 import { fetchGuardConfigFromEnv, guardFetchTarget } from '../security/fetch-guard'
 import { keyForUse } from '../security/secret-box'
+import { trackFeatureUsed } from './analytics'
 
 export type HookEvent = 'bookmark.added' | 'bookmark.organized' | 'checkup.done'
 
@@ -98,7 +99,8 @@ export function dispatchWebhooks(store: Store, event: HookEvent, data: Record<st
                 if (!payload) continue // 隐私命中：仅本地记录（不外发）
                 const hook = store.getHook(h.id)
                 // D134：secret 密文落库，签名仅在投递时内存解密（存量明文 keyForUse 兼容）
-                await deliverHook(h.url, keyForUse(hook?.secret ?? null), payload)
+                const delivered = await deliverHook(h.url, keyForUse(hook?.secret ?? null), payload)
+                trackFeatureUsed(store, 'webhook_delivery', 'auto')
             }
         } catch (err) {
             console.warn('[hooks] dispatch failed:', String(err).slice(0, 200))

@@ -1,3 +1,5 @@
+import { attachFixtureAccount } from './fixtures'
+import { driveSync } from './sync-driver'
 /**
  * D82 管理台实时更新 E2E（《管理台书签实时更新》§9 验收口径）：
  * 运行于隔离鉴权 fixture（3008），保持管理台页面打开，通过浏览器 bookmarks API
@@ -76,21 +78,13 @@ async function launchSyncedExt(): Promise<{ ctx: BrowserContext; page: Page }> {
     }
     const extId = new URL(sw!.url()).host
     const page = await ctx.newPage()
-    await page.goto(`chrome-extension://${extId}/options.html`)
+    await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
     await pointExtensionTo(page, BASE)
-    await page.getByPlaceholder('alice').fill(FIXTURE_ADMIN.username)
-    await page.locator('#cloud-pw').fill(FIXTURE_ADMIN.password)
-    await page.locator('#cloud-login').click()
+    await attachFixtureAccount(page)
     await page.waitForTimeout(1200)
-    await expect(page.locator('#acct-in')).toBeVisible()
-    await page.locator('#sync-master').check()
-    // 等首轮对齐出结果（msg-sync：✅/⏸/🔄 同步完成；大批量对齐可达数十秒）。
-    // 不得断言瞬态文案——options 消息流是「正在全量对齐…」→ 结果 → 6s 后清空。
-    await expect
-        .poll(async () => (await page.locator('#msg-sync').textContent()) ?? '', { timeout: 120_000, intervals: [500] })
-        .toMatch(/同步完成|❌/)
-    await expect(page.locator('#msg-sync')).not.toContainText('❌')
+    await expect(page.getByLabel('管理插件连接')).toBeVisible()
+    await driveSync(page,'on')
     await page.waitForTimeout(2500)
     return { ctx, page }
 }
@@ -315,7 +309,7 @@ test('D82 行级收敛：删除/新增/改名/移动 + 时效 + 无请求风暴'
     expect(listRequests).toBeLessThanOrEqual(15) // 未合并时 SSE 叠加 + 多页窗口会远超此数
     await expect(subtitle(admin)).toContainText('6 条')
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await ctx.close()
 })
@@ -392,7 +386,7 @@ test('D82 目录树收敛：子树删除/当前目录回退/祖先回退/非当�
     const countAfter = await subtitle(admin).textContent()
     expect(countAfter).not.toBe(countBefore)
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await ctx.close()
 })
@@ -472,7 +466,7 @@ test('D82 交互保护：弹窗关闭补刷 + 编辑草稿冲突（外部修改/
     // 库侧没有复活条目
     expect((await apiBookmarks(folderId)).some(b => b.url_raw === `https://live-dlg.example/${stamp}-2`)).toBe(false)
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await ctx.close()
 })
@@ -633,7 +627,7 @@ test('D82 视图校准：多页窗口+滚动锚点 / 搜索 / 联合视图 / 切
     await expect(rowByTitle(admin, 'LIVE联A2')).toHaveCount(0)
     await admin.unroute(delayRe)
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await ctx.close()
 })
@@ -750,7 +744,7 @@ test('D82 连接恢复：SSE 断线重连补齐 / HTTP 失败保留旧列表 / �
     )
     await admin2.unroute(firstListRe)
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await ctx.close()
 })

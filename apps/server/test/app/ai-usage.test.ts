@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { makeEnv, type TestEnv } from '../test-env'
 import { LlmClient } from '@mf/ai/llm-client'
 import http from 'node:http'
@@ -33,6 +33,7 @@ describe('AI 用量 API（D192）', () => {
     })
 
     afterEach(() => {
+        vi.restoreAllMocks()
         env.cleanup()
         server.close()
     })
@@ -108,11 +109,13 @@ describe('AI 用量 API（D192）', () => {
         expect(report.byModel[0]?.model).toBe('deepseek-chat')
     })
 
-    it('POST 刷新价目返回 catalog', async () => {
+    it('POST 刷新价目在上游离线时返回可用 catalog', async () => {
+        const upstream = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
         const res = await env.app.request('/api/v1/settings/ai-usage/prices/refresh', { method: 'POST' })
         expect(res.status).toBe(200)
         const body = (await res.json()) as { ok: boolean; priceCatalog: { source: string } }
         expect(body.ok).toBe(true)
+        expect(upstream).toHaveBeenCalled()
         expect(body.priceCatalog.source).toBeTruthy()
     })
 })

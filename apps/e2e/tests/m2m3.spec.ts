@@ -161,7 +161,7 @@ test('多端同步：API 侧 push → 扩展侧镜像到浏览器书签树', asy
     // options 页面同时具备 fetch 与 chrome.bookmarks，且服务端 CORS 全放行。
     const page = await context.newPage()
     const extId = new URL(sw!.url()).host
-    await page.goto(`chrome-extension://${extId}/options.html`)
+    await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
     const added = (await page.evaluate(async authToken => {
         const headers = { authorization: `Bearer ${authToken}` }

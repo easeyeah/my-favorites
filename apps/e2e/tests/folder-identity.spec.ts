@@ -1,3 +1,4 @@
+import { driveSync } from './sync-driver'
 import { test, expect, chromium, type Page } from '@playwright/test'
 import {
     AUTH_BASE,
@@ -67,8 +68,8 @@ async function launch(base = AUTH_BASE) {
             { base, token },
         )
         const page = await ctx.newPage()
-        await page.goto(`chrome-extension://${new URL(sw.url()).host}/options.html`)
-        await expect(page.locator('#acct-in')).toBeVisible()
+        await page.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`)
+        await expect(page.getByLabel('管理插件连接')).toBeVisible()
         return { ctx, page }
     } catch (err) {
         await ctx.close()
@@ -108,8 +109,7 @@ async function sync(page: Page) {
     )
 }
 async function enable(page: Page) {
-    await page.locator('#sync-master').check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启', { timeout: 40_000 })
+    await driveSync(page,'on')
 }
 async function identities(page: Page) {
     const device = await page.evaluate(async () => (await chrome.storage.local.get('mfDeviceId')).mfDeviceId as string)
@@ -158,8 +158,7 @@ test('旧版六对二身份折叠由当前活目录安全分离，保留原浏�
         await enable(page)
         await verifyTree(page, tree)
         // 暂停调度后仅在 fixture 临时库注入旧版 N→1 状态；真实数据卷永不参与。
-        await page.locator('#sync-master').uncheck()
-        await expect(page.locator('#msg-sync')).toContainText('已关闭')
+        await driveSync(page,'off')
         const ids = await identities(page)
         const mapped = new Map(ids.map(i => [i.browser_folder_id, i.app_folder_id]))
         const keep = [mapped.get(tree.branches[0]!.id)!, mapped.get(tree.branches[1]!.id)!]
@@ -192,8 +191,7 @@ test('旧折叠修复遇跨分支重复 URL 时保留原节点与用户编辑，
         const tree = await makeTree(page, '目录身份·重复URL', false)
         await enable(page)
         await verifyTree(page, tree)
-        await page.locator('#sync-master').uncheck()
-        await expect(page.locator('#msg-sync')).toContainText('已关闭')
+        await driveSync(page,'off')
         const first = tree.branches[0]!
         const second = tree.branches[2]!
         await page.evaluate(
@@ -233,8 +231,7 @@ test('库侧旧删除事件不能按名称误删浏览器新建的未绑定同�
     const { ctx, page } = await launch()
     try {
         await enable(page)
-        await page.locator('#sync-master').uncheck()
-        await expect(page.locator('#msg-sync')).toContainText('已关闭')
+        await driveSync(page,'off')
         const name = '目录身份·无主同名删除'
         const old = await api<Folder>('/folders', { method: 'POST', body: JSON.stringify({ name }) })
         await api(`/folders/${old.id}`, { method: 'DELETE' })

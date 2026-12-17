@@ -24,6 +24,7 @@ import {
     type UnifiedSearchResponse,
 } from '@/lib/api'
 import { usePrivateVisible } from '@/lib/use-private-visible'
+import { createSearchTracker, type SearchTracker } from '@/lib/analytics'
 import { cn } from '@/lib/utils'
 import type { TabKey } from '@/components/layout'
 import { NumberedPagination, toast } from '@/components/shared'
@@ -83,6 +84,11 @@ export function CommandPalette({
     const inputRef = useRef<HTMLInputElement | null>(null)
     const [revision, refresh] = useState(0)
     const [retrying, setRetrying] = useState(false)
+    const searchTrackerRef = useRef<SearchTracker | null>(null)
+    const ensureTracker = (): SearchTracker => {
+        if (!searchTrackerRef.current) searchTrackerRef.current = createSearchTracker(cfg, 'palette')
+        return searchTrackerRef.current
+    }
     // 每次输入或范围改变都生成新对象。即使 A→B→A 也不能激活第一次 A 的结果。
     const scope = useMemo(
         () => ({ cfg, q, page, semanticOn, privateVisible, open, revision }),
@@ -106,7 +112,11 @@ export function CommandPalette({
     }, [scope])
 
     useEffect(() => {
-        if (!open) return
+        if (!open) {
+            searchTrackerRef.current?.end('exit')
+            searchTrackerRef.current = null
+            return
+        }
         const onEsc = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
                 e.preventDefault()
@@ -132,6 +142,8 @@ export function CommandPalette({
         setResponse(null)
         if (!open || !q.trim()) return
         const controller = new AbortController()
+        const tracker = ensureTracker()
+        const startedAt = performance.now()
         const timer = setTimeout(async () => {
             try {
                 const result = await fetchers.searchUnified(cfg, {
@@ -148,9 +160,24 @@ export function CommandPalette({
                     setPage(last)
                     return
                 }
+                tracker.onCompleted({
+                    query: q.trim(),
+                    mode: result.mode === 'semantic' || result.mode === 'hybrid' ? result.mode : 'keyword',
+                    resultCount: result.total,
+                    elapsedMs: performance.now() - startedAt,
+                })
                 setResponse({ scope, data: result })
             } catch {
-                if (!controller.signal.aborted && valid()) setResponse({ scope, error: '搜索失败，请检查网络' })
+                if (!controller.signal.aborted && valid()) {
+                    tracker.onCompleted({
+                        query: q.trim(),
+                        mode: semanticOn ? 'semantic' : 'keyword',
+                        resultCount: 0,
+                        elapsedMs: performance.now() - startedAt,
+                        error: true,
+                    })
+                    setResponse({ scope, error: '搜索失败，请检查网络' })
+                }
             }
         }, 200)
         return () => {
@@ -226,7 +253,19 @@ export function CommandPalette({
                 }
                 if (!/^https?:\/\//i.test(url) || url !== hit.url) throw Error()
                 win.location.replace(url)
-                void fetchers.recordBookmarkClick(cfg, id).catch(() => console.warn('未能记录书签访问'))
+                const rank = data ? data.results.indexOf(hit) + 1 : 1
+                ensureTracker().onOpened({ rank, targetKind: hit.primary.type })
+                if (hit.primary.type === 'bookmark') {
+                    searchTrackerRef.current = null
+                    void fetchers.recordBookmarkClick(cfg, id, { surface: 'search', source: 'search' }).catch(() =>
+                        console.warn('未能记录书签访问'),
+                    )
+                } else {
+                    searchTrackerRef.current = null
+                }
+                if (type !== hit.primary.type) {
+                    // 打开次目标也算搜索会话打开；主打开记录仅一次
+                }
             } else {
                 const blob = await apiDownloadBlob(cfg, `/snapshots/${encodeURIComponent(id)}/view`)
                 if (!valid()) {

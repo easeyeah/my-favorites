@@ -1,3 +1,5 @@
+import { attachFixtureAccount } from './fixtures'
+import { driveSync } from './sync-driver'
 /**
  * D81 同步协议整改 E2E（评审 §8 验收口径：稳定身份/标题/URL/父子关系多维比较）：
  *  ① 浏览器建空目录 → 库收敛（folder.create 进推送 diff）
@@ -72,16 +74,13 @@ async function launchSyncedExt() {
     ctx.on('serviceworker', attachSw)
     const extId = new URL(sw!.url()).host
     const page = await ctx.newPage()
-    await page.goto(`chrome-extension://${extId}/options.html`)
+    await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
     await pointExtensionTo(page, BASE)
-    await page.getByPlaceholder('alice').fill(FIXTURE_ADMIN.username)
-    await page.locator('#cloud-pw').fill(FIXTURE_ADMIN.password)
-    await page.locator('#cloud-login').click()
+    await attachFixtureAccount(page)
     await page.waitForTimeout(1200)
-    await expect(page.locator('#acct-in')).toBeVisible()
-    await page.locator('#sync-master').check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启', { timeout: 30_000 })
+    await expect(page.getByLabel('管理插件连接')).toBeVisible()
+    await driveSync(page,'on')
     await page.waitForTimeout(2500)
     return { ctx, page }
 }
@@ -214,7 +213,7 @@ test('D81 目录结构双向同步：空目录/reparent/改名/根隔离/URL 编
     expect(finalRows.filter(b => b.url_raw === urlB).length).toBe(1)
     void childLibId
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await ctx.close()
 })
@@ -260,9 +259,9 @@ test('D81 保险丝确认闭环：库批量删除挂起 → 确认后仍能执�
     await Promise.all(targets.map(b => api(`/bookmarks/${b.id}`, { method: 'DELETE' })))
 
     // 走 UI「立即同步」按钮（options 仅在 UI 动作后刷新状态行；程序化消息不重绘）
-    await page.locator('#sync-now').click()
+    await driveSync(page,'now')
     // 挂起可见：options 保险丝确认行出现（待确认状态）
-    await expect(page.locator('#sync-guard-row')).toBeVisible({ timeout: 15_000 })
+    await expect.poll(async ()=>(await driveSync(page,'status')).info?.state).toBe('pending_confirm')
     const browserCount = () =>
         page.evaluate(
             s =>
@@ -276,14 +275,14 @@ test('D81 保险丝确认闭环：库批量删除挂起 → 确认后仍能执�
     expect(await browserCount()).toBeGreaterThanOrEqual(35) // 挂起期间未执行
 
     // 确认放行 → 持久队列重放，删除仍能执行（旧实现游标越过事件后确认无事件可放）
-    await page.locator('#sync-confirm-delete').click()
+    await driveSync(page,'confirm')
     await poll(browserCount, n => n <= 5, 60_000)
     const libLeft = (
         await api('/bookmarks?limit=2000').then(r => r.body as unknown as Array<{ url_raw: string }>)
     ).filter(b => b.url_raw.includes(`d81-fuse.example/${stamp}-`))
     expect(libLeft.length).toBe(5)
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await ctx.close()
 })
@@ -369,7 +368,7 @@ test('D81 过期游标恢复：changes 清空 → reset_required → 快照重�
         60_000,
     )
 
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(600)
     await ctx.close()
 })

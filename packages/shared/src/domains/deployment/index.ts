@@ -1,0 +1,166 @@
+/**
+ * D214 公开契约：部署形态、登录前后能力、云端权益快照、审计范围与内部运营协议。
+ * 这里只放公开可共享的纯类型与常量（服务端/管理台/扩展共用）；
+ * 运营系统实现、密钥与计费规则留在私有仓库，不进入客户端或公开镜像。
+ */
+
+export const DEPLOYMENT_KINDS = ['selfhosted', 'cloud'] as const
+export type DeploymentKind = (typeof DEPLOYMENT_KINDS)[number]
+
+/** 登录前只返回初始化与注册能力（不暴露订阅、用户或运营信息） */
+export interface PreLoginCapabilities {
+    setup: boolean
+    register: boolean
+}
+
+/** 登录后按身份返回能力；客户端只据此渲染，服务端仍逐请求授权 */
+export interface AuthCapabilities {
+    manageInstance: boolean
+    viewSubscription: boolean
+    manageOwnAccount: boolean
+    exportOwnData: boolean
+    officialAi: boolean
+}
+
+export function defaultAuthCapabilities(overrides: Partial<AuthCapabilities> = {}): AuthCapabilities {
+    return {
+        manageInstance: false,
+        viewSubscription: false,
+        manageOwnAccount: true,
+        exportOwnData: true,
+        officialAi: false,
+        ...overrides,
+    }
+}
+
+export const AUDIT_SCOPES = ['personal', 'instance', 'restricted'] as const
+export type AuditScope = (typeof AUDIT_SCOPES)[number]
+
+export interface AuditEventDto {
+    id: number
+    eventId: string
+    kind: string
+    detail: string | null
+    source: string | null
+    created_at: string
+    scope: AuditScope
+    actorUserId: string | null
+    subjectUserId: string | null
+    instanceId: string | null
+}
+
+export interface AuditPageDto {
+    events: AuditEventDto[]
+    total: number
+    page: number
+    pageSize: number
+    totalPages: number
+}
+
+export type HostingState = 'active' | 'trial' | 'expired'
+
+/** D209 云端权益快照：永久资格、托管有效期、首次体验与 AI 点数分开判断 */
+export interface EntitlementSnapshot {
+    userId: string
+    plan: 'free' | 'pro'
+    /** 永久 Pro 资格（买断）：托管到期后仍保留，续费恢复写入 */
+    pro: boolean
+    hostingState: HostingState
+    hostingExpiresAt: string | null
+    /** 过期只读：允许查看、导出与主动迁移，不允许写入与同步 */
+    readOnly: boolean
+    /** null = 不限 */
+    bookmarkLimit: number | null
+    /** D216 仅允许第一次成功导入突破条数限制 */
+    firstImportUnlimited?: boolean
+    trialEndsAt?: string
+    snapshotLimitBytes: number | null
+    navSiteLimit: number | null
+    aiPoints: number
+    updatedAt: string
+    /** 服务端缓存有效截止时间（运营服务不可用时按有效缓存执行普通写入） */
+    validUntil: string
+}
+
+export interface EntitlementView {
+    deployment: DeploymentKind
+    subscription: EntitlementSnapshot | null
+    /** cached = 运营服务暂不可用，使用尚未过期的本地缓存 */
+    source?: 'live' | 'cached'
+}
+
+export const OPS_PROTOCOL_VERSION = 1 as const
+
+export interface OpsEntitlementResponse {
+    protocolVersion: typeof OPS_PROTOCOL_VERSION
+    revision: string
+    snapshot: EntitlementSnapshot
+}
+
+export interface OpsAiReserveRequest {
+    requestId: string
+    userId: string
+    action: string
+    model: string
+    estimatedPoints: number
+}
+
+export interface OpsAiReserveResponse {
+    protocolVersion: typeof OPS_PROTOCOL_VERSION
+    requestId: string
+    reservationId: string
+    status: 'reserved' | 'insufficient' | 'denied'
+    balance: number
+    reason?: string
+}
+
+export interface OpsAiSettleRequest {
+    requestId: string
+    userId: string
+    actualPoints: number
+    outcome: 'success'
+}
+
+export interface OpsAiReleaseRequest {
+    requestId: string
+    userId: string
+    reason: string
+}
+
+export interface OpsAiReconcileResponse {
+    protocolVersion: typeof OPS_PROTOCOL_VERSION
+    requestId: string
+    status: 'reserved' | 'settled' | 'released' | 'unknown'
+    balance?: number
+}
+
+export const OPS_ENDPOINTS = {
+    entitlement: (userId: string) => `/internal/v1/entitlements/${encodeURIComponent(userId)}`,
+    aiReserve: '/internal/v1/ai/reservations',
+    aiSettle: (requestId: string) => `/internal/v1/ai/reservations/${encodeURIComponent(requestId)}/settle`,
+    aiRelease: (requestId: string) => `/internal/v1/ai/reservations/${encodeURIComponent(requestId)}/release`,
+    aiStatus: (requestId: string) => `/internal/v1/ai/reservations/${encodeURIComponent(requestId)}`,
+    audit: '/internal/v1/audit',
+    auditDetail: (eventId: string) => `/internal/v1/audit/${encodeURIComponent(eventId)}`,
+    /** D217：云核心推送产品分析周期聚合 */
+    analyticsRollups: '/internal/v1/analytics/rollups',
+} as const
+
+export const OPS_HEADERS = {
+    instanceId: 'x-mf-instance-id',
+    timestamp: 'x-mf-timestamp',
+    nonce: 'x-mf-nonce',
+    signature: 'x-mf-signature',
+} as const
+
+export const AUDIT_SIGNATURE_WINDOW_MS = 5 * 60_000
+
+/** 权益错误码（D102⑤：结构化原因 + 人话 hint，前端可直接映射下一步动作） */
+export const ENTITLEMENT_ERROR_CODES = {
+    readOnly: 'subscription_read_only',
+    quotaExceeded: 'quota_exceeded',
+    unavailable: 'entitlement_unavailable',
+    insufficientPoints: 'ai_points_insufficient',
+} as const
+
+export type EntitlementErrorCode = (typeof ENTITLEMENT_ERROR_CODES)[keyof typeof ENTITLEMENT_ERROR_CODES]

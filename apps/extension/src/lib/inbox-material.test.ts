@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
     },
 }))
 vi.mock('wxt/browser', () => ({ browser: mocks.browser }))
-vi.mock('./api', () => ({ api: mocks.api, getConfig: mocks.getConfig }))
+vi.mock('./api', () => ({ api: mocks.api, getConfig: mocks.getConfig, trackEvent: vi.fn() }))
 vi.mock('./device', () => ({ getDeviceId: async () => 'device' }))
 vi.mock('./executor', () => ({ withBrowserExecutor: async (fn: () => Promise<unknown>) => fn() }))
 import { reconcileInboxMaterials } from './inbox-material'

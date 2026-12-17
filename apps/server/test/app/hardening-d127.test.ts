@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { makeEnv, type TestEnv } from '../test-env'
 import { runBackup } from '../../src/jobs/backup'
 import { resetRateLimits } from '../../src/security/security'
+import { MockOps } from '../deployment/mock-ops'
 
 let env: TestEnv
 beforeEach(() => resetRateLimits())
@@ -23,7 +24,7 @@ async function seedBookmark(title: string, folderId: string): Promise<string> {
 
 describe('D127 认证与请求体门禁', () => {
     it('注册失败累计后触发限速（register:<ip> 不再永不累积）', async () => {
-        env = makeEnv()
+        env = makeEnv(null, false, { deploymentKind: 'cloud', opsClient: new MockOps() })
         for (let i = 0; i < 5; i++) {
             const res = await env.app.request('/auth/register', {
                 method: 'POST',
@@ -41,7 +42,7 @@ describe('D127 认证与请求体门禁', () => {
     })
 
     it('超过 256 字节的密码被拒绝', async () => {
-        env = makeEnv()
+        env = makeEnv(null, false, { deploymentKind: 'cloud', opsClient: new MockOps() })
         const res = await env.app.request('/auth/register', {
             method: 'POST',
             headers: jsonHeaders,
@@ -129,14 +130,77 @@ describe('D127 批量移动与版本', () => {
             headers: jsonHeaders,
             body: JSON.stringify({ ids: [a, b], folderId: target.id }),
         })
-        const body = (await res.json()) as { moved: number; versionId: string | null }
+        const body = (await res.json()) as { moved: number; versionId: string | null; movedIds: string[] }
         expect(body.moved).toBe(2)
         expect(body.versionId).toBeTruthy()
+        expect(body.movedIds).toEqual(expect.arrayContaining([a, b]))
         const versions = env.store.listVersions(5)
         expect(versions[0]?.label).toBe('批量移动 2 条')
         expect((env.store.getBookmark(a) as { folder_id: string }).folder_id).toBe(target.id)
     })
+
+    it('批量移入收纳盒成功并标 pending（重新分类）', async () => {
+        env = makeEnv()
+        const inbox = (await (await env.app.request('/api/v1/inbox/setup', { method: 'POST' })).json()) as {
+            id: string
+        }
+        const dest = (await (
+            await env.app.request('/api/v1/folders', {
+                method: 'POST',
+                headers: jsonHeaders,
+                body: JSON.stringify({ name: '已归位' }),
+            })
+        ).json()) as { id: string }
+        const id = await seedBookmark('reclass-me', dest.id)
+        const res = await env.app.request('/api/v1/bookmarks/batch-move', {
+            method: 'POST',
+            headers: jsonHeaders,
+            body: JSON.stringify({ ids: [id], folderId: inbox.id }),
+        })
+        expect(res.status).toBe(200)
+        const body = (await res.json()) as { moved: number; movedIds: string[] }
+        expect(body.moved).toBe(1)
+        expect(body.movedIds).toEqual([id])
+        expect(env.store.getBookmark(id)?.folder_id).toBe(inbox.id)
+        // 异步 enqueue 可能已把 pending 推到 retry/ambiguous；关键是有状态（旧实现 400 或 D77 清掉）
+        const state = await waitInboxState(id)
+        expect(['pending', 'retry', 'classifying', 'ambiguous', 'placed', 'privacy_hold']).toContain(state.state)
+    })
+
+    it('单条 PATCH 移入收纳盒保留归位状态，不因 D77 清状态', async () => {
+        env = makeEnv()
+        const inbox = (await (await env.app.request('/api/v1/inbox/setup', { method: 'POST' })).json()) as {
+            id: string
+        }
+        const dest = (await (
+            await env.app.request('/api/v1/folders', {
+                method: 'POST',
+                headers: jsonHeaders,
+                body: JSON.stringify({ name: '开发' }),
+            })
+        ).json()) as { id: string }
+        const id = await seedBookmark('patch-to-inbox', dest.id)
+        const res = await env.app.request(`/api/v1/bookmarks/${id}`, {
+            method: 'PATCH',
+            headers: jsonHeaders,
+            body: JSON.stringify({ folderId: inbox.id }),
+        })
+        expect(res.status).toBe(200)
+        expect(env.store.getBookmark(id)?.folder_id).toBe(inbox.id)
+        const state = await waitInboxState(id)
+        expect(['pending', 'retry', 'classifying', 'ambiguous', 'placed', 'privacy_hold']).toContain(state.state)
+    })
 })
+
+async function waitInboxState(id: string): Promise<{ state: string }> {
+    const deadline = Date.now() + 2000
+    for (;;) {
+        const state = env.store.getInboxState(id)
+        if (state) return state
+        if (Date.now() > deadline) throw new Error('inbox state missing')
+        await new Promise(r => setTimeout(r, 15))
+    }
+}
 
 describe('D127 分页 / 导出 / 存储统计', () => {
     it('/bookmarks/page 返回全量总数与当前页', async () => {

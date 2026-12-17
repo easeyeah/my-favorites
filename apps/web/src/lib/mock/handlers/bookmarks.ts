@@ -44,6 +44,17 @@ interface BookmarkDetailLike {
             : list.slice(offset, offset + limit).map(stripCache)
     }
 
+    if (method === 'GET' && path === '/bookmarks/top') {
+        const items = db.bookmarks.filter(b => !b.is_private && !b.archived_into).slice(0, 8).map(b => ({
+            id: b.id,
+            title: b.title,
+            url_canonical: b.url_canonical,
+            favicon_url: b.favicon_url,
+            clicks: 3,
+        }))
+        return { items, basis: 'clicks' }
+    }
+
     if (method === 'GET' && seg[0] === 'bookmarks' && seg.length === 2) {
         const b = db.bookmarks.find(x => x.id === seg[1])
         return b ? { ...b, cache: (b as BookmarkDetailLike).cache ?? null } : undefined
@@ -281,17 +292,6 @@ interface BookmarkDetailLike {
         const sug = suggestFolder(b)
         const nameOf = (id: string) => db.folders.find(f => f.id === id)?.name ?? id
         return { ...b, suggest: sug !== b.folder_id ? { folderPath: [nameOf(sug)] } : undefined }
-    }
-
-    if (method === 'GET' && path === '/bookmarks/top') {
-        const items = db.bookmarks.slice(0, 8).map(b => ({
-            id: b.id,
-            title: b.title,
-            url_canonical: b.url_canonical,
-            favicon_url: b.favicon_url,
-            clicks: 3,
-        }))
-        return { items, basis: 'clicks' }
     }
 
     if (method === 'POST' && /^\/bookmarks\/[\w-]+\/click$/.test(path)) return { ok: true }

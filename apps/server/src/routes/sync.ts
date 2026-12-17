@@ -7,6 +7,7 @@ import { currentUserId } from '../db/tenancy'
 import type { Hono } from 'hono'
 import { applySyncMutations } from '../services/sync-apply'
 import type { RouteContext } from './context'
+import { trackOperationFinished, trackSyncConverged } from '../services/analytics'
 
 export function mountSync(api: Hono, ctx: RouteContext): void {
     const { store } = ctx
@@ -29,7 +30,7 @@ export function mountSync(api: Hono, ctx: RouteContext): void {
     })
 
     // ---------- F1.7 多端同步（变更日志 + 游标） ----------
-    api.get('/sync/pull', c => {
+    api.get('/sync/pull', async c => {
         const cursor = Number(c.req.query('cursor') ?? 0)
         const device = c.req.query('device') ?? c.req.header('x-mf-device') ?? null
         // D148：服务端同步暂停闸（prefs.sync_paused）——事故止血时冻结双向数据流，无需扩展自觉；
@@ -51,7 +52,18 @@ export function mountSync(api: Hono, ctx: RouteContext): void {
         if (gap) {
             return c.json({ reset_required: true, items: [], cursor, minAvailableId, maxChangeId, generation })
         }
-        return c.json({ ...store.pullChanges(cursor, device), minAvailableId, maxChangeId, generation })
+        const pulled = store.pullChanges(cursor, device)
+        if (ctx.deployment.kind === 'cloud') {
+            // D214：到期/超额/无有效权益时禁止向浏览器传播删除；游标照常前进，避免恢复后补发旧删除
+            const allowDelete = await ctx.entitlements.canPropagateDelete(
+                currentUserId(),
+                store.countBookmarks().total,
+            )
+            if (!allowDelete) {
+                pulled.items = pulled.items.filter(item => !String(item.op).includes('delete'))
+            }
+        }
+        return c.json({ ...pulled, minAvailableId, maxChangeId, generation })
     })
 
     /** D81 §3-C：一致性快照 + 固定水位（读事务内取数，快照完成后只拉水位之后的变更） */
@@ -59,6 +71,7 @@ export function mountSync(api: Hono, ctx: RouteContext): void {
 
     /** D46 双向同步：浏览器侧 diff 落库（幂等；变更日志带发起设备，不回声） */
     api.post('/sync/apply', async c => {
+        const started = Date.now()
         const body = (await c.req.json().catch(() => null)) as {
             deviceId?: string
             mutations?: unknown[]
@@ -69,6 +82,38 @@ export function mountSync(api: Hono, ctx: RouteContext): void {
         if (body.mutations.length > 2000) return c.json({ error: 'too_many_mutations' }, 400)
         // D148：暂停闸——浏览器→库 同步写入冻结
         if (store.getPref('sync_paused') === true) return c.json({ error: 'sync_paused', hint: '服务端已暂停同步，请在管理台排查后恢复' }, 409)
-        return c.json(applySyncMutations(store, body.deviceId, body.mutations))
+        const applied = applySyncMutations(store, body.deviceId, body.mutations)
+        const ok = applied.results.every(r => r.status === 'ok' || r.status === 'bound' || r.status === 'noop')
+        const kinds = new Set(
+            body.mutations
+                .map(m => String((m as { kind?: unknown })?.kind ?? ''))
+                .filter(Boolean),
+        )
+        const opKind = kinds.size === 0
+            ? 'other'
+            : kinds.size > 1
+              ? 'mixed'
+              : ([...kinds][0]!.includes('.create') ? 'create' : [...kinds][0]!.includes('.update') ? 'update' : [...kinds][0]!.includes('.move') ? 'move' : [...kinds][0]!.includes('.delete') ? 'delete' : 'other')
+        const firstErr = applied.results.find(r => r.status === 'failed' || r.status === 'conflict' || r.status === 'skipped')
+        const errorCode = !ok
+            ? firstErr?.status === 'conflict'
+                ? 'conflict'
+                : firstErr?.error?.includes('invalid')
+                  ? 'invalid'
+                  : 'other'
+            : undefined
+        trackSyncConverged(store, {
+            direction: 'push',
+            opKind,
+            ok,
+            durationMs: Date.now() - started,
+            backlog: store.browserOpsBacklog().pending,
+            ...(errorCode ? { errorCode } : {}),
+        })
+        trackOperationFinished(store, 'sync', Date.now() - started, ok, {
+            ...(errorCode ? { errorCode } : {}),
+            routeTemplate: '/api/v1/sync/apply',
+        })
+        return c.json(applied)
     })
 }

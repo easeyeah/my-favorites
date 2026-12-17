@@ -10,6 +10,7 @@ export { isCatchAllFolderName } from './purpose'
 import { CLASSIFY_PRINCIPLE, userRulesNote } from './classify-prompt'
 import type { FolderRow } from '../../db/store'
 import type { SuggestResult, Pipeline } from '../pipeline'
+import { runWithAiCall, runWithAiTask } from '../ai-usage'
 
 /** D142 A：兜底目录置信上限（常数即决策 D102④）——「其他/待整理/未分类/杂项/未归类」是兜底不是分类。
  *  实测 qwmkv.com 被 LLM 塞「其他 90%」：prompt 约束之外必须代码强制 cap（D98 教训：原则要代码强制）。 */
@@ -343,7 +344,12 @@ export const suggestMethods = {
             }
         })()
         try {
-            const out = await llm.chatJson<{
+            const out = await runWithAiTask(
+                this.store,
+                { taskKey: `suggest_${Date.now()}`, purpose: 'suggest', itemKeys: [], firstOrganize: false },
+                () =>
+                    runWithAiCall(() =>
+            llm.chatJson<{
                 purpose?: unknown
                 candidates?: Array<{ category?: string; confidence?: number }>
                 freeSuggestion?: {
@@ -369,6 +375,8 @@ export const suggestMethods = {
                     },
                 ],
                 { temperature: 0.1, timeoutMs },
+            ),
+                    ),
             )
             const answer = out?.purpose
             const numbered = !!answer && typeof answer === 'object' && 'evidenceId' in answer

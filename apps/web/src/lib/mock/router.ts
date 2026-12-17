@@ -15,6 +15,7 @@ import { handleAdmin } from './handlers/admin'
 import { handleInbox } from './handlers/inbox'
 import { handleSensitive } from './handlers/sensitive'
 import { handleImportExport } from './handlers/import-export'
+import { handleAnalytics } from './handlers/analytics'
 
 /** 返回 undefined = 路由未命中（调用方按 404 处理） */
 export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unknown {
@@ -47,6 +48,7 @@ export function mockRequest(method: string, rawPath: string, ctx: MockCtx): unkn
     handleInbox,
     handleSensitive,
     handleImportExport,
+    handleAnalytics,
     ]
     for (const h of handlers) {
         const r = h(method, path, seg, ctx, rawPath)

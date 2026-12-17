@@ -27,6 +27,7 @@ import {
     type NavTemplate,
 } from '../views/nav'
 import { esc, clientKeyOf, type RouteContext } from './context'
+import { trackAnonymousNavClick } from '../services/analytics'
 
 /** D164 常数：公开点击配额（合法连点放行、脚本刷量可挡）/ 语义路径配额（含一次 embedding 出网，从严） */
 const NAV_CLICK_RATE_MAX = 120
@@ -167,6 +168,8 @@ export function mountNavSite(root: Hono, ctx: RouteContext): void {
             const scopeIds = new Set(store.navSiteItems(slug).map(i => i.id))
             if (!bookmarkId || !scopeIds.has(bookmarkId)) return c.json({ error: 'not_in_scope' }, 404)
             store.recordBookmarkClick(bookmarkId)
+            // D213：匿名公开点击只计数，不归属站主账号（不计入任何账号活跃/书签打开事实）
+            trackAnonymousNavClick(store)
             return c.json({ ok: true })
         }),
     )

@@ -18,6 +18,7 @@ import { currentUserId, runAsUser } from '../../db/tenancy'
 import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
 import { classifyByPrototypes, cosine, isExcludedPrototype, type ProtoVerdict } from './proto-classify'
 import type { Store } from '../../db/store'
+import { recordAiCacheHit, runWithAiCall, runWithAiTask } from '../ai-usage'
 
 export interface EmbedConfig {
     baseUrl: string
@@ -47,8 +48,23 @@ export type EmbedUsageHook = (e: {
     usageMissing: boolean
 }) => void
 
-export function createEmbedFn(cfg: EmbedConfig, opts?: { onUsage?: EmbedUsageHook }): EmbedFn {
+export type EmbedAttemptHook = (e: {
+    model: string
+    outcome: 'success' | 'timeout' | 'error' | 'rejected'
+    durationMs: number
+    usage?: { promptTokens: number; completionTokens: number; totalTokens: number; usageMissing: boolean }
+}) => void
+
+export function createEmbedFn(cfg: EmbedConfig, opts?: { onUsage?: EmbedUsageHook; onAttempt?: EmbedAttemptHook }): EmbedFn {
     return async (inputs: string[]): Promise<number[][]> => {
+        const started = Date.now()
+        const emitAttempt = (outcome: 'success' | 'timeout' | 'error' | 'rejected', usage?: EmbedAttemptHook extends (e: infer E) => void ? (E extends { usage?: infer U } ? U : never) : never): void => {
+            try {
+                opts?.onAttempt?.({ model: cfg.model, outcome, durationMs: Date.now() - started, ...(usage ? { usage } : {}) })
+            } catch {
+                // 统计失败不影响主路径
+            }
+        }
         let res: Response
         try {
             res = await fetch(`${cfg.baseUrl}/embeddings`, {
@@ -61,25 +77,35 @@ export function createEmbedFn(cfg: EmbedConfig, opts?: { onUsage?: EmbedUsageHoo
                 signal: AbortSignal.timeout(30_000),
             })
         } catch (err) {
+            emitAttempt(err instanceof Error && err.name === 'TimeoutError' ? 'timeout' : 'error')
             throw new Error(`embed_request_failed:${String(err).slice(0, 120)}`)
         }
-        if (!res.ok) throw new Error(`embed_HTTP_${res.status}`)
+        if (!res.ok) {
+            emitAttempt('error')
+            throw new Error(`embed_HTTP_${res.status}`)
+        }
         const body = (await res.json().catch(() => null)) as {
             data?: Array<{ index?: number; embedding?: number[] }>
             usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
         } | null
         const data = body?.data ?? []
-        if (data.length !== inputs.length) throw new Error(`embed_count_${data.length}_${inputs.length}`)
+        if (data.length !== inputs.length) {
+            emitAttempt('error')
+            throw new Error(`embed_count_${data.length}_${inputs.length}`)
+        }
         const out: number[][] = []
         for (let i = 0; i < inputs.length; i++) {
             const row = data.find(d => (d.index ?? i) === i)
             const vec = row?.embedding
-            if (!Array.isArray(vec) || vec.length === 0) throw new Error(`embed_empty_${i}`)
+            if (!Array.isArray(vec) || vec.length === 0) {
+                emitAttempt('error')
+                throw new Error(`embed_empty_${i}`)
+            }
             out.push(vec)
         }
-        // D192：批量一次记一条（usage 为整批 token）
+        // D192：批量一次记一条（usage 为整批 token）；D213 同步尝试结果
+        const parsed = parseUsageBlock(body?.usage)
         if (opts?.onUsage) {
-            const parsed = parseUsageBlock(body?.usage)
             try {
                 opts.onUsage({
                     model: cfg.model,
@@ -92,6 +118,12 @@ export function createEmbedFn(cfg: EmbedConfig, opts?: { onUsage?: EmbedUsageHoo
                 // 用量上报失败不影响嵌入主路径
             }
         }
+        emitAttempt('success', {
+            promptTokens: parsed.promptTokens,
+            completionTokens: parsed.completionTokens,
+            totalTokens: parsed.totalTokens,
+            usageMissing: parsed.usageMissing,
+        })
         return out
     }
 }
@@ -163,14 +195,31 @@ export class EmbedProtoService implements ProtoHooks {
             const input = this.inputOf(bm, excerpt)
             const fingerprint = sha256Text(input)
             const existing = this.store.getBookmarkEmbedding(id)
-            if (existing && existing.fingerprint === fingerprint && existing.model === this.model) continue
+            if (existing && existing.fingerprint === fingerprint && existing.model === this.model) {
+                recordAiCacheHit(this.store, {
+                    purpose: 'embedding',
+                    taskKey: `embed_cache_${id}`,
+                    itemKeys: [id],
+                    firstOrganize: false,
+                })
+                continue
+            }
             todo.push({ id, input, fingerprint, folderId: bm.folder_id })
         }
         let written = 0
         for (let i = 0; i < todo.length; i += BATCH) {
             const batch = todo.slice(i, i + BATCH)
             try {
-                const vectors = await this.embedFn(batch.map(b => b.input))
+                const vectors = await runWithAiTask(
+                    this.store,
+                    {
+                        taskKey: `embed_${batch.map(b => b.id).sort().join('|').slice(0, 100)}`,
+                        purpose: 'embedding',
+                        itemKeys: batch.map(b => b.id),
+                        firstOrganize: false,
+                    },
+                    () => runWithAiCall(() => this.embedFn!(batch.map(b => b.input))),
+                )
                 for (let k = 0; k < batch.length; k++) {
                     const item = batch[k]!
                     if (!this.postCheck(item.id)) continue

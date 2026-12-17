@@ -14,6 +14,7 @@ export const INGEST_BATCH = 100
 export interface ImportDependencies {
     request?: BoundImportRequest
     deviceId?: string
+    importContext?: {id:string;source:"tree"|"file"}
 }
 
 export interface ImportStat {
@@ -61,6 +62,10 @@ export async function importItems(
                 idempotencyKey: batchKey,
                 body: JSON.stringify({
                     idempotencyKey: batchKey,
+                    ...(dependencies.importContext ? {importContext:{
+                        ...dependencies.importContext, last: i + INGEST_BATCH >= items.length,
+                        imported: stat.imported, skipped: stat.skipped, invalid: stat.invalid,
+                    }} : {}),
                     ...(deviceId ? { deviceId } : {}),
                     items: items.slice(i, i + INGEST_BATCH),
                 }),

@@ -4,7 +4,7 @@ import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { apiCall, type AdminConfig } from '@/lib/api'
-import { resolveSiteIcon } from '@/lib/favicon'
+import { peekCachedSiteIcon, rememberSiteIcon, resolveSiteIcon } from '@/lib/favicon'
 import { cn } from '@/lib/utils'
 
 // ---------- 按钮 ----------
@@ -286,8 +286,8 @@ export function LetterAvatar({ title, url, size = 'md' }: { title: string; url?:
 }
 
 /**
- * 站点图标：原始 favicon 优先（入库的 favicon_url → /api/favicon 异步回填），
- * 解析失败/隐私拦截/图片损坏时回退字母块——不再依赖第三方图标服务。
+ * 站点图标：入库 favicon_url → 本机 host 缓存 → /api/favicon 异步回填。
+ * 首帧尽量同步出图（peek/列表字段），避免翻页刷新先字母块再跳图标。
  */
 export function SiteIcon({
     title,
@@ -301,16 +301,29 @@ export function SiteIcon({
     faviconUrl?: string | null
     size?: 'sm' | 'md' | 'lg'
 }) {
-    const [resolved, setResolved] = useState<string | null>(null)
+    const [resolved, setResolved] = useState<string | null>(
+        () => faviconUrl || peekCachedSiteIcon(url) || null,
+    )
     const [broken, setBroken] = useState(false)
     const cls = { sm: 'size-7 rounded-md', md: 'size-8 rounded-lg', lg: 'size-9 rounded-lg' }[size]
     useEffect(() => {
-        setResolved(null)
         setBroken(false)
-        if (faviconUrl || !url) return
+        if (faviconUrl) {
+            rememberSiteIcon(url, faviconUrl)
+            setResolved(faviconUrl)
+            return
+        }
+        if (!url) {
+            setResolved(null)
+            return
+        }
+        const cached = peekCachedSiteIcon(url)
+        if (cached) setResolved(cached)
         let alive = true
         void resolveSiteIcon(url).then(v => {
-            if (alive && v) setResolved(v)
+            if (!alive) return
+            if (v) setResolved(v)
+            else if (!cached) setResolved(null)
         })
         return () => {
             alive = false
@@ -330,7 +343,7 @@ export function SiteIcon({
                 src={src}
                 alt=""
                 className="size-[80%] object-contain"
-                loading="lazy"
+                decoding="async"
                 onError={() => setBroken(true)}
             />
         </span>

@@ -1,3 +1,5 @@
+import { attachFixtureAccount } from './fixtures'
+import { driveSync } from './sync-driver'
 /** D91：真实浏览器收纳盒投递 → 自动转资料 → 浏览器节点消失 → 恢复后重建。
  * 使用独立鉴权 fixture，不修改真实开发库；视频识别不依赖 LLM 或外网抓取。
  */
@@ -77,14 +79,11 @@ for (const { kind, syncEnabled } of [
             attachLog(sw)
             ctx.on('serviceworker', attachLog)
             const page = await ctx.newPage()
-            await page.goto(`chrome-extension://${extId}/options.html`)
+            await page.goto(`chrome-extension://${extId}/popup.html`)
             await pointExtensionTo(page, AUTH_BASE)
-            await page.getByPlaceholder('alice').fill(FIXTURE_ADMIN.username)
-            await page.locator('#cloud-pw').fill(FIXTURE_ADMIN.password)
-            await page.locator('#cloud-login').click()
-            await expect(page.locator('#acct-in')).toBeVisible()
+            await attachFixtureAccount(page)
+            await expect(page.getByLabel('管理插件连接')).toBeVisible()
 
-            await page.getByRole('button', { name: '创建收纳盒' }).click()
             await expect
                 .poll(() =>
                     page.evaluate(async () => {
@@ -97,10 +96,9 @@ for (const { kind, syncEnabled } of [
                 String((await chrome.storage.local.get('inboxExtId')).inboxExtId),
             )
             if (syncEnabled) {
-                await page.locator('#sync-master').check()
-                await expect(page.locator('#msg-sync')).toContainText('已开启', { timeout: 15_000 })
+                await driveSync(page,'on')
             } else {
-                await expect(page.locator('#sync-master')).not.toBeChecked()
+                expect((await driveSync(page,'status')).on).toBe(false)
             }
 
             // 原生书签创建成功就是投递完成；不等待它在盒内停留，自动分类可能立即完成。
@@ -153,10 +151,10 @@ for (const { kind, syncEnabled } of [
             await expect(row.getByTitle('移出资料库（书签保留）')).toBeVisible()
             if (syncEnabled) {
                 await expect.poll(() => browserNodes(page, url), { timeout: 30_000 }).toHaveLength(1)
-                await page.locator('#sync-master').uncheck()
+                await driveSync(page,'off')
             } else {
                 expect(await browserNodes(page, url)).toHaveLength(0)
-                await expect(page.locator('#sync-master')).not.toBeChecked()
+                expect((await driveSync(page,'status')).on).toBe(false)
             }
             const restoredMaterial = await api<{ materialized: number }>(`/materials/${material!.id}`)
             expect(restoredMaterial.materialized).toBe(0)

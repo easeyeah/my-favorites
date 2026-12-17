@@ -477,14 +477,22 @@ export const settingsMethods = {
             priceSource: string | null
             priceBand?: string | null
             usageMissing?: boolean
+            /** D213：成本归属（official / byok / local / rule / unknown） */
+            costSource?: string | null
+            taskKey?: string | null
+            processedItems?: number
+            outcome?: 'success' | 'timeout' | 'rejected' | 'error' | 'cache_hit' | 'rule' | 'skipped'
+            attempt?: number
+            durationMs?: number | null
+            firstOrganize?: boolean
         },
     ): string {
         const id = newId()
         this.db
             .prepare(
                 `INSERT INTO ai_usage_event
-        (id,created_at,purpose,kind,model,prompt_tokens,completion_tokens,total_tokens,cost_usd_micros,price_source,usage_missing,price_band)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        (id,created_at,purpose,kind,model,prompt_tokens,completion_tokens,total_tokens,cost_usd_micros,price_source,usage_missing,price_band,cost_source,task_key,processed_items,outcome,attempt,duration_ms,first_organize)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
             )
             .run(
                 id,
@@ -499,6 +507,13 @@ export const settingsMethods = {
                 input.priceSource,
                 input.usageMissing ? 1 : 0,
                 input.priceBand ?? null,
+                input.costSource ?? 'unknown',
+                input.taskKey ?? null,
+                Math.max(0, Math.trunc(input.processedItems ?? 0)),
+                input.outcome ?? 'success',
+                Math.max(1, Math.trunc(input.attempt ?? 1)),
+                input.durationMs ?? null,
+                input.firstOrganize ? 1 : 0,
             )
         return id
     },
@@ -544,7 +559,7 @@ export const settingsMethods = {
             .prepare(
                 `SELECT model, purpose, kind, prompt_tokens, completion_tokens, total_tokens,
                         cost_usd_micros, price_source, price_band, created_at, usage_missing
-                 FROM ai_usage_event WHERE created_at >= ? ORDER BY created_at ASC`,
+                 FROM ai_usage_event WHERE created_at >= ? AND kind IN ('chat','embeddings') ORDER BY created_at ASC`,
             )
             .all(since) as Array<{
             model: string

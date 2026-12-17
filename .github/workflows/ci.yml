@@ -20,6 +20,10 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - name: 检查公开仓边界
+        run: |
+          node scripts/check-public-boundary.mjs --index
+          node --test scripts/check-public-boundary.test.mjs
       - run: pnpm install --frozen-lockfile
       - name: 功能改动必须附 changeset
         if: github.event_name == 'pull_request'
@@ -40,7 +44,27 @@ jobs:
           echo "commitlint range: ${FROM}..HEAD"
           pnpm commitlint --from "${FROM}" --to HEAD
       - run: pnpm typecheck
-      - run: pnpm test
+      - name: 非服务端包测试
+        run: |
+          pnpm --filter @mf/shared test
+          pnpm --filter @mf/ai test
+          pnpm --filter @mf/web test
+          pnpm --filter @mf/extension test
+      - name: 自建组测试（同一提交）
+        run: pnpm --filter @mf/server test:selfhosted
+      - name: 云端组测试（公开 CI 使用协议模拟服务）
+        run: pnpm --filter @mf/server test:cloud
+      - name: 公开协议契约（仅回环模拟服务）
+        env:
+          OPS_MOCK_PORT: '4100'
+        run: |
+          set -euo pipefail
+          node scripts/ops-mock.mjs &
+          MOCK_PID=$!
+          trap 'kill "$MOCK_PID" 2>/dev/null || true' EXIT
+          sleep 1
+          kill -0 "$MOCK_PID"
+          pnpm --filter @mf/server test:contract
       - run: pnpm --filter @mf/extension build
       - run: pnpm --filter @mf/web build
 

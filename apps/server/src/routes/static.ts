@@ -22,6 +22,7 @@ export function mountStatic(root: Hono): void {
         }
         // index.html 每请求读取（不缓存进内存）：dev 场景 web 构建产物更新后无需重启即生效
         root.get('/', c => c.html(readFileSync(path.join(webDist, 'index.html'), 'utf8')))
+        root.get('/newtab.html', c => c.html(readFileSync(path.join(webDist, 'newtab.html'), 'utf8')))
         // D143：PWA 根文件（manifest 与 SW 必须在站点根路径才满足 scope 与 share_target）
         const ROOT_FILES: Record<string, string> = {
             'manifest.webmanifest': 'application/manifest+json',

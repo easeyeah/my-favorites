@@ -44,7 +44,7 @@ test.afterAll(async () => {
     } catch {}
 })
 
-test('导入入口：onboarding 引导页 + options 收藏夹双向同步总开关（原型 01；D46 起 options 数据迁移卡收敛为同步开关）', async () => {
+test('D204 引导保留导入，弹窗不含密码表单，清单移除选项入口', async () => {
     let sw = context.serviceWorkers().find(w => w.url().startsWith('chrome-extension://'))
     for (let i = 0; i < 120 && !sw; i++) {
         await new Promise(r => setTimeout(r, 500))
@@ -56,12 +56,16 @@ test('导入入口：onboarding 引导页 + options 收藏夹双向同步总开�
     await page.waitForLoadState()
     await page.waitForTimeout(400)
     await expect(page.getByText('直接读取浏览器书签')).toBeVisible()
-    await page.goto(`chrome-extension://${extId}/options.html`)
+    await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
     await page.waitForTimeout(400)
-    await expect(page.getByText('收藏夹双向同步')).toBeVisible()
-    await expect(page.locator('#sync-master')).toBeAttached()
-    await expect(page.getByRole('button', { name: '立即同步' })).toBeVisible()
+    await expect(page.getByRole('heading',{name:'连接你的书签库'})).toBeVisible()
+    await expect(page.locator('input[type=password]')).toHaveCount(0)
+    const manifest=await page.evaluate(()=>chrome.runtime.getManifest())
+    expect(manifest.options_ui).toBeUndefined()
+    expect(manifest.options_page).toBeUndefined()
+    await expect(page.locator('#sync-master')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '立即同步' })).toHaveCount(0)
     // D46 退役入口不再出现
     await expect(page.getByText('一键导入浏览器全部书签')).toHaveCount(0)
     await expect(page.getByText('反向同步到浏览器')).toHaveCount(0)

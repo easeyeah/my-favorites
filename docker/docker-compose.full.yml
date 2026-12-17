@@ -12,15 +12,17 @@ services:
       target: prod
     ports:
       - "3000:3000"
+    # NAS 红线资源限制（可用 docker stats 验证 <300MB）
+    mem_limit: 300m
+    restart: unless-stopped
     environment:
       MF_FORM: self-hosted
+      MF_DEPLOYMENT: selfhosted
       PORT: 3000
       # 全离线：指向容器内 Ollama
       LLM_BASE_URL: http://ollama:11434/v1
       LLM_MODEL: qwen2.5:7b
       LLM_EMBEDDING_MODEL: nomic-embed-text
-      # NAS 红线资源限制（可用 docker stats 验证 <300MB）
-      MEM_LIMIT: 300m
       # 每周维护任务（死链涓流；查重每次请求实时计算，不属调度 D109）
       MF_MAINTENANCE_INTERVAL_HOURS: 168
       # 数据落盘（SQLite + 快照）
@@ -42,6 +44,7 @@ services:
   ollama:
     container_name: my-favorites-ollama
     image: ollama/ollama:latest
+    restart: unless-stopped
     volumes:
       - ollama-models:/root/.ollama
     # GPU 用户可取消注释以下段落

@@ -1,7 +1,7 @@
 {
     "name": "my-favorites 管理台",
     "short_name": "my-favorites",
-    "description": "把书签整理成每天用的导航主页：书签库 / 资料库 / 公开导航站",
+    "description": "集中管理个人书签与资料，支持 AI 整理、搜索与同步",
     "lang": "zh-CN",
     "start_url": "/",
     "scope": "/",

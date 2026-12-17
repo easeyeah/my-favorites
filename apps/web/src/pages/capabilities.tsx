@@ -5,9 +5,10 @@
  */
 import { useEffect, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
-import { Bot, ChartColumn, Database, Sparkles, Webhook } from 'lucide-react'
+import { PanelsTopLeft, Bot, ChartColumn, Database, Sparkles, Webhook } from 'lucide-react'
 import { PageScroll } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
+import { NewtabCard } from '@/components/settings/newtab-card'
 import { ModulesCard } from '@/components/settings/modules-card'
 import { LearningCard } from '@/components/settings/learning-card'
 import { ProvidersCard } from '@/components/settings/providers-card'
@@ -19,11 +20,11 @@ type SectionGroup = 'AI' | '集成'
 
 const SECTION_GROUPS: Array<{ label: SectionGroup; subs: string[] }> = [
     { label: 'AI', subs: ['modules', 'ai', 'learning', 'usage'] },
-    { label: '集成', subs: ['mcp', 'webhooks'] },
+    { label: '集成', subs: ['newtab', 'mcp', 'webhooks'] },
 ]
 
 /** 旧设置深链迁移表——Settings 页据此 replace 到本页（usage 仅能力页新生，不在此表） */
-export const CAPABILITY_SUBS = ['modules', 'ai', 'learning', 'mcp', 'webhooks', 'usage'] as const
+export const CAPABILITY_SUBS = ['modules', 'ai', 'learning', 'mcp', 'webhooks', 'usage', 'newtab'] as const
 export type CapabilitySub = (typeof CAPABILITY_SUBS)[number]
 
 const SECTIONS: Array<{
@@ -65,6 +66,14 @@ const SECTIONS: Array<{
         desc: '调用次数、token 与按模型自动估价（D192）',
         content: () => <AiUsageCard />,
         group: 'AI',
+    },
+    {
+        sub: 'newtab',
+        icon: <PanelsTopLeft className="size-4" />,
+        title: '新标签页',
+        desc: '预览起始页或下载独立扩展',
+        content: () => <NewtabCard />,
+        group: '集成',
     },
     {
         sub: 'mcp',

@@ -70,16 +70,17 @@ test('粘贴收藏 → 服务端自动归位（无扩展、无手动触发）', 
         method: 'POST',
         body: JSON.stringify({ url: 'https://github.com/d143-e2e/probe', title: 'D143 E2E 仓库' }),
     })
-    // 创建即落收纳盒（无目录参数）；随后服务端触发归位流水线（github 域名规则，无需 LLM）
+    // 无目录参数时创建进收纳盒，再由规则流水线归位（github →「开发」）。
+    // 高置信规则路径可在同一请求的微任务内完成移动，响应里的 folder_id 可能已是终态——
+    // 与单测同口径：只断言最终落点，不锁「响应瞬间仍在盒内」。
     const inbox = (await api<Array<{ id: string; is_system_inbox: number }>>('/folders')).find(
         f => f.is_system_inbox === 1,
     )
     expect(inbox).toBeTruthy()
-    expect(bm.folder_id).toBe(inbox!.id)
 
-    let placedFolderId = ''
+    let placedFolderId = bm.folder_id !== inbox!.id ? bm.folder_id : ''
     const deadline = Date.now() + 15_000
-    while (Date.now() < deadline) {
+    while (!placedFolderId && Date.now() < deadline) {
         const cur = await api<{ folder_id: string }>(`/bookmarks/${bm.id}`)
         if (cur.folder_id !== inbox!.id) {
             placedFolderId = cur.folder_id

@@ -29,6 +29,8 @@ import { bookmarkGate } from '../sensitive/sensitive'
 import { SensitiveSemanticIndex } from '../sensitive/sensitive-semantic'
 import type { OrganizeService } from './organize'
 import { enqueueMirrorMoves } from './organize'
+import { trackFeatureUsed, trackPlacements, trackPreviewRated } from '../analytics'
+import { isFirstOrganizePending, runWithAiCall, runWithAiTask } from '../ai-usage'
 import { newId, now } from '../../db/connection'
 import { currentUserId, runAsUser } from '../../db/tenancy'
 import {
@@ -641,6 +643,23 @@ export class OrganizeTaskService {
         }
         this.store.setOrganizeTaskItemVerdict(itemId, verdict === 'ok' ? 1 : verdict === 'wrong' ? 0 : null)
         this.refreshVerdicts(taskId)
+        const reason = String(item.plan_reason ?? '')
+        const source = reason.includes('rule')
+            ? 'rule'
+            : reason.includes('proto')
+              ? 'prototype'
+              : reason.includes('user_rule')
+                ? 'user_rule'
+                : reason
+                  ? 'model'
+                  : 'unknown'
+        trackPreviewRated(this.store, {
+            taskId,
+            itemId,
+            verdict,
+            source,
+            confidenceBand: 'unknown',
+        })
         return { task: this.view(this.store.getOrganizeTask(taskId)!) }
     }
 
@@ -1163,13 +1182,17 @@ export class OrganizeTaskService {
         }
     }
 
+    planningModel() {
+        return this.llmFor('organize') ?? this.llmFor('summarize')
+    }
+
     /** 规划阶段：只规划尚无判断的条目（继续剩余时沿用已持久化的判断）；返回是否真的规划了（预览分流依据） */
     private async planPhase(task: OrganizeTaskRow, lease: string): Promise<boolean> {
         const taskId = task.id
         const pending = this.store.organizeTaskItemsByDecision(taskId, ['remaining'])
         const unplanned = pending.filter(it => !it.plan_decision)
         if (unplanned.length === 0) return false
-        const llm = this.llmFor('organize') ?? this.llmFor('summarize')
+        const llm = this.planningModel()
         const host: PlanHost = {
             store: this.store,
             callJson: <T>(messages: ChatMessage[], timeoutMs?: number) => this.callJson<T>(llm!, messages, timeoutMs),
@@ -1193,7 +1216,16 @@ export class OrganizeTaskService {
             mode = 'ai'
             // D120：已有目录优先（prefs organize_prefer_existing_dirs，默认关 = 按内容重新规划精简分类）
             const preferExistingDirs = this.store.getPref('organize_prefer_existing_dirs') === true
-            outcome = await planWithAi(host, task, unplanned, preferExistingDirs)
+            outcome = await runWithAiTask(
+                this.store,
+                {
+                    taskKey: `task_${taskId}`,
+                    purpose: 'organize',
+                    itemKeys: unplanned.map(it => it.bookmark_id),
+                    firstOrganize: isFirstOrganizePending(this.store),
+                },
+                () => planWithAi(host, task, unplanned, preferExistingDirs),
+            )
         } else {
             mode = 'rule_only'
             outcome = planRuleOnly(host, task, unplanned)
@@ -1439,6 +1471,32 @@ export class OrganizeTaskService {
                 for (const id of converted) this.store.setMaterialVersion(id, versionId)
                 for (const id of appliedIds) this.store.setOrganizeTaskItemVersion(id, versionId)
                 for (const name of adoptionNames) this.store.recordCategoryAdoption(name)
+                const sourceOf = (reason: unknown): string => {
+                    const r = String(reason ?? '')
+                    if (r.includes('domain_rule') || r.includes('rule')) return 'rule'
+                    if (r.includes('proto')) return 'prototype'
+                    if (r.includes('user_rule') || r.includes('preference')) return 'user_rule'
+                    if (r) return 'model'
+                    return 'unknown'
+                }
+                trackPlacements(
+                    this.store,
+                    versionId,
+                    versionActions
+                        .filter((a): a is { type: string; bookmarkId: string; fromFolderId?: string; toFolderId?: string; reason?: string } => {
+                            const x = a as { type?: string; bookmarkId?: string; toFolderId?: string }
+                            return x.type === 'move' && typeof x.bookmarkId === 'string' && typeof x.toFolderId === 'string'
+                        })
+                        .map(a => ({
+                            bookmarkId: a.bookmarkId,
+                            fromFolderId: a.fromFolderId ?? null,
+                            toFolderId: a.toFolderId!,
+                            versionId,
+                            taskKind: 'organize' as const,
+                            source: sourceOf(a.reason),
+                        })),
+                )
+                trackFeatureUsed(this.store, 'reorganize', 'manual')
             }
             this.store.updateOrganizeTask(taskId, { plan_json: JSON.stringify(plan), lease_at: now() })
             this.refreshCounters(taskId)
@@ -1675,16 +1733,18 @@ export class OrganizeTaskService {
         timeoutMs: number = PLAN_LLM_TIMEOUT_MS,
     ): Promise<T> {
         let lastErr: unknown
-        for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-                return await this.withSlot(this.llmQueue, 'llm', () => llm.chatJson<T>(messages, { timeoutMs }))
-            } catch (err) {
-                lastErr = err
-                if (isLlmContentModeration(err)) throw err
-                if (attempt === 0) await sleep(600)
+        return runWithAiCall(async () => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    return await this.withSlot(this.llmQueue, 'llm', () => llm.chatJson<T>(messages, { timeoutMs }))
+                } catch (err) {
+                    lastErr = err
+                    if (isLlmContentModeration(err)) throw err
+                    if (attempt === 0) await sleep(600)
+                }
             }
-        }
-        throw lastErr
+            throw lastErr
+        })
     }
 
     private crawl(bookmarkId: string): Promise<{ ok: boolean; reason?: string; detail?: string; text?: string }> {

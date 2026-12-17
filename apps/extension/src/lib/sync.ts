@@ -19,8 +19,8 @@
  * 浏览器侧的叶子删除与目录树删是同一个确认单元，挂起期间持久保留操作与范围，确认后才执行。
  */
 import { browser } from 'wxt/browser'
-import { INBOX_FOLDER_TITLE, isVirtualBookmarkRootTitle } from '@mf/shared'
-import { api, getConfig, saveConfig } from './api'
+import { INBOX_FOLDER_TITLE, classifyBookmarkRoot, isVirtualBookmarkRootTitle } from '@mf/shared'
+import { api, getConfig, saveConfig, trackEvent } from './api'
 import { getDeviceId, pruneEmptyMirrorFolders, reportDeviceSyncState } from './device'
 import { drainBrowserExecutor, withBrowserExecutor } from './executor'
 import {
@@ -230,14 +230,18 @@ async function walkBrowser(): Promise<Walked> {
                 continue
             }
             if (!n.id || n.id === '0') continue
-            // D55：第一层虚拟根无条件穿透；D81：穿透时分类根映射（书签栏 → bar，其他书签 → other）
-            if (isVirtualBookmarkRootTitle(n.title, depth)) {
+            // D55：第一层虚拟根无条件穿透；标准根 id（1/2/3）优先于标题——Edge 英文「Favorites bar」
+            // 与集合「Favorites Bar」大小写不一致时，仍不得把栏根当成普通目录推入库。
+            // D81：穿透时分类根映射（书签栏 → bar，其他书签 → other）
+            const rootClass = depth === 0 ? classifyBookmarkRoot(n) : null
+            if (rootClass || isVirtualBookmarkRootTitle(n.title, depth)) {
                 const childRoot =
-                    n.id === '1'
+                    rootClass ??
+                    (n.id === '1'
                         ? 'bar'
                         : n.id === '2' || n.id === '3' || OTHER_ROOT_TITLES.has((n.title ?? '').trim())
                           ? 'other'
-                          : root
+                          : root)
                 if (n.children) walk(n.children, path, depth + 1, childRoot)
                 continue
             }
@@ -1729,8 +1733,8 @@ export function stopEventStream(): void {
 
 // ---------- 对外 API ----------
 /** 通用关停：先禁止新轮次，再等已开始的引擎完成；不暂停无关的普通浏览器操作。 */
-async function stopSyncEngine(): Promise<void> {
-    await setFavoritesSyncFlag(false)
+async function stopSyncEngine(expected?: ConnectionIdentity): Promise<void> {
+    await setFavoritesSyncFlag(false, expected)
     await clearSyncTriggers()
     if (running) {
         try {
@@ -1758,6 +1762,16 @@ export async function pauseForReimport(expected: ConnectionIdentity, leaseId: st
         deadline,
     )
     await waitForBrowserWriteStep(assertBrowserWritePause(account, leaseId), deadline)
+}
+
+// 退出必须关停本机引擎。设备状态上报失败也要继续清除凭据。
+export async function stopSyncForLogout(expected: ConnectionIdentity) {
+    await stopSyncEngine(expected)
+    try {
+        await reportDeviceSyncState(false, expected)
+    } catch (error) {
+        console.warn('退出时未能上报同步关闭', error)
+    }
 }
 
 export async function setFavoritesSync(on: boolean): Promise<SyncInfo> {
@@ -1857,6 +1871,7 @@ async function cancelGuardedDeletes(): Promise<SyncInfo> {
 }
 
 export async function runSyncTick(opts: { confirmDeletes?: boolean; cancelDeletes?: boolean } = {}): Promise<SyncInfo> {
+    const started = Date.now()
     try {
         const { favoritesSync } = await getConfig()
         if (!favoritesSync) return { at: Date.now(), phase: 'tick', ok: false, error: 'sync_off' }
@@ -1864,9 +1879,29 @@ export async function runSyncTick(opts: { confirmDeletes?: boolean; cancelDelete
         if (opts.cancelDeletes || opts.confirmDeletes) while (running) await running
         const info = await runExclusive(opts.cancelDeletes ? cancelGuardedDeletes : () => doTick(opts.confirmDeletes === true), 'tick')
         await setInfoWrapped(info)
+        void trackEvent(
+            'operation_finished',
+            {
+                kind: 'sync',
+                ok: info.ok,
+                durationMs: Math.min(600_000, Date.now() - started),
+                ...(info.ok ? {} : { errorCode: /401|unauthor/i.test(String(info.error ?? '')) ? 'unauthorized' : 'other' }),
+            },
+            'extension',
+        )
         return info
     } catch (err) {
         await markSyncError(err)
+        void trackEvent(
+            'operation_finished',
+            {
+                kind: 'sync',
+                ok: false,
+                durationMs: Math.min(600_000, Date.now() - started),
+                errorCode: /401|unauthor/i.test(String(err)) ? 'unauthorized' : 'network',
+            },
+            'extension',
+        )
         return { at: Date.now(), phase: 'tick', ok: false, state: 'error', error: String(err).slice(0, 200) }
     }
 }

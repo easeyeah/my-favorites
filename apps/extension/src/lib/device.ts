@@ -7,7 +7,7 @@
  *  - 监听循环保护：自己执行的移动不再触发收件箱处理（mirrorGuard）
  */
 import { browser } from 'wxt/browser'
-import { VIRTUAL_BOOKMARK_ROOT_TITLES as VIRTUAL_SHELL_TITLES } from '@mf/shared'
+import { isVirtualBookmarkRootTitle } from '@mf/shared'
 import { api, getConfig, saveConfig } from './api'
 import { withBrowserExecutor } from './executor'
 import { assertConnectionIdentity, type ConnectionIdentity } from './browser-write-pause'
@@ -334,8 +334,8 @@ export async function pruneEmptyMirrorFolders(): Promise<number> {
     // D55：清理引擎误建的虚拟根名空壳（如顶层「收藏夹栏」文件夹——正常浏览器不存在此物）
     for (const n of barChildren) {
         if (!n.url && n.id !== '1' && n.id !== '2' && (n.title ?? '').trim() && (await isEmptyFolder(n.id))) {
-            const isVirtShell = VIRTUAL_SHELL_TITLES.has((n.title ?? '').trim())
-            if (isVirtShell) {
+            // 与 sync walk 同口径：大小写不敏感（Edge「Favorites bar」）
+            if (isVirtualBookmarkRootTitle(n.title, 0)) {
                 await browser.bookmarks.removeTree(n.id).catch(() => undefined)
                 pruned++
             }

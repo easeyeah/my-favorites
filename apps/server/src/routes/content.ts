@@ -9,6 +9,7 @@ import { captureRequest, isPrivacyDomain } from '@mf/shared'
 import { resolveFavicon } from '../services/favicon'
 import { ipCoveredByAllowlist } from '../security/fetch-guard'
 import { privateVisible, type RouteContext } from './context'
+import { trackOperationFinished } from '../services/analytics'
 
 export function mountContent(api: Hono, ctx: RouteContext): void {
     const { store, pipeline, semantic, guardConfig } = ctx
@@ -77,6 +78,7 @@ export function mountContent(api: Hono, ctx: RouteContext): void {
     // 前端 SiteIcon 对缺图书签异步调用；成功后以 data URL 持久化到 bookmarks.favicon_url，
     // 与扩展快照捕获通道同字段同语义——一次获取，列表/导航站/新标签页全部复用
     api.get('/favicon', async c => {
+        const started = Date.now()
         const url = c.req.query('url') ?? ''
         let parsed: URL | null = null
         try {
@@ -95,10 +97,12 @@ export function mountContent(api: Hono, ctx: RouteContext): void {
             isPrivateBookmark: bm?.is_private === 1,
         })
         if (!decision.allowed && !ipCoveredByAllowlist(parsed.hostname.replace(/^\[|\]$/g, ''), guardConfig)) {
+            trackOperationFinished(store, 'favicon', Date.now() - started, false, { errorCode: 'privacy_blocked' })
             return c.json({ favicon_url: null, reason: `privacy_${decision.reason}` })
         }
         const icon = await resolveFavicon(url, guardConfig)
         if (icon && bm) store.updateBookmark(bm.id, { favicon_url: icon })
+        trackOperationFinished(store, 'favicon', Date.now() - started, Boolean(icon), icon ? undefined : { errorCode: 'not_found' })
         return c.json({ favicon_url: icon })
     })
 }

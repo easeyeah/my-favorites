@@ -4,8 +4,9 @@
 # ---------- 基础：依赖与源码 ----------
 FROM node:24-alpine AS deps
 WORKDIR /app
-RUN corepack enable && pnpm config set store-dir /app/.pnpm-store
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+# 先读取仓库锁定的 packageManager，再启动 pnpm。所有构建阶段复用同一工具和依赖缓存。
+RUN corepack enable && pnpm config set store-dir /app/.pnpm-store
 COPY apps/server/package.json apps/server/package.json
 COPY apps/extension/package.json apps/extension/package.json
 COPY apps/web/package.json apps/web/package.json
@@ -13,32 +14,23 @@ COPY packages/shared/package.json packages/shared/package.json
 COPY packages/ai/package.json packages/ai/package.json
 RUN pnpm fetch
 
-FROM node:24-alpine AS base
-WORKDIR /app
-RUN corepack enable
-ENV NODE_ENV=production
 
 # ---------- dev 目标：整仓安装 + watch 热重载（docker-compose.dev.yml 使用） ----------
-FROM base AS dev
+FROM deps AS dev
 ENV NODE_ENV=development
-COPY --from=deps /app/.pnpm-store /app/.pnpm-store
-RUN pnpm config set store-dir /app/.pnpm-store
 COPY . .
 RUN pnpm install --frozen-lockfile --prefer-offline
 CMD ["pnpm", "--filter", "@mf/server", "dev"]
 
-# ---------- 生产目标：构建层打 bundle，运行层无 pnpm/无 node_modules（红线 <200MB） ----------
-FROM base AS build
+# ---------- 生产目标：构建层打 bundle，运行层无 pnpm/无 node_modules（红线 ≤250MB） ----------
+FROM deps AS build
 ENV NODE_ENV=development
-COPY --from=deps /app/.pnpm-store /app/.pnpm-store
-RUN pnpm config set store-dir /app/.pnpm-store
-COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY tsconfig.base.json ./
 COPY packages/shared packages/shared
 COPY packages/ai packages/ai
 COPY apps/server apps/server
 COPY apps/web apps/web
-RUN pnpm install --frozen-lockfile --prefer-offline
+RUN pnpm --filter @mf/server... --filter @mf/web... install --frozen-lockfile --prefer-offline
 RUN pnpm --filter @mf/server build \
   && pnpm --filter @mf/web build \
   && cp -r apps/web/dist web-dist
@@ -51,6 +43,7 @@ COPY --from=build /app/web-dist ./web-dist
 
 ENV PORT=3000 \
     MF_FORM=self-hosted \
+    MF_DEPLOYMENT=selfhosted \
     DATA_DIR=/data
 VOLUME ["/data"]
 EXPOSE 3000

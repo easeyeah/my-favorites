@@ -70,10 +70,7 @@ export function McpCard() {
                     ) : (
                         <>
                             <p>
-                                服务端设置了管理员密码（或已完成首启设置）时，MCP 需要 Bearer
-                                令牌——与管理台登录同源，无需单独的 API Key。登录管理台后复制下方示例并替换
-                                <code className="font-mono"> &lt;令牌&gt;</code>{' '}
-                                占位符（扩展端可在插件设置页登录后获取）。
+                                需要鉴权时，请登录管理台，再复制包含当前会话令牌的配置。请妥善保管令牌。
                             </p>
                             <p className="text-muted-foreground mt-1.5">
                                 服务端未设置密码（纯内网本地使用）时无需鉴权，直接连接；公网暴露务必设置密码。

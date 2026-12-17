@@ -312,7 +312,16 @@ export const browserReimportMethods = {
             if (row.received !== row.total) {
                 throw new BrowserReimportError('upload_incomplete', '浏览器书签尚未全部上传，原书签库未改变，请继续上传。')
             }
-            validateBatches(db, row)
+            if (this.assertBookmarkCapacity) {
+                const keys = new Set<string>()
+                validateBatches(db, row, item => {
+                    const key = canonicalizeUrl(item.url)?.canonical
+                    if (key) keys.add(key)
+                })
+                this.assertBookmarkCapacity(keys.size, true)
+            } else {
+                validateBatches(db, row)
+            }
             if (this.browserReimportInventory().revision !== row.revision) {
                 throw new BrowserReimportError('library_changed', '书签库在确认后发生了变化，原书签库未改变，请重新预检并确认。')
             }
@@ -382,6 +391,7 @@ export const browserReimportMethods = {
                             urlCanonical: canonical.canonical,
                             title: item.title,
                             addedAt: item.addedAt,
+                            batchCapacityChecked: true,
                             urlKeyVersion: canonical.rulesVersion,
                             isPrivate,
                         })

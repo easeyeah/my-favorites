@@ -12,14 +12,23 @@ import { BrowserReimportService } from '../services/browser-reimport'
 import { dispatchWebhooks } from '../services/hooks'
 import { fetchGuardConfigFromEnv, type FetchGuardConfig } from '../security/fetch-guard'
 import type { AppDeps } from '../app'
+import { resolveRuntimeDeployment, type RuntimeDeployment } from '../deployment/runtime'
+import type { DeploymentPolicy } from '../deployment/policy'
+import { EntitlementDenied, type EntitlementService } from '../deployment/entitlements'
+import { configureAnalyticsRuntime } from '../services/analytics'
 
-export interface RouteContext extends Omit<AppDeps, 'registry' | 'userDbs' | 'guardConfig'> {
+export interface RouteContext extends Omit<AppDeps, 'registry' | 'userDbs' | 'guardConfig' | 'deployment'> {
     /** 主库注册表（用户 / 令牌 / 部署级设置 / slug 索引）——AppDeps 里可选，到这里必已解析 */
     registry: Registry
     /** 用户库池（多用户隔离：每用户独立 SQLite 文件） */
     userDbs: UserDbManager
     /** 网络守卫配置（favicon 等出站抓取用）；缺省按环境变量推断，测试可注入回环放行 */
     guardConfig: FetchGuardConfig
+    /** D214 部署形态/身份策略/权益服务 */
+    deployment: RuntimeDeployment
+    policy: DeploymentPolicy
+    entitlements: EntitlementService
+    instanceId: string
     /** D50 变更广播（Store 钩子 → SSE 订阅者） */
     hub: ChangeHub
     browserReimport: BrowserReimportService
@@ -37,8 +46,21 @@ export function createRouteContext(deps: AppDeps): RouteContext {
     // 用户名登录 + 多用户隔离，不再有 self/cloud 分叉（缺省自建实例，既有测试零改动）
     const registry = deps.registry ?? new Registry(store.db)
     const userDbs = deps.userDbs ?? new UserDbManager(deps.dataDir, store.db)
+    const deployment = resolveRuntimeDeployment(registry, deps.deployment)
+    const policy = deployment.policy
+    const entitlements = deployment.entitlements
+    // D217：自建关闭产品分析采集；仅云端可开
+    configureAnalyticsRuntime({ cloud: policy.isCloud })
+    store.auditInstanceId = deployment.instanceId
+    if (entitlements.kind === 'cloud') {
+        store.assertBookmarkCapacity = (delta, replace = false) => {
+            const current = replace ? 0 : store.countBookmarks().total
+            const decision = entitlements.checkQuota(currentUserId(), 'bookmarks', current, delta)
+            if (decision.failure) throw new EntitlementDenied(decision.failure)
+        }
+    }
     // 旧单管理员部署自动 provisioning owner 用户名账号（admin/旧密码）——统一表单可登录既有数据
-    registry.ensureOwnerAccount(deps.adminPassword)
+    if (deployment.kind === 'selfhosted') registry.ensureOwnerAccount(deps.adminPassword)
     const guardConfig = deps.guardConfig ?? fetchGuardConfigFromEnv()
 
     // D50：变更广播（Store 钩子 → SSE 订阅者）
@@ -51,8 +73,18 @@ export function createRouteContext(deps: AppDeps): RouteContext {
     deps.organizeTasks.onApplied = task =>
         dispatchWebhooks(store, 'bookmark.organized', { applied: task.moved + task.converted })
 
-    const adminRequired = (c: Context): Response | null =>
-        registry.isAdmin(currentUserId()) ? null : c.json({ error: 'admin_required' }, 403)
+    const adminRequired = (c: Context): Response | null => {
+        // D218：用户台无实例管理面（自建单用户 / 云端归运营）
+        return c.json(
+            {
+                error: 'instance_management_unavailable',
+                hint: policy.isCloud
+                    ? '官方云不提供实例管理；账号与设备由「账号与安全」自助管理'
+                    : '自建为单用户实例，不提供系统管理与实例审计（D218）',
+            },
+            403,
+        )
+    }
 
     const listVisibleBookmarks = (c: {
         req: { header: (n: string) => string | undefined; query: (n: string) => string | undefined }
@@ -71,7 +103,20 @@ export function createRouteContext(deps: AppDeps): RouteContext {
     }
 
     const browserReimport = new BrowserReimportService(store, registry, deps.dataDir)
-    return { ...deps, registry, userDbs, guardConfig, hub, browserReimport, adminRequired, listVisibleBookmarks }
+    return {
+        ...deps,
+        registry,
+        userDbs,
+        guardConfig,
+        deployment,
+        policy,
+        entitlements,
+        instanceId: deployment.instanceId,
+        hub,
+        browserReimport,
+        adminRequired,
+        listVisibleBookmarks,
+    }
 }
 
 // ---------- 请求辅助（只依赖请求本身，不持有应用状态） ----------

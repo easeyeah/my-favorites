@@ -18,7 +18,7 @@ test.beforeAll(async () => {
     const r = await fetch(`${AUTH_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(FIXTURE_ADMIN),
+        body: JSON.stringify({ ...FIXTURE_ADMIN, label: 'extension' }),
     })
     adminToken = ((await r.json()) as { token: string }).token
 })
@@ -114,4 +114,15 @@ test('welcome「直接读取浏览器书签」：多级目录入库 + 超长标�
     const long = bookmarks.find(b => b.url_raw === longUrl)
     expect(long, '超长标题不应导致整批 400').toBeTruthy()
     expect(long!.title.length).toBeLessThanOrEqual(200)
+
+    await page.getByRole('button', { name: /使用指南/ }).click()
+    const opened = context.waitForEvent('page')
+    await page.getByRole('button', { name: '浏览器与同步' }).click()
+    const admin = await opened
+    await admin.waitForURL(AUTH_BASE + '/#settings/browser')
+    await expect(admin.locator('#sync-master')).toBeVisible()
+    await page.goto(`chrome-extension://${extId}/viewer.html?bookmarkId=${long!.id}`)
+    const fromViewer = context.waitForEvent('page')
+    await page.getByRole('button', { name: '管理台设置' }).click()
+    await expect((await fromViewer).locator('#sync-master')).toBeVisible()
 }, 180_000)

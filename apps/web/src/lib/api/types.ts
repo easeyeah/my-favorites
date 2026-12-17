@@ -3,6 +3,8 @@ export interface AdminConfig {
     token: string
 }
 
+import type { AuthCapabilities, DeploymentKind, EntitlementView as SharedEntitlementView, PreLoginCapabilities } from '@mf/shared'
+
 export interface HealthInfo {
     ok: boolean
     form: string
@@ -11,6 +13,9 @@ export interface HealthInfo {
     registrationOpen?: boolean
     /** D134：全新生产实例首账号注册需引导凭据（与 setup 同等保护） */
     setupRequired?: boolean
+    /** D214：部署形态与登录前能力（旧服务缺字段时按旧字段回退） */
+    deployment?: DeploymentKind
+    capabilities?: PreLoginCapabilities
 }
 
 export interface AuthIdentity {
@@ -21,7 +26,12 @@ export interface AuthIdentity {
     isAdmin: boolean
     registrationOpen: boolean
     deployMode: 'unified' | 'self' | 'cloud'
+    /** D214：部署形态与登录后能力（旧服务缺字段时隐藏未知特权） */
+    deployment?: DeploymentKind
+    capabilities?: AuthCapabilities
 }
+
+export type EntitlementView = SharedEntitlementView
 
 export interface SystemUser {
     id: string

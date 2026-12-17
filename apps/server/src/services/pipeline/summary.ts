@@ -4,6 +4,7 @@ import { sha256Text } from '../../security/hash'
 import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
 import type { Pipeline } from '../pipeline'
+import { runWithAiCall, runWithAiTask } from '../ai-usage'
 
 export const summaryMethods = {
     async maybeSummarize(this: Pipeline, bookmarkId: string, awaitRun = false): Promise<boolean> {
@@ -47,12 +48,17 @@ export const summaryMethods = {
                     .materialFacets(false)
                     .tags.slice(0, 40)
                     .map(t => t.tag)
-                const out = await llm.chatJson<{
-                    summary: string
-                    tags: string[]
-                    keywords: string[]
-                    category?: string[]
-                }>([
+                const out = await runWithAiTask(
+                    this.store,
+                    { taskKey: `summary_${bookmarkId}`, purpose: 'summarize', itemKeys: [bookmarkId], firstOrganize: false },
+                    () =>
+                        runWithAiCall(() =>
+                            llm.chatJson<{
+                                summary: string
+                                tags: string[]
+                                keywords: string[]
+                                category?: string[]
+                            }>([
                     {
                         role: 'system',
                         content:
@@ -62,7 +68,9 @@ export const summaryMethods = {
                         role: 'user',
                         content: `标题：${bm.title}\nURL：${bm.url_canonical}\n已有标签库（优先复用，如适用）：${knownTags.join('、') || '（暂无）'}\n正文：${l2.slice(0, 4000)}`,
                     },
-                ])
+                ]),
+                        ),
+                )
                 // DEV-03：响应完成后提交前重读策略与状态——过期结果丢弃并给原因码
                 const after = this.store.getBookmark(bookmarkId)
                 if (

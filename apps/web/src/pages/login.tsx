@@ -1,8 +1,8 @@
 /**
- * D73 统一登录：自建与官方云只有服务端地址不同，不再有两套界面。
- * 留空用户名仍可使用旧单管理员密码登录；注册入口仅由实例的 registrationOpen 决定。
+ * D214 统一登录：账号属于当前服务，部署能力决定注册和首启入口。
+ * 留空用户名仍可使用旧单管理员密码登录；旧服务兼容 registrationOpen。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MonitorPlay, AlertCircle, KeyRound, ShieldCheck, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -15,7 +15,10 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { ApiError, auth, probeHealth, storeToken, type AdminConfig } from '@/lib/api'
+import { clearAnalyticsClientState, invalidateAnalyticsConsent } from '@/lib/analytics'
+import { LOGOUT_NOTICE, resumeBrowser } from '@/lib/browser-link'
 import { isMock, MOCK_KEY } from '@/lib/mock'
+import { clearCapabilityCache, derivePreLoginCapabilities } from '@/lib/capabilities'
 
 export function LoginPage({
     cfg,
@@ -27,6 +30,8 @@ export function LoginPage({
     onAuthed: () => void
 }) {
     const mock = isMock()
+    const [logoutNotice] = useState(() => sessionStorage.getItem(LOGOUT_NOTICE))
+    useEffect(() => { sessionStorage.removeItem(LOGOUT_NOTICE) }, [])
     const [serverUrl, setServerUrl] = useState(cfg.serverUrl || window.location.origin)
     const [username, setUsername] = useState('')
     const [password, setPassword] = useState('')
@@ -35,8 +40,11 @@ export function LoginPage({
     const [busy, setBusy] = useState(false)
     const [registerMode, setRegisterMode] = useState(false)
     const [confirm, setConfirm] = useState('')
-    const [registrationOpen, setRegistrationOpen] = useState(true)
-    // D134：全新生产实例首账号注册需引导凭据（healthz.setupRequired）
+    const [registerAvailable, setRegisterAvailable] = useState(false)
+    const probeId = useRef(0)
+    const [deployment, setDeployment] = useState<'selfhosted' | 'cloud'>('selfhosted')
+    const [legacyService, setLegacyService] = useState(true)
+    // D134/D214：自建首启初始化需引导凭据；官方云无首启提权面
     const [setupRequired, setSetupRequired] = useState(false)
     const [registerToken, setRegisterToken] = useState('')
     const [setupOpen, setSetupOpen] = useState(false)
@@ -46,12 +54,19 @@ export function LoginPage({
 
     const refreshRegistrationPolicy = async (target: string) => {
         if (mock) return
+        const id = ++probeId.current
         const info = await probeHealth(target)
+        if (probeId.current !== id) return
         if (info?.ok) {
-            setRegistrationOpen(info.registrationOpen !== false)
-            setSetupRequired(info.setupRequired === true)
+            const view = derivePreLoginCapabilities(info)
+            setDeployment(view.deployment)
+            setLegacyService(view.legacy)
+            setRegisterAvailable(view.register)
+            setSetupRequired(view.setup)
         }
     }
+    const isCloud = deployment === 'cloud'
+    const showAddress = !isCloud || serverUrl.replace(/\/$/, '') !== window.location.origin
 
     useEffect(() => {
         void refreshRegistrationPolicy(cfg.serverUrl)
@@ -59,12 +74,18 @@ export function LoginPage({
     }, [])
 
     useEffect(() => {
-        if (!registrationOpen) setRegisterMode(false)
-    }, [registrationOpen])
+        if (!registerAvailable) setRegisterMode(false)
+    }, [registerAvailable])
 
-    const authed = (token: string, next: AdminConfig, rememberToken: boolean) => {
+    const authed = async (token: string, next: AdminConfig, rememberToken: boolean) => {
+        // D213：身份/实例变更时清理旧账号分析待发队列与授权缓存
+        clearAnalyticsClientState()
+        invalidateAnalyticsConsent()
+        // D214：切换实例/账号清空旧能力缓存
+        clearCapabilityCache()
         storeToken(token, rememberToken, next.serverUrl)
         // 令牌必须同步进 App 的 cfg state；只写存储会让后续 probe 仍持旧 token。
+        await resumeBrowser({ ...next, token })
         onSaveConfig({ ...next, token })
         onAuthed()
     }
@@ -86,25 +107,29 @@ export function LoginPage({
                     username,
                     password,
                     'web-admin',
-                    setupRequired ? registerToken : undefined,
+                    legacyService && setupRequired ? registerToken : undefined,
                 )
-                authed(res.token, next, remember)
+                await authed(res.token, next, remember)
                 return
             }
             if (username) {
                 const res = await auth.loginAccount(next, username, password, 'web-admin')
-                authed(res.token, next, remember)
+                await authed(res.token, next, remember)
                 return
             }
             // 兼容旧版单管理员：无用户名 = owner 密码登录。
             const res = await auth.login(next, password, 'web-admin')
-            authed(res.token, next, remember)
+            await authed(res.token, next, remember)
         } catch (e) {
             const status = e instanceof ApiError ? e.status : 0
             const msg = e instanceof ApiError ? e.message : String(e)
             if (msg === 'auth_disabled') {
-                setSetupOpen(true)
-                setErr('服务端还没有设置管理员密码（首次启动）。完成一次初始化即可。')
+                if (!isCloud) setSetupOpen(true)
+                setErr(
+                    isCloud
+                        ? '请使用用户名和密码登录'
+                        : '服务端还没有设置管理员密码（首次启动）。完成一次初始化即可。',
+                )
             } else if (msg === 'username_taken') {
                 setErr('这个用户名已被注册，换一个试试')
             } else if (msg === 'invalid_username') {
@@ -112,15 +137,19 @@ export function LoginPage({
             } else if (msg === 'password_too_short_min_8') {
                 setErr('密码至少 8 位')
             } else if (msg === 'register_closed') {
-                setRegistrationOpen(false)
-                setErr('该服务端已关闭注册，请联系系统管理员')
+                setRegisterAvailable(false)
+                setErr(
+                    isCloud
+                        ? '该服务端已关闭注册，请稍后再试或联系官方支持'
+                        : '自建实例为单用户，不开放注册；请使用首启时创建的账号登录',
+                )
             } else if (msg === 'setup_token_required') {
                 setSetupRequired(true)
                 setErr('全新实例的第一个账号需要部署引导凭据（服务器 data/bootstrap-token.txt 或 MF_SETUP_TOKEN）')
             } else if (msg === 'user_limit_reached') {
                 setErr('该实例用户数已达上限，请联系管理员')
             } else if (msg === 'account_disabled') {
-                setErr('该账号已被停用，请联系系统管理员')
+                setErr(isCloud ? '该账号已被停用，请联系官方支持' : '该账号已被停用')
             } else if (status === 429) {
                 setErr('尝试过于频繁，已被限速，请稍后再试')
             } else if (status === 401) {
@@ -143,7 +172,7 @@ export function LoginPage({
             const target = { ...cfg, serverUrl: serverUrl.replace(/\/$/, '') }
             await auth.setup(target, setupPassword, setupToken)
             const res = await auth.login(target, setupPassword, 'web-admin')
-            authed(res.token, target, true)
+            await authed(res.token, target, true)
             setSetupOpen(false)
         } catch (e) {
             setSetupErr(e instanceof ApiError ? e.message : String(e))
@@ -157,29 +186,41 @@ export function LoginPage({
                     <div className="mb-7 text-center">
                         <img src="/brand/mark-color.svg" alt="my-favorites" className="mx-auto size-12" />
                         <div className="mt-3 text-[17px] font-bold tracking-tight">my-favorites</div>
-                        <div className="text-muted-foreground mt-1 text-xs">把失控的书签堆，变成每天想用的导航主页</div>
+                        <div className="text-muted-foreground mt-1 text-xs">收藏、整理和查找书签，支持 AI 辅助分类</div>
                     </div>
 
+                    {logoutNotice && !mock && <p role="alert" className="mb-4 text-sm text-amber-700">{logoutNotice}</p>}
                     <form
                         onSubmit={event => {
                             event.preventDefault()
                             void submit()
                         }}
                     >
-                        <label htmlFor="login-server-url" className="text-muted-foreground mb-1 block text-xs">
-                            服务端地址
-                        </label>
-                        <Input
-                            id="login-server-url"
-                            type="url"
-                            className="mb-4 font-mono text-xs"
-                            value={serverUrl}
-                            onChange={event => setServerUrl(event.target.value)}
-                            onBlur={() => void refreshRegistrationPolicy(serverUrl)}
-                            placeholder="http://nas-home.local:3000"
-                            autoComplete="url"
-                            required
-                        />
+                        {showAddress && (
+                            <>
+                                <label htmlFor="login-server-url" className="text-muted-foreground mb-1 block text-xs">
+                                    服务端地址
+                                </label>
+                                <Input
+                                    id="login-server-url"
+                                    type="url"
+                                    className="mb-4 font-mono text-xs"
+                                    value={serverUrl}
+                                    onChange={event => {
+                                        probeId.current++
+                                        setServerUrl(event.target.value)
+                                        setDeployment('selfhosted')
+                                        setRegisterAvailable(false)
+                                        setSetupRequired(false)
+                                        setRegisterToken('')
+                                    }}
+                                    onBlur={() => void refreshRegistrationPolicy(serverUrl)}
+                                    placeholder="http://nas-home.local:3000"
+                                    autoComplete="url"
+                                    required
+                                />
+                            </>
+                        )}
 
                         <label htmlFor="login-username" className="text-muted-foreground mb-1 block text-xs">
                             {registerMode ? '用户名（3-32 位字母/数字/-/_）' : '用户名'}
@@ -196,7 +237,9 @@ export function LoginPage({
                         />
                         {!registerMode && (
                             <p id="login-username-hint" className="text-muted-foreground mb-3 mt-1 text-[11px]">
-                                旧版本单管理员可留空用户名，仅输入密码。
+                                {isCloud
+                                    ? '使用注册邮箱/用户名对应的账号登录'
+                                    : '自建为单用户：使用首启账号登录；旧版本可留空用户名，仅输入密码。'}
                             </p>
                         )}
 
@@ -234,13 +277,13 @@ export function LoginPage({
                             </>
                         )}
 
-                        {registerMode && setupRequired && (
+                        {registerMode && legacyService && setupRequired && (
                             <>
                                 <label
                                     htmlFor="login-register-token"
                                     className="text-muted-foreground mb-1 mt-3 block text-xs"
                                 >
-                                    部署引导凭据（首个账号 = 管理员，需与 setup 同等保护）
+                                    部署引导凭据（旧版本服务端首个账号注册需要）
                                 </label>
                                 <Input
                                     id="login-register-token"
@@ -301,9 +344,10 @@ export function LoginPage({
                             {busy ? <KeyRound className="animate-spin" /> : <ShieldCheck />}
                             {mock ? '进入演示模式' : registerMode ? '注册并登录' : '登录'}
                         </Button>
+                        {!mock && <p className="text-center text-xs text-muted-foreground">{location.hash === '#settings/browser?pair=1' ? '登录后将连接当前浏览器，双向同步默认关闭。' : '登录后即可管理书签。要使用插件，可在首页连接浏览器，无需再次输入密码。'}</p>}
                     </form>
 
-                    {registrationOpen ? (
+                    {registerAvailable ? (
                         <button
                             type="button"
                             className="text-muted-foreground mt-3 w-full text-center text-xs hover:underline"
@@ -316,7 +360,9 @@ export function LoginPage({
                         </button>
                     ) : (
                         <p className="text-muted-foreground mt-3 text-center text-xs">
-                            当前实例未开放注册，请联系系统管理员。
+                            {isCloud
+                                ? '当前实例未开放注册，请稍后再试或联系官方支持。'
+                                : '自建实例为单用户，不开放注册。'}
                         </p>
                     )}
 
@@ -335,7 +381,10 @@ export function LoginPage({
 
                     {!mock && (
                         <p className="text-muted-foreground mt-4 flex items-center justify-center gap-1 text-center text-[11px]">
-                            <UserRound className="size-3" /> 自建与官方云使用同一套账号，区别只在服务端地址
+                            <UserRound className="size-3" />{' '}
+                            {isCloud
+                                ? '官方云账号仅管理本账号与设备；书签数据可随时完整导出'
+                                : '各服务的账号和书签相互独立，请使用当前服务的账号登录'}
                         </p>
                     )}
                 </div>
@@ -344,9 +393,9 @@ export function LoginPage({
             <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
                 <DialogContent className="sm:max-w-md">
                     <DialogHeader>
-                        <DialogTitle>首次启动 · 设置管理员密码</DialogTitle>
+                        <DialogTitle>首次启动 · 创建本机账号</DialogTitle>
                         <DialogDescription>
-                            该服务端尚未初始化凭据。设置后即可登录管理台；扩展端连接使用登录签发的长期令牌。
+                            该自建服务端尚未初始化。请使用部署引导凭据创建唯一本机账号；自建不支持多用户，完成后即可登录使用。
                         </DialogDescription>
                     </DialogHeader>
                     <form

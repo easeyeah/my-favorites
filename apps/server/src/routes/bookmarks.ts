@@ -8,6 +8,7 @@ import type { Store } from '../db/store'
 import { mergeFolders } from '../services/folders/merge'
 import { runSynonymPatrol } from '../services/folders/synonym-patrol'
 import { clientKeyOf, privateVisible, type RouteContext } from './context'
+import { trackBookmarkOpen, trackFeatureUsed, trackFolderChanged, trackManualMove, trackPlacementTruncated } from '../services/analytics'
 
 export function mountBookmarks(api: Hono, ctx: RouteContext): void {
     const { store, pipeline, semantic, listVisibleBookmarks } = ctx
@@ -40,6 +41,8 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         const body = (await c.req.json().catch(() => ({}))) as { fromFolderId?: string; toFolderId?: string }
         const r = mergeFolders(store, body)
         if (!r.ok) return c.json({ error: r.error, hint: r.hint }, r.status)
+        trackFeatureUsed(store, 'merge', 'manual')
+        trackFolderChanged(store, 'merged', 'manual', (r.movedBookmarks ?? 0) + (r.removedFolders ?? 0))
         return c.json(r)
     })
 
@@ -75,6 +78,7 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         const id = c.req.param('id')
         let folder = store.getFolder(id)
         if (!folder) return c.json({ error: 'not_found_or_system' }, 400)
+        const originalName = folder.name
         if (body.parentId !== undefined) {
             const moved = store.moveFolder(id, body.parentId || null)
             if (!moved) return c.json({ error: 'invalid_move', hint: '目标父目录不存在、成环或系统目录' }, 400)
@@ -87,6 +91,7 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
             folder = renamed
         }
         if (body.parentId === undefined && !name) return c.json({ error: 'name_or_parentId_required' }, 400)
+        if (name && name !== originalName) trackFolderChanged(store, 'renamed', 'manual', 1)
         return c.json(folder)
     })
 
@@ -101,6 +106,7 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         // 镜像链：子书签 deleteBookmark 逐条 remove 镜像；目录删除事件带目录名，
         // 同步引擎按名移除浏览器对应目录壳（空）；sync-apply 回执cancelled 同旧口径。
         const acc = store.deleteFolderTree(id)
+        trackFolderChanged(store, 'deleted', 'manual', acc.bookmarks + acc.folders)
         return c.json({ ok: true, folders: acc.folders, bookmarks: acc.bookmarks })
     })
 
@@ -127,6 +133,13 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
                 }
             }
             const result = store.batchMoveBookmarks(body.ids.slice(0, 1000), body.folderId)
+            const targetFolder = store.getFolder(body.folderId)
+            const toInbox = targetFolder?.is_system_inbox === 1
+            for (const id of result.movedIds) {
+                trackManualMove(store, id, body.folderId, { toInbox })
+            }
+            // D78：管理台批量移入收纳盒 = 重新分类意图，异步重走归位流水线（与 /inbox/map 同语义）
+            if (toInbox && result.movedIds.length > 0) pipeline.enqueueInboxProcess(result.movedIds)
             return c.json({ ...result, requested: body.ids.length })
         } catch (err) {
             if (String(err).includes('invalid_target_folder')) {
@@ -258,6 +271,12 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         const bm = store.getBookmark(id)
         if (!bm) return c.json({ error: 'not_found' }, 404)
         if (bm.materialized_at && body.folderId !== undefined) return c.json({ error: 'restore_first' }, 409)
+        const target =
+            body.folderId !== undefined && body.folderId !== bm.folder_id ? store.getFolder(body.folderId) : undefined
+        if (body.folderId !== undefined && body.folderId !== bm.folder_id && !target) {
+            return c.json({ error: 'invalid_target_folder', hint: '目标目录不存在或不可作为移动目标' }, 400)
+        }
+        const toInbox = target?.is_system_inbox === 1
         const fields: Parameters<Store['updateBookmark']>[1] = {
             ...(body.title !== undefined ? { title: body.title } : {}),
             ...(body.folderId !== undefined ? { folder_id: body.folderId } : {}),
@@ -266,8 +285,9 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
             ...(body.isPrivate !== undefined ? { is_private: body.isPrivate ? 1 : 0 } : {}),
             ...(body.description !== undefined ? { description: body.description.slice(0, 2000) } : {}),
         }
-        // D77：手动改目录 = 用户意图神圣 → 清自动归位状态（分类自检永不再复核此条）
-        if (body.folderId !== undefined && body.folderId !== bm.folder_id) store.clearInboxState(id)
+        // D77：手动改到普通目录 = 用户意图神圣 → 清自动归位状态。
+        // D78：移入收纳盒 = 重新分类意图 → 不清除，随后标 pending 并触发归位。
+        if (body.folderId !== undefined && body.folderId !== bm.folder_id && !toInbox) store.clearInboxState(id)
         if (body.url !== undefined && body.url !== bm.url_raw) {
             const canon = canonicalizeUrl(body.url)
             if (!canon)
@@ -288,6 +308,10 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
             store.clearCache(id) // 内容归属旧 URL，快照保留（历史资产）
         }
         store.updateBookmark(id, fields)
+        if (toInbox) {
+            store.markInboxReentry(id)
+            pipeline.enqueueInboxProcess([id])
+        }
         const updated = store.getBookmark(c.req.param('id'))
         if (updated?.is_private) {
             // 私密书签不参与内容抓取/AI（隐私红线）
@@ -310,6 +334,9 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
                 source: 'web',
             })
         }
+        if (body.folderId !== undefined && body.folderId !== bm.folder_id) {
+            trackManualMove(store, id, body.folderId, { toInbox })
+        }
         return c.json(updated)
     })
 
@@ -325,6 +352,7 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         }
         const deleted = store.deleteBookmark(c.req.param('id'))
         if (!deleted) return c.json({ error: 'not_found' }, 404)
+        trackPlacementTruncated(store, deleted.id, 'bookmark_deleted')
         return c.json({ deleted: deleted.id })
     })
 
@@ -333,6 +361,7 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         const body = (await c.req.json().catch(() => ({}))) as { folderId?: string | null }
         const archived = store.archiveDead(body.folderId || undefined)
         if (archived > 0) {
+            trackFeatureUsed(store, 'link_process', 'manual')
             store.audit(
                 'bookmarks.dead_archived',
                 `一键归档 ${archived} 条失效书签（范围：${body.folderId ? '所选目录' : '全部书签'}；可在「已归档」恢复）`,
@@ -371,9 +400,20 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
         return c.json(await pipeline.suggestWithLlmFallback(body.url, body.title ?? ''))
     })
 
-    // ---------- D29 最常访问（应用内点击计数） ----------
-    api.post('/bookmarks/:id/click', c => {
-        store.recordBookmarkClick(c.req.param('id'))
+    // ---------- D29 最常访问（应用内点击计数）+ D213 主动打开事实 ----------
+    api.post('/bookmarks/:id/click', async c => {
+        const id = c.req.param('id')
+        store.recordBookmarkClick(id)
+        const body = (await c.req.json().catch(() => ({}))) as { surface?: string; source?: string }
+        const surfaces = ['newtab', 'web', 'library', 'popup', 'nav', 'search', 'other'] as const
+        const sources = ['top', 'search', 'library', 'nav', 'other'] as const
+        const surface = surfaces.includes(body.surface as (typeof surfaces)[number])
+            ? (body.surface as (typeof surfaces)[number])
+            : 'web'
+        const source = sources.includes(body.source as (typeof sources)[number])
+            ? (body.source as (typeof sources)[number])
+            : 'library'
+        trackBookmarkOpen(store, id, { surface, source })
         return c.json({ ok: true })
     })
 

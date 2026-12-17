@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
     api: vi.fn(), getConfig: vi.fn(), saveConfig: vi.fn(), fetch: vi.fn(),
     browser: {
-        storage: { local: { get: vi.fn(), set: vi.fn(), remove: vi.fn() } },
+        storage: { onChanged:{addListener:vi.fn()}, local: { get: vi.fn(), set: vi.fn(), remove: vi.fn() } },
         bookmarks: {
             getTree: vi.fn(), get: vi.fn(), getChildren: vi.fn(), search: vi.fn(),
             create: vi.fn(), update: vi.fn(), move: vi.fn(), remove: vi.fn(), removeTree: vi.fn(),
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
             onRemoved: { addListener: vi.fn() }, onChanged: { addListener: vi.fn() },
         },
         alarms: { create: vi.fn(), clear: vi.fn(), get: vi.fn(), onAlarm: { addListener: vi.fn() } },
-        runtime: { onInstalled: { addListener: vi.fn() }, onMessage: { addListener: vi.fn() } },
+        runtime: { onMessageExternal:{addListener:vi.fn()}, onInstalled: { addListener: vi.fn() }, onMessage: { addListener: vi.fn() } },
         contextMenus: { create: vi.fn(), onClicked: { addListener: vi.fn() } },
         commands: { onCommand: { addListener: vi.fn() } },
         action: { setBadgeText: vi.fn(), setBadgeBackgroundColor: vi.fn() },
@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('wxt/browser', () => ({ browser: mocks.browser }))
 vi.mock('./api', () => ({
     api: mocks.api, getConfig: mocks.getConfig, saveConfig: mocks.saveConfig,
-    sendEvent: vi.fn(), fetchWeeklyReport: async () => null, getServerNotifyStyle: async () => 'silent',
+    sendEvent: vi.fn(), trackEvent: vi.fn(), fetchWeeklyReport: async () => null, getServerNotifyStyle: async () => 'silent',
 }))
 vi.mock('./privacy', () => ({ syncPrivacyRules: async () => undefined }))
 

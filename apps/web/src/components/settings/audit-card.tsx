@@ -13,6 +13,7 @@ interface AuditEvent {
     detail: string | null
     source: string | null
     created_at: string
+    scope?: 'personal' | 'instance' | 'restricted'
 }
 
 /** kind → 徽章文案 + 语义色（失效=红 / 限速=琥珀 / 正常=绿，规范同状态点） */
@@ -42,7 +43,15 @@ const AUDIT_KINDS: Record<
     'password.changed': { label: '修改密码', badge: 'secondary' },
 }
 
-export function AuditCard() {
+export function AuditCard({
+    scope = 'personal',
+    title,
+    pageSize = 25,
+}: {
+    scope?: 'personal' | 'instance' | 'restricted'
+    title?: string
+    pageSize?: number
+} = {}) {
     const { cfg } = useShell()
     const [result, setResult] = useState<{
         events: AuditEvent[]
@@ -59,7 +68,7 @@ export function AuditCard() {
         let cancelled = false
         setLoading(true)
         setError(false)
-        apiCall<NonNullable<typeof result>>(cfg, `/audit?page=${page}&limit=25`)
+        apiCall<NonNullable<typeof result>>(cfg, `/audit?scope=${scope}&page=${page}&limit=${pageSize}`)
             .then(r => {
                 if (!cancelled) setResult(r)
             })
@@ -72,7 +81,7 @@ export function AuditCard() {
         return () => {
             cancelled = true
         }
-    }, [cfg, page, revision])
+    }, [cfg, page, revision, scope, pageSize])
 
     const refresh = () => {
         setPage(1)
@@ -88,7 +97,7 @@ export function AuditCard() {
                     </Btn>
                 }
             >
-                最近动作 · 只读
+                {title ?? (scope === 'personal' ? '个人安全记录 · 只读' : scope === 'restricted' ? '受限审计 · 只读' : '实例审计 · 只读')}
             </SectionTitle>
             {error ? (
                 <div role="alert" className="flex items-center justify-between gap-3 py-4">
@@ -114,6 +123,11 @@ export function AuditCard() {
                                     >
                                         {k.label}
                                     </Badge>
+                                    {scope !== 'personal' && e.scope === 'restricted' && (
+                                        <Badge variant="outline" title="无法可靠归属或匿名事件（受限审计）" className="shrink-0">
+                                            受限
+                                        </Badge>
+                                    )}
                                     <span className="min-w-0 flex-1 break-words">{e.detail || k.label}</span>
                                     <span className="text-muted-foreground hidden shrink-0 text-xs sm:inline">
                                         {e.source ?? ''}
@@ -136,13 +150,15 @@ export function AuditCard() {
                     label="操作日志分页"
                     page={result.page}
                     total={result.total}
-                    pageSize={25}
+                    pageSize={pageSize}
                     disabled={loading}
                     onPageChange={setPage}
                 />
             )}
             <p className="text-muted-foreground mt-2 text-[11px]">
-                记录账号安全、配置、发布与系统管理操作；各日志库保留最近 1000 条，不记录密码或令牌内容。
+                {scope === 'personal'
+                    ? '仅显示当前账号的安全与数据记录；旧记录与匿名失败不归入个人记录。各日志库保留最近 1000 条，不记录密码或令牌内容。'
+                    : '实例审计含实例管理与受限审计（无法可靠归属的旧记录、匿名失败）；不含其他用户的个人记录。'}
             </p>
         </div>
     )

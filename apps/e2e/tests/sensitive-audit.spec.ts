@@ -83,7 +83,11 @@ test('体检 → 加词 → 标私密 → 版本可撤销', async () => {
     // 版本：最新一条是本次标私密批次，撤销后全部回位
     const v = (await versions())[0]!
     expect(v.reverted).toBe(0)
-    const rb = await fetch(`${BASE}/api/v1/organize/rollback/${v.id}`, { method: 'POST' })
+    // D173：含 markPrivate 的版本须开私密可见范围才能整批撤销
+    const rb = await fetch(`${BASE}/api/v1/organize/rollback/${v.id}`, {
+        method: 'POST',
+        headers: { 'x-mf-private': '1' },
+    })
     expect(rb.status).toBe(200)
     const after = (await rb.json()) as { reversed: number; skipped: unknown[] }
     expect(after.reversed).toBeGreaterThanOrEqual(3)

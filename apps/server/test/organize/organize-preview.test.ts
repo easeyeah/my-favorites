@@ -16,6 +16,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LlmClient } from '@mf/ai/llm-client'
 import { makeEnv, type TestEnv } from '../test-env'
+import { MockOps } from '../deployment/mock-ops'
 import type { ChatMessage } from '../../src/services/organize/organize-task-plan'
 
 let env: TestEnv
@@ -100,7 +101,7 @@ function scriptedLlm(script: Script = {}): LlmClient {
 const articleHtml = `<html><body><article>${'这是一段足够长的正文内容，用于验证资料识别与分类。'.repeat(30)}</article></body></html>`
 
 /** 统一入口：带抓取替身（内容页转资料需要正文证据），不用逐例重复 */
-function makeEnvLlm(script: Script = {}): TestEnv {
+function makeEnvLlm(script: Script = {}, opts: Parameters<typeof makeEnv>[2] = {}): TestEnv {
     return makeEnv(scriptedLlm(script), false, {
         crawlFetcher: async () => ({
             ok: true,
@@ -108,6 +109,7 @@ function makeEnvLlm(script: Script = {}): TestEnv {
             readBody: async () => Buffer.from(articleHtml),
             dispose: () => undefined,
         }),
+        ...opts,
     })
 }
 
@@ -793,7 +795,7 @@ describe('整理预览 · 终态与隔离', () => {
             })
             return ((await res.json()) as { token: string }).token
         }
-        env = makeEnvLlm()
+        env = makeEnvLlm(undefined, { deploymentKind: 'cloud', opsClient: new MockOps() })
         const alice = await register('alice-pv')
         const bob = await register('bob-pv')
         const asAlice = { authorization: `Bearer ${alice}` }

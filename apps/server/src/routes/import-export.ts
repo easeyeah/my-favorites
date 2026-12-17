@@ -2,12 +2,14 @@
  * 批量导入与导出：/bookmarks/ingest、/bookmarks/ingest/html、/import/json、/export/*。
  * 导入不进收纳盒（红线 5）：直接落映射目录；/export/user 为显式「导出我的全部数据」（不含凭据）。
  */
+import { recordFirstImport } from '../deployment/import-trial'
 import type { Hono } from 'hono'
 import {
     classifyBookmarkRoot,
     filterItemsByRootScope,
     ingestRequest,
     canonicalizeUrl,
+    countBucket,
     isHttpUrl,
     parseNetscapeBookmarks,
     exportNetscapeHtml,
@@ -19,13 +21,48 @@ import { newId, now } from '../db/connection'
 import { createImportedFolderSourceValidator } from '../db/store/folders'
 import { currentUserId, runAsSyncDevice } from '../db/tenancy'
 import { buildUserExport } from '../services/user-export'
+import { newBookmarkCount } from '../deployment/guards'
 import { clientKeyOf, privateVisible, safeUser, type RouteContext } from './context'
+import { analyticsEventIdFor, recordServerEvent, trackOperationFinished } from '../services/analytics'
 
 export function mountImportExport(api: Hono, ctx: RouteContext): void {
     const { store, registry, listVisibleBookmarks } = ctx
+    /** D213：导入开始/完成事实（服务端权威；同一幂等键重试不重复计数） */
+    const recordImport = (
+        key: string,
+        source: 'tree' | 'file' | 'api' | 'other',
+        total: number,
+        result: { imported: number; skipped: number; invalid: number },
+        elapsedMs: number,
+        importId?: string,
+    ): void => {
+        const scale = countBucket(total)
+        if (!importId) recordServerEvent(
+            store,
+            'import_started',
+            { source, scope: 'unknown', scale },
+            { eventId: analyticsEventIdFor('ims', `${key}:start`) },
+        )
+        recordServerEvent(
+            store,
+            'import_completed',
+            {
+                source,
+                scale,
+                importId,
+                imported: countBucket(result.imported),
+                skipped: countBucket(result.skipped),
+                invalid: countBucket(result.invalid),
+                ok: true,
+                durationMs: Math.max(0, Math.round(elapsedMs)),
+            },
+            { eventId: analyticsEventIdFor('imc', `${key}:done`) },
+        )
+    }
 
     // ---------- F1.1 导入（幂等 + 去重 + 目录树映射） ----------
     api.post('/bookmarks/ingest', async c => {
+        const started = Date.now()
         const body = await c.req.json().catch(() => null)
         const parsed = ingestRequest.safeParse(body)
         if (!parsed.success) {
@@ -38,6 +75,11 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         const cached = store.getIdempotent(key)
         if (cached) {
             return c.json({ ...(cached as object), idempotent_replay: true })
+        }
+        // D214：导入新增书签先按实际新增数校验云端配额（观察口径：现存去重后的新增条数）
+        if (ctx.entitlements.kind === 'cloud') {
+            const newCount = newBookmarkCount(store, parsed.data.items.map(item => item.url))
+            store.assertBookmarkCapacity?.(newCount)
         }
         let imported = 0
         let skippedDuplicate = 0
@@ -71,6 +113,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
                 folderId: folder.id,
                 urlRaw: item.url,
                 urlCanonical: canon.canonical,
+                batchCapacityChecked: true,
                 urlKeyVersion: canon.rulesVersion,
                 title: item.title,
                 addedAt: item.addedAt,
@@ -86,11 +129,23 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             skipped_invalid: skippedInvalid,
             total: parsed.data.items.length,
         }
+        recordFirstImport(ctx.registry, imported)
         store.saveIdempotent(key, result)
+        const batch = parsed.data.importContext
+        if (!batch || batch.last) {
+            const totals = {
+                imported: imported + (batch?.imported ?? 0),
+                skipped: skippedDuplicate + (batch?.skipped ?? 0),
+                invalid: skippedInvalid + (batch?.invalid ?? 0),
+            }
+            recordImport(key,batch?.source ?? 'api',totals.imported+totals.skipped+totals.invalid,totals,Date.now()-started,batch?.id)
+        }
+        trackOperationFinished(store, 'import', Date.now() - started, true)
         return c.json(result)
     })
 
     api.post('/bookmarks/ingest/html', async c => {
+        const started = Date.now()
         const html = await c.req.text()
         if (!html.includes('<A ')) {
             return c.json({ error: 'invalid_netscape_html' }, 400)
@@ -114,6 +169,10 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         if (cached) {
             return c.json({ ...(cached as object), idempotent_replay: true })
         }
+        if (ctx.entitlements.kind === 'cloud') {
+            const newCount = newBookmarkCount(store, normalized.map(item => item.url))
+            store.assertBookmarkCapacity?.(newCount)
+        }
         let imported = 0
         let skippedDuplicate = 0
         let skippedInvalid = 0
@@ -132,6 +191,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
                 folderId: folder.id,
                 urlRaw: item.url,
                 urlCanonical: canon.canonical,
+                batchCapacityChecked: true,
                 urlKeyVersion: canon.rulesVersion,
                 title: item.title,
                 addedAt: item.addedAt,
@@ -144,7 +204,14 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             skipped_invalid: skippedInvalid,
             total: scoped.length,
         }
+        recordFirstImport(ctx.registry, imported)
         store.saveIdempotent(key, result)
+        recordImport(key, 'file', scoped.length, {
+            imported,
+            skipped: skippedDuplicate,
+            invalid: skippedInvalid,
+        }, Date.now() - started)
+        trackOperationFinished(store, 'import', Date.now() - started, true)
         return c.json(result)
     })
 
@@ -169,7 +236,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         // 服务端硬拒（不依赖客户端自觉）；调用方须先关同步再执行。
         if (body.deviceId && store.deviceSyncEnabled(body.deviceId)) {
             return c.json(
-                { error: 'sync_enabled', hint: '请先在扩展设置关闭双向同步，再执行全量重导（否则同步与导入会并发建目录导致重复）' },
+                { error: 'sync_enabled', hint: '请先在管理台「设置 → 浏览器与同步」关闭双向同步，再重新导入，避免建立重复目录。' },
                 409,
             )
         }
@@ -232,6 +299,17 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         } | null
         if (!body?.bookmarks || !Array.isArray(body.bookmarks)) {
             return c.json({ error: 'invalid_export_format' }, 400)
+        }
+        // D214：JSON 回灌按新增可见书签 ID 校验，与 INSERT OR IGNORE 口径对齐
+        if (ctx.entitlements.kind === 'cloud') {
+            const added = new Set<string>()
+            for (const b of body.bookmarks) {
+                if (!isHttpUrl(b.url_raw) || !isHttpUrl(b.url_canonical)) continue
+                if (b.archived_into != null || b.materialized_at != null) continue
+                const id = String(b.id)
+                if (!store.getBookmark(id)) added.add(id)
+            }
+            store.assertBookmarkCapacity?.(added.size)
         }
         const str = (v: unknown): string | null => (v === undefined || v === null ? null : String(v))
         let restored = 0
@@ -304,6 +382,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             'privacy_domains',
             'providers',
         ].filter(k => Array.isArray(raw[k]) && (raw[k] as unknown[]).length > 0)
+        recordFirstImport(ctx.registry, restored)
         return c.json({
             restored,
             skipped,

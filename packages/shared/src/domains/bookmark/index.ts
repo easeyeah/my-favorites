@@ -63,12 +63,25 @@ const OTHER_ROOT_TITLES: ReadonlySet<string> = new Set([
     'Mobile favorites',
 ])
 
+/**
+ * 英文虚拟根标题大小写因浏览器而异（Edge 实测「Favorites bar」，集合里是「Favorites Bar」）。
+ * 中文标题大小写无关；统一用大小写不敏感匹配，避免把标准根当成普通目录同步出去。
+ */
+function titleMatchesRootSet(title: string, set: ReadonlySet<string>): boolean {
+    if (set.has(title)) return true
+    const needle = title.toLowerCase()
+    for (const item of set) {
+        if (item.toLowerCase() === needle) return true
+    }
+    return false
+}
+
 export function classifyBookmarkRoot(node: { id?: string; title?: string }): BookmarkRootScope | null {
     if (node.id === '1') return 'bar' // Chromium 标准根：1=收藏夹栏 2=其他 3=移动
     if (node.id === '2' || node.id === '3') return 'other'
     const title = (node.title ?? '').trim()
-    if (BAR_ROOT_TITLES.has(title)) return 'bar'
-    if (OTHER_ROOT_TITLES.has(title)) return 'other'
+    if (titleMatchesRootSet(title, BAR_ROOT_TITLES)) return 'bar'
+    if (titleMatchesRootSet(title, OTHER_ROOT_TITLES)) return 'other'
     return null
 }
 
@@ -88,14 +101,14 @@ export function filterItemsByRootScope<T extends { folderPath: string[] }>(
 }
 
 export function isVirtualBookmarkRootTitle(title: string | undefined, depth: number): boolean {
-    return depth === 0 && VIRTUAL_BOOKMARK_ROOT_TITLES.has((title ?? '').trim())
+    return depth === 0 && titleMatchesRootSet((title ?? '').trim(), VIRTUAL_BOOKMARK_ROOT_TITLES)
 }
 
 export function normalizeFolderPath(path: string[], limits: { maxDepth?: number; maxName?: number } = {}): string[] {
     const maxDepth = limits.maxDepth ?? 16
     const maxName = limits.maxName ?? 256
     let i = 0
-    while (i < path.length && VIRTUAL_BOOKMARK_ROOT_TITLES.has((path[i] ?? '').trim())) i++
+    while (i < path.length && titleMatchesRootSet((path[i] ?? '').trim(), VIRTUAL_BOOKMARK_ROOT_TITLES)) i++
     return path
         .slice(i)
         .slice(0, maxDepth)
@@ -164,6 +177,10 @@ export const bookmarkIngestItem = z.object({
 })
 
 export const ingestRequest = z.object({
+    importContext: z.object({
+        id: z.string().uuid(), source: z.enum(['tree','file']), last: z.boolean(),
+        imported: z.number().int().nonnegative(), skipped: z.number().int().nonnegative(), invalid: z.number().int().nonnegative(),
+    }).strict().optional(),
     items: z.array(bookmarkIngestItem).min(1).max(2000),
     idempotencyKey: z.string().min(8).max(128),
     deviceId: z.string().min(8).max(64).optional(),

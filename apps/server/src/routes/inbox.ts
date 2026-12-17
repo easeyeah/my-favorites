@@ -5,6 +5,7 @@
 import type { Hono } from 'hono'
 import { canonicalizeUrl, classifyByRules, INBOX_FOLDER_TITLE } from '@mf/shared'
 import { enqueueMirrorMoves } from '../services/organize/organize'
+import { trackManualMove } from '../services/analytics'
 import type { RouteContext } from './context'
 
 export function mountInbox(api: Hono, ctx: RouteContext): void {
@@ -56,7 +57,9 @@ export function mountInbox(api: Hono, ctx: RouteContext): void {
         const folder = store.getFolder(body.folderId)
         if (!bm || !folder) return c.json({ error: 'not_found' }, 404)
         if (bm.materialized_at) return c.json({ error: 'restore_first' }, 409)
+        const prevFolderId = bm.folder_id
         store.moveBookmark(bm.id, folder.id)
+        if (prevFolderId !== folder.id) trackManualMove(store, bm.id, folder.id, { toInbox: folder.is_system_inbox === 1 })
         store.clearInboxState(bm.id)
         if (body.deviceId) enqueueMirrorMoves(store, bm.id, folder.id, body.deviceId)
         if (body.rememberDomain) {
@@ -108,18 +111,14 @@ export function mountInbox(api: Hono, ctx: RouteContext): void {
         if (!body.deviceId || !body.browserBookmarkId || !body.url) {
             return c.json({ error: 'deviceId_browserBookmarkId_url_required' }, 400)
         }
-        store.ensureDevice(body.deviceId)
         const canon = canonicalizeUrl(body.url)
         if (!canon) return c.json({ error: 'invalid_url' }, 400)
-
-        const inbox = store.inboxFolder() ?? store.createFolder(INBOX_FOLDER_TITLE, null, 'user', true)
-
-        // 三路径合一（已有映射 / canonical 查重绑定 / 新建）——D72：镜像补投对一切路径生效
         const existingAppId = store.findAppBookmarkId(body.deviceId, body.browserBookmarkId)
-        const byCanonical = canon.canonical ? (store.findByCanonical(canon.canonical) ?? null) : null
-        const bm =
-            (existingAppId ? store.getBookmark(existingAppId) : undefined) ??
-            byCanonical ??
+        const byCanonical = store.findByCanonical(canon.canonical)
+        const existing = (existingAppId ? store.getBookmark(existingAppId) : undefined) ?? byCanonical
+        store.ensureDevice(body.deviceId)
+        const inbox = store.inboxFolder() ?? store.createFolder(INBOX_FOLDER_TITLE, null, 'user', true)
+        const bm = existing ??
             store.createBookmark({
                 folderId: inbox.id,
                 urlRaw: body.url,
@@ -140,8 +139,8 @@ export function mountInbox(api: Hono, ctx: RouteContext): void {
         // 身份收敛（②'）负责移出，不靠此处弹回。
         if (bm.folder_id !== inbox.id) {
             store.moveBookmark(bm.id, inbox.id)
-            store.upsertInboxState(bm.id, 'pending', null, null, 0)
-            store.registerMaterialCandidate(bm.id, true)
+            trackManualMove(store, bm.id, inbox.id, { toInbox: true })
+            store.markInboxReentry(bm.id)
         }
         return c.json({ bookmarkId: bm.id, mapped: true, duplicate: byCanonical != null })
     })

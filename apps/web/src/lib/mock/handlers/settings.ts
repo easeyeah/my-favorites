@@ -8,6 +8,7 @@ export function handleSettings(method: string, path: string, seg: string[], ctx:
     if (method === 'GET' && path === '/settings/prefs') {
         return {
             topCategories: ['开发', '工具', '阅读清单'],
+            planningModelConfigured: true,
             adoption: {},
             notifyStyle: db.notifyStyle,
             organizeRules: db.organizeRules,

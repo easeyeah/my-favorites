@@ -1,8 +1,9 @@
+import { openAdminPage } from '../../src/lib/open-admin'
 /**
  * 快照查看器（原型 08 · F2.4 一键快照）：链接失效后的回看出口
  *
  * 布局骨架统一（D26 配套规则）：扩展端所有「整页打开」的页面共用同一左侧主菜单壳
- * （快照查看 / 版本历史 / 书签详情 / 扩展设置），窄容器（popup/侧栏）用顶部标签页。
+ * （快照查看 / 版本历史 / 书签详情 / 管理台设置），窄容器（popup/侧栏）用顶部标签页。
  *
  * 边界（红线④）：快照仅用户私有可见；公开导航站只显示「📸 有快照」状态标识，永不展示内容。
  * 渲染：GET /snapshots/:id/view 净化视图（A4-4）入 iframe（srcdoc），原页样式随原页而定。
@@ -32,7 +33,7 @@ interface BookmarkDto {
 
 const NAV_ITEMS = [
     { key: 'snap', icon: 'camera', label: '快照查看' },
-    { key: 'settings', icon: 'settings', label: '扩展设置' },
+    { key: 'settings', icon: 'settings', label: '管理台设置' },
 ] as const
 
 function fmtSize(bytes: number): string {
@@ -109,7 +110,7 @@ function Viewer() {
 
     return (
         <main className="flex min-h-screen bg-neutral-50 dark:bg-neutral-950">
-            {/* 左侧主菜单壳（与 options 同壳：整页打开的页面共用骨架） */}
+            {/* 左侧主菜单壳 */}
             <aside className="w-52 shrink-0 border-r border-neutral-200 bg-neutral-100 p-3 dark:border-neutral-800 dark:bg-neutral-900">
                 <div className="mb-3 px-2">
                     <BrandHeader compact />
@@ -117,7 +118,7 @@ function Viewer() {
                 {NAV_ITEMS.map(n => (
                     <button
                         key={n.key}
-                        onClick={() => (n.key === 'settings' ? (location.href = 'options.html') : setNav(n.key))}
+                        onClick={() => (n.key === 'settings' ? void openAdminPage('settings/browser') : setNav(n.key))}
                         className={
                             'mb-0.5 w-full rounded-lg px-3 py-2 text-left text-sm ' +
                             (nav === n.key

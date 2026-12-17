@@ -9,9 +9,12 @@ import { chunk, cleanTopic, canonicalTopicName, safeUrl, fail, keep } from './pl
 import { topicSystem, consolidateSystem } from './plan-prompts'
 import { runTaxonomy } from './plan-taxonomy'
 
+import { sha256Text } from '../../security/hash'
+
 export async function discoverTopics(ctx: PlanContext): Promise<void> {
     const { host, store, usable, plans, verdicts, scopeName, userRules, modelTag, isolationBudget } = ctx
     // ---------- ① 主题发现：首轮不给旧目录名，跨批用已归纳主题名保持一致 ----------
+    const rulesHash = sha256Text(JSON.stringify(userRules))
     const known: string[] = []
     let analyzed = 0
     // D97 原型候选缩圈（一次性装配；无嵌入条目自然跳过，不阻塞主链路）
@@ -52,8 +55,8 @@ export async function discoverTopics(ctx: PlanContext): Promise<void> {
             return []
         })
         if (!rows.length) continue
-        // D121 主题结论缓存：同指纹（缓存版本+标题+URL+模型）直接复用——重跑/继续/重新生成不再对已判条目重复计费
-        const fps = rows.map(({ bm }) => topicFingerprintOf(bm.title, bm.url_canonical, modelTag))
+        // D121 主题结论缓存：同指纹（缓存版本+标题+URL+模型+规则）直接复用——重跑/继续/重新生成不再对已判条目重复计费
+        const fps = rows.map(({ bm }) => topicFingerprintOf(bm.title, bm.url_canonical, modelTag, rulesHash))
         const cached = store.getTopicVerdictCache(fps, modelTag)
         const missRows: Array<{ it: OrganizeTaskItemRow; bm: BookmarkRow; fp: string }> = []
         rows.forEach(({ it, bm }, i) => {

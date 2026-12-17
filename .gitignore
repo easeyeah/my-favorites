@@ -19,6 +19,9 @@ apps/e2e/.tmp-*
 # ZCode Mimosa 安全扫描插件的本地状态（报告/台账/hook 状态）
 .mimosa/
 
+# ZCode 本地会话计划 / 工作区状态（不入库）
+.zcode/
+
 # Local data (server dev volume lives in Docker named volume; these are stray artifacts)
 *.db
 *.db-journal
@@ -62,3 +65,19 @@ backups/
 
 # Local scratch / screenshot dumps (never commit)
 tmp/
+
+# D215 运营仓只允许在工作区之外独立检出
+my-favorites-ops/
+private/
+secrets/
+ops/
+apps/ops-*/
+packages/ops-*/
+docker/docker-compose.cloud*.yml
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+/deploy/core.compose*

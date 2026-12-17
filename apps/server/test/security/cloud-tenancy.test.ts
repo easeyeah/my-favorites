@@ -1,15 +1,14 @@
 /**
- * D68 统一登录/多租户集成测试：注册、登录、数据隔离、连接池、账号安全——
- * 对一切部署形态通用（自托管=官方云，仅地址不同；DEPLOY_MODE 已退役）。
- *  - 统一用户名注册/登录（自托管同样开放，MF_REGISTER_OPEN 可关）；
- *  - 旧单管理员兼容：{password} 无用户名登录仍可用；owner 自动 provisioning（username=admin）；
- *  - setup 门槛：生产语义 + 无管理员 + 无注册用户才拦；注册首个用户即解除；
- *  - 数据隔离：每用户独立 SQLite 文件；公开站 slug 全局路由；审计合并。
+ * D68 多用户内核 + D214 部署策略回归：
+ *  - 官方云自助注册只产生普通用户（无实例管理员）；账号/数据隔离、公开 slug、改密码、个人审计合并；
+ *  - 自建保留旧密码兼容与管理员建号；公开注册在自建恒关闭；
+ *  - setup 门槛：自建生产语义引导凭据原子初始化（仅一次）。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fixturePassword, makeEnv, type TestEnv } from '../test-env'
+import { MockOps } from '../deployment/mock-ops'
 
 let env: TestEnv
 
@@ -18,10 +17,14 @@ afterEach(() => {
     env = undefined as unknown as TestEnv
 })
 
-const CRED = 'cloud-fixture-pass-1' // 注册用凭据（≥8 位）
+const CRED = 'cloud-fixture-pass-1'
 
 function bearer(token: string): Record<string, string> {
     return { 'content-type': 'application/json', authorization: `Bearer ${token}` }
+}
+
+function makeCloud(): TestEnv {
+    return makeEnv(null, false, { deploymentKind: 'cloud', opsClient: new MockOps() })
 }
 
 async function register(
@@ -42,11 +45,17 @@ async function register(
     return { status: res.status, token: body.token, username: body.username, error: body.error }
 }
 
-describe('D68 统一登录：注册与登录', () => {
-    it('healthz 报告 unified；注册 → 201 + 令牌可用 + /auth/me 回身份', async () => {
-        env = makeEnv()
-        const health = (await (await env.app.request('/healthz')).json()) as { deployMode: string }
+describe('D214 云端自助注册与登录', () => {
+    it('healthz 报告部署形态与登录前能力；注册普通用户 → 201 + 令牌可用 + /auth/me 返回能力', async () => {
+        env = makeCloud()
+        const health = (await (await env.app.request('/healthz')).json()) as {
+            deployMode: string
+            deployment: string
+            capabilities: { setup: boolean; register: boolean }
+        }
         expect(health.deployMode).toBe('unified')
+        expect(health.deployment).toBe('cloud')
+        expect(health.capabilities).toEqual({ setup: false, register: true })
 
         const reg = await register(env.app, 'alice')
         expect(reg.status).toBe(201)
@@ -57,14 +66,37 @@ describe('D68 统一登录：注册与登录', () => {
             username: string
             userId: string
             deployMode: string
+            role: string
+            isAdmin: boolean
+            deployment: string
+            capabilities: Record<string, boolean>
         }
         expect(me.username).toBe('alice')
         expect(me.deployMode).toBe('unified')
+        expect(me.deployment).toBe('cloud')
         expect(me.userId).not.toBe('self')
+        expect(me.role).toBe('user')
+        expect(me.isAdmin).toBe(false)
+        expect(me.capabilities).toMatchObject({
+            manageInstance: false,
+            viewSubscription: true,
+            manageOwnAccount: true,
+            exportOwnData: true,
+        })
+        expect((await env.app.request('/api/v1/admin/system', { headers: bearer(reg.token!) })).status).toBe(403)
+        expect(
+            (
+                await env.app.request('/api/v1/admin/setup', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ password: CRED }),
+                })
+            ).status,
+        ).toBe(401)
     })
 
     it('注册校验：重名 409（大小写不敏感）/ 非法用户名 / 弱密码', async () => {
-        env = makeEnv()
+        env = makeCloud()
         expect((await register(env.app, 'alice')).status).toBe(201)
         expect((await register(env.app, 'alice')).status).toBe(409)
         expect((await register(env.app, 'ALICE')).status).toBe(409)
@@ -74,8 +106,8 @@ describe('D68 统一登录：注册与登录', () => {
         expect(short.error).toBe('password_too_short_min_8')
     })
 
-    it('MF_REGISTER_OPEN=0 关闭注册（已有用户登录不受影响）', async () => {
-        env = makeEnv()
+    it('MF_REGISTER_OPEN=0 关闭云端注册（已有用户登录不受影响）', async () => {
+        env = makeCloud()
         await register(env.app, 'alice')
         const saved = process.env.MF_REGISTER_OPEN
         process.env.MF_REGISTER_OPEN = '0'
@@ -83,6 +115,10 @@ describe('D68 统一登录：注册与登录', () => {
             const closed = await register(env.app, 'bob')
             expect(closed.status).toBe(403)
             expect(closed.error).toBe('register_closed')
+            const health = (await (await env.app.request('/healthz')).json()) as {
+                capabilities: { register: boolean }
+            }
+            expect(health.capabilities.register).toBe(false)
         } finally {
             if (saved === undefined) delete process.env.MF_REGISTER_OPEN
             else process.env.MF_REGISTER_OPEN = saved
@@ -96,7 +132,7 @@ describe('D68 统一登录：注册与登录', () => {
     })
 
     it('登录：正确凭据换新令牌；错误凭据 401（不区分账号是否存在）', async () => {
-        env = makeEnv()
+        env = makeCloud()
         await register(env.app, 'alice')
         const ok = (await (
             await env.app.request('/auth/login', {
@@ -118,8 +154,8 @@ describe('D68 统一登录：注册与登录', () => {
     })
 })
 
-describe('D68 旧单管理员兼容（既有部署零破坏）', () => {
-    it('{password} 无用户名登录仍可用（env 密码模式）', async () => {
+describe('D214 自建（selfhosted）策略', () => {
+    it('旧单管理员 {password} 无用户名登录仍可用（env 密码模式）', async () => {
         env = makeEnv(null, false, { adminPassword: fixturePassword('main') })
         const res = await env.app.request('/auth/login', {
             method: 'POST',
@@ -135,7 +171,6 @@ describe('D68 旧单管理员兼容（既有部署零破坏）', () => {
 
     it('owner 自动 provisioning：username=admin + 旧管理员密码 → 登录到 owner 数据（主库）', async () => {
         env = makeEnv(null, false, { adminPassword: fixturePassword('main') })
-        // provisioning 在 buildApp 内完成
         const owner = env.registry.findUserById('self')
         expect(owner?.username).toBe('admin')
         const res = (await (
@@ -148,22 +183,27 @@ describe('D68 旧单管理员兼容（既有部署零破坏）', () => {
         expect(res.username).toBe('admin')
         const me = (await (await env.app.request('/api/v1/auth/me', { headers: bearer(res.token) })).json()) as {
             userId: string
+            isAdmin: boolean
+            capabilities: Record<string, boolean>
         }
-        expect(me.userId).toBe('self') // owner 数据 = 主库
+        expect(me.userId).toBe('self')
+        expect(me.isAdmin).toBe(false)
+        expect(me.capabilities.manageInstance).toBe(false)
+        expect(me.capabilities.viewSubscription).toBe(false)
     })
 
-    it('env 密码部署同样开放注册（多用户自托管）；注册用户与 owner 数据隔离', async () => {
+    it('自建取消公开注册；test 夹具建号后数据仍隔离（产品面无系统管理）', async () => {
         env = makeEnv(null, false, { adminPassword: fixturePassword('main') })
         const reg = await register(env.app, 'family')
-        expect(reg.status).toBe(201)
-        // family 建书签 → 落在自己文件
-        const res = await env.app.request('/api/v1/bookmarks', {
-            method: 'POST',
-            headers: bearer(reg.token!),
-            body: JSON.stringify({ url: 'https://example.com/family-item', title: 'family独有' }),
-        })
-        expect(res.status).toBeLessThan(300)
-        // owner（admin 登录）看不到 family 的书签
+        expect(reg.status).toBe(403)
+        expect(reg.error).toBe('register_closed')
+        const health = (await (await env.app.request('/healthz')).json()) as {
+            deployment: string
+            capabilities: { setup: boolean; register: boolean }
+        }
+        expect(health.deployment).toBe('selfhosted')
+        expect(health.capabilities.register).toBe(false)
+
         const ownerLogin = (await (
             await env.app.request('/auth/login', {
                 method: 'POST',
@@ -171,34 +211,77 @@ describe('D68 旧单管理员兼容（既有部署零破坏）', () => {
                 body: JSON.stringify({ username: 'admin', password: fixturePassword('main') }),
             })
         ).json()) as { token: string }
+        expect(
+            (await env.app.request('/api/v1/admin/system', { headers: bearer(ownerLogin.token) })).status,
+        ).toBe(410)
+        const created = await env.app.request('/api/v1/admin/users', {
+            method: 'POST',
+            headers: bearer(ownerLogin.token),
+            body: JSON.stringify({ username: 'family', password: fixturePassword('b') }),
+        })
+        expect(created.status).toBe(201)
+        const userLogin = (await (
+            await env.app.request('/auth/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ username: 'family', password: fixturePassword('b') }),
+            })
+        ).json()) as { token: string }
+        const res = await env.app.request('/api/v1/bookmarks', {
+            method: 'POST',
+            headers: bearer(userLogin.token),
+            body: JSON.stringify({ url: 'https://example.com/family-item', title: 'family独有' }),
+        })
+        expect(res.status).toBeLessThan(300)
         const ownerList = (await (
             await env.app.request('/api/v1/bookmarks', { headers: bearer(ownerLogin.token) })
         ).json()) as Array<{ title: string }>
         expect(ownerList.some(b => b.title === 'family独有')).toBe(false)
-        // family 的数据文件独立存在
-        const me = (await (await env.app.request('/api/v1/auth/me', { headers: bearer(reg.token!) })).json()) as {
-            userId: string
-        }
+        const me = (await (
+            await env.app.request('/api/v1/auth/me', { headers: bearer(userLogin.token) })
+        ).json()) as { userId: string }
         expect(existsSync(path.join(env.dataDir, 'users', me.userId, 'my-favorites.db'))).toBe(true)
     })
 })
 
-describe('D68 setup 门槛（有注册用户自动解除）', () => {
-    it('生产语义 + 无管理员 + 无用户 → 503；注册首个用户后 → 放行', async () => {
+describe('D214 自建首启 setup（生产语义，引导凭据 + 原子唯一管理员）', () => {
+    it('生产语义 + 无管理员 + 无用户 → 503；公开注册一律拒绝；setup 后放行', async () => {
         const saved = process.env.MF_ENV
         process.env.MF_ENV = 'production'
         try {
             env = makeEnv()
             const blocked = await env.app.request('/api/v1/bookmarks')
             expect(blocked.status).toBe(503)
-            // D134：首账号免凭据注册被拒（抢注面收口）；持引导凭据注册 → 门槛解除
+            const health = (await (await env.app.request('/healthz')).json()) as {
+                capabilities: { setup: boolean; register: boolean }
+                setupRequired: boolean
+            }
+            expect(health.capabilities).toEqual({ setup: true, register: false })
+            expect(health.setupRequired).toBe(true)
             const denied = await register(env.app, 'first')
             expect(denied.status).toBe(403)
-            expect(denied.error).toBe('setup_token_required')
+            expect(denied.error).toBe('register_closed')
+            const noToken = await env.app.request('/api/v1/admin/setup', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ password: fixturePassword('a') }),
+            })
+            expect(noToken.status).toBe(403)
             const bootstrap = readFileSync(path.join(env.dataDir, 'bootstrap-token.txt'), 'utf8').trim()
-            const reg = await register(env.app, 'first', CRED, bootstrap)
-            expect(reg.status).toBe(201)
-            const ok = await env.app.request('/api/v1/bookmarks', { headers: bearer(reg.token!) })
+            const setup = await env.app.request('/api/v1/admin/setup', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-mf-setup-token': bootstrap },
+                body: JSON.stringify({ password: fixturePassword('a') }),
+            })
+            expect(setup.status).toBe(200)
+            const login = await env.app.request('/auth/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ username: 'admin', password: fixturePassword('a') }),
+            })
+            expect(login.status).toBe(200)
+            const { token } = (await login.json()) as { token: string }
+            const ok = await env.app.request('/api/v1/bookmarks', { headers: bearer(token) })
             expect(ok.status).toBe(200)
         } finally {
             if (saved === undefined) delete process.env.MF_ENV
@@ -209,7 +292,6 @@ describe('D68 setup 门槛（有注册用户自动解除）', () => {
 
 describe('D68 数据隔离与公开站路由', () => {
     async function seedForUser(app: TestEnv['app'], token: string, title: string): Promise<string> {
-        // D134：发布用例必须落普通目录——收纳盒内容服务端拒发布（红线④强制）
         const folder = (await (
             await app.request('/api/v1/folders', {
                 method: 'POST',
@@ -228,7 +310,7 @@ describe('D68 数据隔离与公开站路由', () => {
     }
 
     it('A/B 两用户：书签互不可见；令牌列表隔离；各自独立数据文件', async () => {
-        env = makeEnv()
+        env = makeCloud()
         const a = await register(env.app, 'alice')
         const b = await register(env.app, 'bob')
         const bmA = await seedForUser(env.app, a.token!, 'alice-bookmark')
@@ -258,29 +340,39 @@ describe('D68 数据隔离与公开站路由', () => {
     })
 
     it('公开站点 slug 路由：A/B 各发布一站，公开页各渲染各的数据', async () => {
-        env = makeEnv()
+        env = makeCloud()
         const a = await register(env.app, 'alice')
         const b = await register(env.app, 'bob')
-        const bmA = await seedForUser(env.app, a.token!, 'alice-bookmark')
-        const bmB = await seedForUser(env.app, b.token!, 'bob-bookmark')
-
-        const pubA = (await (
-            await env.app.request('/api/v1/nav/publish', {
+        const seedPub = async (token: string, title: string, folderName: string, bmTitle: string) => {
+            const folder = (await (
+                await env.app.request('/api/v1/folders', {
+                    method: 'POST',
+                    headers: bearer(token),
+                    body: JSON.stringify({ name: folderName }),
+                })
+            ).json()) as { id: string }
+            await env.app.request('/api/v1/bookmarks', {
                 method: 'POST',
-                headers: bearer(a.token!),
-                body: JSON.stringify({ title: 'Alice 站', bookmarkIds: [bmA] }),
+                headers: bearer(token),
+                body: JSON.stringify({
+                    url: `https://example.com/${bmTitle}`,
+                    title: bmTitle,
+                    folderId: folder.id,
+                }),
             })
-        ).json()) as { slug: string }
-        const pubB = (await (
-            await env.app.request('/api/v1/nav/publish', {
-                method: 'POST',
-                headers: bearer(b.token!),
-                body: JSON.stringify({ title: 'Bob 站', bookmarkIds: [bmB] }),
-            })
-        ).json()) as { slug: string }
+            return ((await (
+                await env.app.request('/api/v1/nav/publish', {
+                    method: 'POST',
+                    headers: bearer(token),
+                    body: JSON.stringify({ title, folderIds: [folder.id] }),
+                })
+            ).json()) as { slug: string }).slug
+        }
+        const slugA = await seedPub(a.token!, 'Alice 站', 'Alice公开', 'alice-bookmark')
+        const slugB = await seedPub(b.token!, 'Bob 站', 'Bob公开', 'bob-bookmark')
 
-        const htmlA = await (await env.app.request(`/s/${pubA.slug}`)).text()
-        const htmlB = await (await env.app.request(`/s/${pubB.slug}`)).text()
+        const htmlA = await (await env.app.request(`/s/${slugA}`)).text()
+        const htmlB = await (await env.app.request(`/s/${slugB}`)).text()
         expect(htmlA).toContain('Alice 站')
         expect(htmlA).toContain('alice-bookmark')
         expect(htmlB).toContain('Bob 站')
@@ -288,18 +380,18 @@ describe('D68 数据隔离与公开站路由', () => {
         expect(htmlA).not.toContain('bob-bookmark')
         expect(htmlB).not.toContain('alice-bookmark')
 
-        await env.app.request(`/api/v1/nav/sites/${pubA.slug}/unpublish`, {
+        await env.app.request(`/api/v1/nav/sites/${slugA}/unpublish`, {
             method: 'POST',
             headers: bearer(a.token!),
         })
-        const after = await (await env.app.request(`/s/${pubA.slug}`)).text()
+        const after = await (await env.app.request(`/s/${slugA}`)).text()
         expect(after).not.toContain('alice-bookmark')
     })
 })
 
 describe('D68 连接池（1000 用户容量口径）', () => {
     it('打开句柄数受上限约束；回收后重开数据完好', async () => {
-        env = makeEnv()
+        env = makeCloud()
         const { UserDbManager } = await import('../../src/db/tenancy')
         const pool = new UserDbManager(env.dataDir, env.registry.db, 8, 60_000)
         const ids = Array.from({ length: 20 }, () => crypto.randomUUID())
@@ -317,7 +409,7 @@ describe('D68 连接池（1000 用户容量口径）', () => {
     })
 
     it('sweepIdle：闲置连接回收、当前上下文用户跳过', async () => {
-        env = makeEnv()
+        env = makeCloud()
         const { UserDbManager, runAsUser } = await import('../../src/db/tenancy')
         const pool = new UserDbManager(env.dataDir, env.registry.db, 64, 0)
         const a = crypto.randomUUID()
@@ -337,7 +429,7 @@ describe('D68 连接池（1000 用户容量口径）', () => {
 
 describe('D68 账号安全与审计', () => {
     it('改密码：旧密码 401 → 新密码登录成功；错误旧密码 401', async () => {
-        env = makeEnv()
+        env = makeCloud()
         const a = await register(env.app, 'alice')
         const wrong = await env.app.request('/api/v1/auth/password', {
             method: 'POST',
@@ -367,14 +459,25 @@ describe('D68 账号安全与审计', () => {
         expect(newLogin.status).toBe(200)
     })
 
-    it('审计合并：注册（主库认证事件）+ 发布站点（用户库数据事件）都可在 /audit 看到', async () => {
-        env = makeEnv()
+    it('个人审计合并：注册（主库认证事件）+ 发布站点（用户库数据事件）都可在 /audit 看到', async () => {
+        env = makeCloud()
         const a = await register(env.app, 'alice')
-        const bmA = await seedHelper(env.app, a.token!)
+        const folder = (await (
+            await env.app.request('/api/v1/folders', {
+                method: 'POST',
+                headers: bearer(a.token!),
+                body: JSON.stringify({ name: '审计目录' }),
+            })
+        ).json()) as { id: string }
+        await env.app.request('/api/v1/bookmarks', {
+            method: 'POST',
+            headers: bearer(a.token!),
+            body: JSON.stringify({ url: 'https://example.com/audit-seed', title: 'audit-seed', folderId: folder.id }),
+        })
         await env.app.request('/api/v1/nav/publish', {
             method: 'POST',
             headers: bearer(a.token!),
-            body: JSON.stringify({ title: 'A 站', bookmarkIds: [bmA] }),
+            body: JSON.stringify({ title: 'A 站', folderIds: [folder.id] }),
         })
         const audit = (await (await env.app.request('/api/v1/audit', { headers: bearer(a.token!) })).json()) as {
             events: Array<{ kind: string }>
@@ -383,21 +486,4 @@ describe('D68 账号安全与审计', () => {
         expect(kinds).toContain('user.registered')
         expect(kinds).toContain('nav.published')
     })
-
-    async function seedHelper(app: TestEnv['app'], token: string): Promise<string> {
-        // D134：发布用例落普通目录（收纳盒拒发布）
-        const folder = (await (
-            await app.request('/api/v1/folders', {
-                method: 'POST',
-                headers: bearer(token),
-                body: JSON.stringify({ name: '审计目录' }),
-            })
-        ).json()) as { id: string }
-        const res = await app.request('/api/v1/bookmarks', {
-            method: 'POST',
-            headers: bearer(token),
-            body: JSON.stringify({ url: 'https://example.com/audit-seed', title: 'audit-seed', folderId: folder.id }),
-        })
-        return ((await res.json()) as { id: string }).id
-    }
 })

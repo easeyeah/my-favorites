@@ -66,6 +66,15 @@ export const inboxMethods = {
         this.setMaterialCandidateState(bookmarkId, 'cancelled', 'manual_intent')
     },
 
+    /**
+     * D78 汇聚点：书签已在收纳盒内，标记为待归位并登记资料候选（管理台移入 / 浏览器再投递 / 批量移动共用）。
+     * 调用方负责先把条目移入盒内；本方法不校验目标目录，避免与 move 事务分叉。
+     */
+    markInboxReentry(this: Store, bookmarkId: string): void {
+        this.upsertInboxState(bookmarkId, 'pending', null, null, 0)
+        this.registerMaterialCandidate(bookmarkId, true)
+    },
+
     setInboxStateVersion(this: Store, bookmarkId: string, versionId: string): void {
         this.db.prepare('UPDATE inbox_state SET version_id = ? WHERE bookmark_id = ?').run(versionId, bookmarkId)
     },

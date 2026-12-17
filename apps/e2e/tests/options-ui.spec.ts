@@ -1,11 +1,13 @@
+import { attachFixtureAccount } from './fixtures'
 import { test, expect, chromium, type BrowserContext, type Page } from '@playwright/test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { BrowserReimportPreflight, BrowserReimportTask } from '../../../packages/shared/src/domains/bookmark/reimport'
 import {
     AUTH_BASE,
     authServerDataDir,
+    createAuthUser,
     BASE,
     EXTENSION_PATH,
     FIXTURE_ADMIN,
@@ -16,7 +18,7 @@ import {
 } from './fixtures'
 
 let token = ''
-let expectedStats: { total: number; folders: number; navSites: number }
+
 
 test.beforeAll(async () => {
     await startServer()
@@ -24,23 +26,20 @@ test.beforeAll(async () => {
     const login = await fetch(`${AUTH_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(FIXTURE_ADMIN),
+        body: JSON.stringify({...FIXTURE_ADMIN,label:'extension'}),
     })
     expect(login.ok).toBe(true)
     token = ((await login.json()) as { token: string }).token
-    const stats = await fetch(`${AUTH_BASE}/api/v1/stats`, { headers: { authorization: `Bearer ${token}` } })
-    expect(stats.ok).toBe(true)
-    expectedStats = await stats.json()
 })
 test.afterAll(() => stopServer())
 
-async function openOptions(logged = true, accountToken = token): Promise<{ ctx: BrowserContext; page: Page }> {
+async function openOptions(logged = true, accountToken = token, extensionPath = EXTENSION_PATH): Promise<{ ctx: BrowserContext; page: Page }> {
     const ctx = await chromium.launchPersistentContext(
         '',
         withStrayBlock({
             channel: 'msedge',
             headless: true,
-            args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
+            args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
             viewport: { width: 900, height: 1000 },
         }),
     )
@@ -68,9 +67,9 @@ async function openOptions(logged = true, accountToken = token): Promise<{ ctx: 
             { auth: AUTH_BASE, anonymous: BASE, token: logged ? accountToken : '' },
         )
         const page = await ctx.newPage()
-        await page.goto(`chrome-extension://${new URL(sw.url()).host}/options.html`)
+        await page.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`)
         await page.waitForLoadState('domcontentloaded')
-        await expect(page.locator('#conn-url')).toHaveText(AUTH_BASE)
+        await expect(page.getByText(logged?'打开管理台':'连接你的书签库',{exact:true})).toBeVisible()
         return { ctx, page }
     } catch (err) {
         await ctx.close()
@@ -78,23 +77,9 @@ async function openOptions(logged = true, accountToken = token): Promise<{ ctx: 
     }
 }
 
-async function expectStats(page: Page): Promise<void> {
-    await expect(page.locator('#stats dd')).toHaveText([
-        String(expectedStats.total),
-        String(expectedStats.folders),
-        String(expectedStats.navSites),
-    ])
-}
-
 /** 破坏性重导只在独立测试账号里执行，不接触其他用例的数据。 */
 async function openResetOptions(): Promise<{ ctx: BrowserContext; page: Page; headers: Record<string, string> }> {
-    const register = await fetch(`${AUTH_BASE}/auth/register`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ username: `reset-${Date.now()}`, password: 'reset-test-password' }),
-    })
-    expect(register.ok).toBe(true)
-    const { token: accountToken } = (await register.json()) as { token: string }
+    const { token: accountToken } = await createAuthUser(`reset-${Date.now()}`, 'reset-test-password')
     const headers = { authorization: `Bearer ${accountToken}`, 'content-type': 'application/json' }
     const seed = await fetch(`${AUTH_BASE}/api/v1/bookmarks/ingest`, {
         method: 'POST',
@@ -105,7 +90,9 @@ async function openResetOptions(): Promise<{ ctx: BrowserContext; page: Page; he
         }),
     })
     expect(seed.ok).toBe(true)
-    return { ...(await openOptions(true, accountToken)), headers }
+    const {ctx,page}=await openOptions(true,accountToken)
+    await page.goto(new URL('imports.html',page.url()).href)
+    return {ctx,page,headers}
 }
 
 const REIMPORT_API = '/api/v1/bookmarks/reimport'
@@ -492,158 +479,264 @@ test('D151 只选其他书签仍明确整库替换，仅导入 other 来源且�
     }
 })
 
-test('options 五模块图标、自动概览与管理台深链；窄屏和深色不溢出', async ({}, testInfo) => {
+test('D195 插件衔接管理台，控制当前浏览器，核对导入窗口与账号隔离', async ({}, testInfo) => {
     const { ctx, page } = await openOptions()
     try {
-        // 无点击：进入页面即展示真实统计，五个模块标题都有同规格 SVG。
-        await expectStats(page)
-        await expect(page.getByRole('heading', { level: 1 })).toHaveText('插件设置')
-        await expect(page.locator('main h2')).toHaveText(['服务与账号', '收藏夹双向同步', '收纳盒', '管理台设置', '关于'])
-        await expect(page.locator('main h2 svg[aria-hidden="true"]')).toHaveCount(5)
-        await expect(page.locator('main h2').first()).toHaveCSS('font-size', '18px')
-        await expect(page.locator('main h2').first()).toHaveCSS('font-weight', '700')
-        await expect(page.locator('#notify-group, .notify-opt')).toHaveCount(0)
-        // D151：仅保留两个入口，两个 dialog 各自拥有范围选择，主页面不再共享 scope。
-        await expectImportEntries(page)
-        await expect(page.getByText('本地模式（预留', { exact: false })).toHaveCount(0)
-        await expect(page.getByLabel('当前服务')).toBeVisible()
-        await expect(page.getByLabel('投递文件夹位置')).toBeVisible()
-        await page.screenshot({ path: testInfo.outputPath('options-desktop.png'), fullPage: true })
-
-        for (const [id, hash] of [
-            ['open-admin', 'overview'],
-            ['open-notification-settings', 'settings/notify'],
-            ['open-privacy-settings', 'settings/privacy'],
-        ]) {
-            const nextPage = ctx.waitForEvent('page')
-            await page.locator(`#${id}`).click()
-            const opened = await nextPage
-            await expect(opened).toHaveURL(`${AUTH_BASE}/#${hash}`)
-            expect(new URL(opened.url()).search).toBe('') // 不在 URL 中传递插件令牌
-            await opened.close()
-        }
-
-        await page.setViewportSize({ width: 390, height: 844 })
-        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-        await page.screenshot({ path: testInfo.outputPath('options-narrow.png'), fullPage: true })
-        await page.emulateMedia({ colorScheme: 'dark' })
-        await expect(page.getByRole('heading', { name: '服务与账号', exact: true })).toBeVisible()
-        await page.getByLabel('当前服务').focus()
-        await page.keyboard.press('Tab')
-        await expect(page.locator('#add-toggle')).toBeFocused()
-        await expect(page.locator('#add-toggle')).toHaveCSS('outline-color', 'rgb(129, 140, 248)')
-        await expect(page.locator('#add-toggle')).toHaveCSS('outline-width', '2px')
-        await page.screenshot({ path: testInfo.outputPath('options-dark.png'), fullPage: true })
-
-        // 可选的页面内设计审计：使用真实扩展上下文，避免 file:// 误报模块脚本与品牌资源。
-        if (process.env.MF_DESIGN_AUDIT_SCRIPT) {
-            const script = readFileSync(process.env.MF_DESIGN_AUDIT_SCRIPT, 'utf8')
-            for (const scheme of ['light', 'dark'] as const) {
-                await page.emulateMedia({ colorScheme: scheme })
-                for (const width of [1440, 768, 390]) {
-                    await page.setViewportSize({ width, height: 900 })
-                    const report = (await page.evaluate(script)) as {
-                        mustFix: Record<string, unknown>
-                        advisory: Record<string, unknown>
-                    }
-                    await testInfo.attach(`options-audit-${scheme}-${width}`, {
-                        body: JSON.stringify(report),
-                        contentType: 'application/json',
-                    })
-                    // 扩展到其配置服务的 API 请求是项目必要资源，不是设计稿外链依赖。
-                    const { externalResource: _apiRequests, ...defects } = report.mustFix
-                    expect(defects).toEqual({})
-                }
-            }
-        }
+        await expect(page.locator('#sync-master,#stats,#inbox-parent')).toHaveCount(0)
+        await expect(page.getByLabel('管理插件连接')).toBeVisible()
+        await page.evaluate(()=>{window.close=()=>{}})
+        await page.getByLabel('管理插件连接').click()
+        await page.screenshot({ path: testInfo.outputPath('connection.png') })
+        await page.getByText('返回',{exact:true}).click()
+        const next = ctx.waitForEvent('page')
+        await page.getByText('打开管理台',{exact:true}).click()
+        const admin = await next
+        await admin.waitForURL(AUTH_BASE + '/#overview')
+        await expect.poll(() => admin.evaluate(() => !!localStorage.getItem('mf-admin-token'))).toBe(true)
+        expect(await admin.evaluate(() => localStorage.getItem('mf-admin-token'))).not.toBe(token)
+        await admin.goto(AUTH_BASE + '/#settings/browser')
+        await expect(admin.locator('#sync-master')).toBeVisible()
+        await admin.screenshot({ path: testInfo.outputPath('browser.png') })
+        // 同一浏览器的另一个服务即使持有有效票据，也不能控制本机插件。
+        const foreign = await ctx.newPage()
+        await foreign.goto(BASE + '/')
+        const issued = await fetch(AUTH_BASE + '/api/v1/auth/browser-ticket', {
+            method: 'POST',
+            headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'enable' }),
+        })
+        expect(issued.ok).toBe(true)
+        const rejected = await foreign.evaluate(
+            ({ id, code }) => chrome.runtime.sendMessage(id, { action: 'enable', code }),
+            { id: new URL(page.url()).host, code: (await issued.json()).code },
+        )
+        expect(rejected).toBeFalsy()
+        expect(await page.evaluate(async () => !!(await chrome.storage.local.get('favoritesSync')).favoritesSync)).toBe(
+            false,
+        )
+        await foreign.close()
+        await admin.locator('#sync-master').check()
+        await expect(admin.locator('#sync-status-line')).toContainText('同步完成', { timeout: 20000 })
+        await admin.locator('#sync-master').uncheck()
+        await expect(admin.locator('#sync-status-line')).toContainText('关闭')
+        await admin.getByLabel('投递文件夹位置').selectOption('2')
+        await expect
+            .poll(() => page.evaluate(async () => (await chrome.storage.local.get('inboxParent')).inboxParent))
+            .toBe('2')
+        await admin.goto(AUTH_BASE + '/#settings/data')
+        const popup = ctx.waitForEvent('page')
+        await admin.getByText('补入缺失书签…').click()
+        const dialog = await popup
+        await expect(dialog.locator('#missing-dialog')).toBeVisible()
+        await dialog.close()
+        await admin.getByText('高级操作 · 替换整个书签库').click()
+        const full = ctx.waitForEvent('page')
+        await admin.getByText('从浏览器重新导入…').click()
+        const replace = await full
+        await expect(replace.locator('#browser-reimport-dialog')).toBeVisible()
+        await replace.close()
+        const other = await createAuthUser('other195', 'different-195')
+        await admin.evaluate(t => localStorage.setItem('mf-admin-token', t), other.token)
+        await admin.reload()
+        await expect(admin.getByText(/账号不一致/)).toBeVisible()
+        await expect(admin.getByText('补入缺失书签…')).toHaveCount(0)
+        const mismatch = ctx.waitForEvent('page')
+        await page.getByText('打开管理台',{exact:true}).click()
+        await expect((await mismatch).getByText(/账号不一致/)).toBeVisible()
+        await admin.goto(AUTH_BASE + '/#settings/account')
+        await admin.getByRole('button', { name: '退出登录' }).click()
+        await expect(admin.getByText(/插件登录的是其他账号/)).toBeVisible()
+        expect(await page.evaluate(async () => (await chrome.storage.local.get('token')).token)).toBe(token)
     } finally {
         await ctx.close()
     }
 })
 
-test('登录与切换账号后概览自动刷新，不显示上个账号的数据', async () => {
+test('D195 未配对时文件可用，连接后从弹窗打开；演示不调用插件', async ({}, testInfo) => {
     const { ctx, page } = await openOptions(false)
     try {
-        await expect(page.locator('#stats')).toContainText('请先登录或重新登录')
-        await page.getByLabel('用户名', { exact: true }).fill(FIXTURE_ADMIN.username)
-        await page.getByLabel('密码', { exact: true }).fill(FIXTURE_ADMIN.password)
-        await page.getByRole('button', { name: '登录', exact: true }).click()
-        await expect(page.locator('#acct-in')).toBeVisible()
-        await expectStats(page)
-        await page.getByRole('button', { name: '切换账号', exact: true }).click()
-        await expect(page.locator('#acct-out')).toBeVisible()
-        await expect(page.locator('#stats dd')).toHaveCount(0)
-        await expect(page.locator('#stats')).toContainText('请先登录或重新登录')
+        await page.setViewportSize({ width: 360, height: 780 })
+        await page.emulateMedia({ colorScheme: 'dark' })
+        await expect(page.getByText('连接你的书签库')).toBeVisible()
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+        await page.screenshot({ path: testInfo.outputPath('connection-mobile.png') })
+        const web = await ctx.newPage()
+        await web.goto(AUTH_BASE + '/')
+        await web.evaluate(t => localStorage.setItem('mf-admin-token', t), token)
+        await web.goto(AUTH_BASE + '/#settings/data')
+        await web.reload()
+        await expect(web.getByText(/请安装或重新加载插件/)).toBeVisible()
+        await expect(web.getByText('导入 JSON 或 HTML…')).toBeEnabled()
+        await attachFixtureAccount(page)
+        await expect(page.getByLabel('管理插件连接')).toBeVisible()
+        await expect
+            .poll(() => page.evaluate(async () => !!(await chrome.storage.local.get('inboxExtId')).inboxExtId))
+            .toBe(true)
+        const popup = await ctx.newPage()
+        await popup.setViewportSize({ width: 336, height: 548 })
+        await popup.goto(new URL('popup.html', page.url()).href)
+        await expect(popup.getByLabel('管理插件连接')).toBeVisible()
+        await popup.screenshot({ path: testInfo.outputPath('popup.png') })
+        const opened = ctx.waitForEvent('page')
+        await popup.getByText('打开管理台').click()
+        const admin = await opened
+        await admin.waitForURL(AUTH_BASE + '/#overview')
+        await expect(admin.getByText('设置', { exact: true }).first()).toBeVisible()
+        expect(await admin.evaluate(() => localStorage.getItem('mf-admin-token'))).toBe(token)
+        await page.getByLabel('管理插件连接').click()
+        await page.getByText('断开连接').click()
+        await page.getByText('确认断开').click()
+        await expect(page.getByText('连接你的书签库')).toBeVisible()
+        for (const route of ['browser', 'data']) {
+            await web.goto(AUTH_BASE + '/?mock#settings/' + route)
+            await expect(
+                web.getByText(route === 'browser' ? '当前浏览器' : '补入缺失书签…', { exact: true }),
+            ).toBeVisible()
+            await web.screenshot({ path: testInfo.outputPath('mock-' + route + '.png'), fullPage: true })
+        }
     } finally {
         await ctx.close()
     }
 })
 
-test('切服务作废旧概览与模型请求，新服务不能被旧响应覆写', async () => {
-    const { ctx, page } = await openOptions()
-    let release: () => void = () => {}
-    const held = new Promise<void>(resolve => {
-        release = resolve
-    })
+test('D205 网页先登录，跳过、安装说明与插件自动连接，连接不启同步', async ({}, testInfo) => {
+    // 程序打开弹窗没有用户点击授予的 activeTab。只给隔离副本测试端口权限。
+    const extension = testInfo.outputPath('test-extension')
+    cpSync(EXTENSION_PATH, extension, {recursive:true})
+    const manifestPath = path.join(extension,'manifest.json')
+    const manifest = JSON.parse(readFileSync(manifestPath,'utf8'))
+    manifest.host_permissions.push(AUTH_BASE+'/*')
+    writeFileSync(manifestPath,JSON.stringify(manifest))
+    const { ctx, page } = await openOptions(false,token,extension)
     try {
-        await expectStats(page)
-        let started = 0
-        await page.route(`${AUTH_BASE}/api/v1/{stats,settings/providers}`, async route => {
-            started++
-            await held
-            await route
-                .fulfill({
-                    json: route.request().url().endsWith('/stats')
-                        ? { total: 99999, folders: 99999, navSites: 99999 }
-                        : [{ enabled: 1, purpose_models: { organize: '旧服务模型' } }],
-                })
-                .catch(() => {}) // 切服主动中止请求，浏览器可已销毁 route。
-        })
-        await page.getByRole('button', { name: '刷新服务端概览' }).click()
-        await expect.poll(() => started).toBe(2)
-        await page.getByLabel('当前服务').selectOption(BASE)
-        await expect(page.locator('#conn-url')).toHaveText(BASE)
-        await expect(page.locator('#stats dd')).toHaveCount(3)
-        await expect(page.locator('#about-model')).toHaveText('未配置，使用规则引擎')
-        release()
-        await expect(page.locator('#stats')).not.toContainText('99999')
-        await expect(page.locator('#about-model')).not.toContainText('旧服务模型')
+        const web = await ctx.newPage()
+        await web.goto(AUTH_BASE + '/')
+        await web.locator('#login-username').fill(FIXTURE_ADMIN.username)
+        await web.locator('#login-password').fill(FIXTURE_ADMIN.password)
+        await web.locator('button[type=submit]').click()
+        const guide = web.getByRole('region', { name: '连接当前浏览器' })
+        await expect(guide).toBeVisible()
+        await web.screenshot({path:testInfo.outputPath('guide.png')})
+        await guide.getByText('安装插件').click()
+        await expect(web.getByText(/选中包含 manifest/)).toBeVisible()
+        await web.goBack()
+        await guide.getByText('暂时跳过').click()
+        await web.reload()
+        await web.getByRole('button',{name:'连接浏览器',exact:true}).click()
+        await expect(web.getByText('打开插件即可连接')).toBeVisible()
+        await web.screenshot({path:testInfo.outputPath('pair.png')})
+        await web.bringToFront()
+        // Edge 工具栏弹窗不是普通标签，通过同一扩展的视图检查真实 UI。
+        await page.evaluate(()=>chrome.action.openPopup())
+        const popupText = () => page.evaluate(()=>chrome.extension.getViews({type:'popup'})[0]?.document.body.innerText)
+        await expect.poll(popupText).toContain('浏览器已连接')
+        expect(await popupText()).not.toContain('使用管理台账号连接')
+        await expect(web.locator('#sync-master')).toBeVisible()
+        await expect(web.locator('#sync-master')).not.toBeChecked()
+        const extToken = await page.evaluate(async()=>(await chrome.storage.local.get('token')).token)
+        expect(extToken).toBeTruthy()
+        expect(extToken).not.toBe(await web.evaluate(()=>localStorage.getItem('mf-admin-token')))
+        await page.evaluate(()=>chrome.extension.getViews({type:'popup'})[0]?.close())
+        await web.reload()
+        await expect(web.getByRole('button',{name:'浏览器已连接'})).toBeVisible()
+        await expect(web.locator('#sync-master')).not.toBeChecked()
+        await web.screenshot({path:testInfo.outputPath('connected.png')})
     } finally {
-        release()
+        await ctx.close()
+        rmSync(extension,{recursive:true,force:true})
+    }
+})
+
+test('D205 从插件发起，在原标签网页登录后自动连接，无需重新打开工具栏', async () => {
+    const { ctx, page } = await openOptions(false, token)
+    try {
+        await page.getByText('自建服务地址').click()
+        const next = ctx.waitForEvent('page')
+        await page.getByText('保存并前往管理台').click()
+        const web = await next
+        await web.locator('#login-username').waitFor()
+        // 同源的另一个标签即使拿到公开摘要，也没有原标签的启动授权。
+        const worker = ctx.serviceWorkers()[0]!
+        const challenge = await worker.evaluate(async () => (await chrome.storage.session.get('pairLaunch')).pairLaunch.challenge)
+        const other = await ctx.newPage()
+        await other.goto(AUTH_BASE + '/#settings/browser?pair=1')
+        const response = await other.evaluate(({ id, challenge }) =>
+            chrome.runtime.sendMessage(id, { action: 'pair', code: challenge }),
+            { id: new URL(worker.url()).host, challenge })
+        expect(response?.ok).not.toBe(true)
+        expect(await worker.evaluate(async () => !!(await chrome.storage.local.get('token')).token)).toBe(false)
+        await other.close()
+        await web.bringToFront()
+        await web.locator('#login-username').fill(FIXTURE_ADMIN.username)
+        await web.locator('#login-password').fill(FIXTURE_ADMIN.password)
+        await web.locator('button[type=submit]').click()
+        await expect(web.getByRole('button', { name: '浏览器已连接' })).toBeVisible()
+        await expect(web.locator('#sync-master')).not.toBeChecked()
+        await expect(web).toHaveURL(AUTH_BASE + '/#settings/browser')
+    } finally {
         await ctx.close()
     }
 })
 
-test('概览失败可见且刷新重试；慢模型不阻塞统计或本机配置', async () => {
-    const { ctx, page } = await openOptions()
-    let release: () => void = () => {}
-    const held = new Promise<void>(resolve => {
-        release = resolve
-    })
+test('D206 管理台退出清除本机同账号插件，保留其他会话，再登录不恢复同步', async ({}, testInfo) => {
+    const { ctx, page } = await openOptions(false)
+    const sessionStatus = async (value: string) =>
+        (await fetch(AUTH_BASE + '/api/v1/auth/me', { headers: { authorization: 'Bearer ' + value } })).status
     try {
-        await expectStats(page)
-        await page.route(`${AUTH_BASE}/api/v1/stats`, route =>
-            route.fulfill({ status: 503, json: { error: 'test_unavailable' } }),
-        )
-        await page.getByRole('button', { name: '刷新服务端概览' }).click()
-        await expect(page.locator('#stats')).toContainText('HTTP 503')
-        await expect(page.locator('#refresh')).toBeEnabled()
-        await page.unroute(`${AUTH_BASE}/api/v1/stats`)
-        await page.route(`${AUTH_BASE}/api/v1/settings/providers`, async route => {
-            await held
-            await route.fulfill({ json: [] }).catch(() => {})
-        })
-        await page.getByRole('button', { name: '刷新服务端概览' }).click()
-        await expectStats(page)
-        await expect(page.locator('#stats')).toHaveAttribute('aria-busy', 'false')
-        await expect(page.locator('#refresh')).toBeDisabled()
-        await expect(page.locator('#sync-master')).toBeEnabled()
-        await expect(page.locator('#inbox-parent')).toBeEnabled()
-        release()
-        await expect(page.locator('#refresh')).toBeEnabled()
-        await expect(page.locator('#about-model')).toHaveText('未配置，使用规则引擎')
+        const next = ctx.waitForEvent('page')
+        await page.getByRole('button', { name: '前往管理台登录' }).click()
+        const web = await next
+        const login = async () => {
+            await web.locator('#login-username').fill(FIXTURE_ADMIN.username)
+            await web.locator('#login-password').fill(FIXTURE_ADMIN.password)
+            await web.locator('button[type=submit]').click()
+            await expect(web.getByRole('button', { name: '浏览器已连接' })).toBeVisible()
+            await expect(web.locator('#sync-master')).not.toBeChecked()
+        }
+        await login()
+        const worker = ctx.serviceWorkers()[0]!
+        const read = () => worker.evaluate(() => chrome.storage.local.get(['serverTokens','token','favoritesSync','accountName']))
+        const ext = (await read()).token
+        const browserToken = await web.evaluate(() => localStorage.getItem('mf-admin-token'))
+        expect(ext).toBeTruthy()
+        expect(browserToken).toBeTruthy()
+        await web.locator('#sync-master').check()
+        await expect(web.locator('#sync-status-line')).toContainText('同步完成', { timeout: 20000 })
+        await web.goto(AUTH_BASE + '/#settings/account')
+        await web.getByRole('button', { name: '退出登录' }).click()
+        await expect(web.locator('#login-username')).toBeVisible({ timeout: 25000 })
+        expect(await read()).toMatchObject({token:'',accountName:'',favoritesSync:false})
+        expect((await read()).serverTokens[AUTH_BASE]).toBeUndefined()
+        expect(await sessionStatus(ext)).toBe(401)
+        expect(await sessionStatus(browserToken!)).toBe(401)
+        expect(await sessionStatus(token)).toBe(200)
+        const popup = await ctx.newPage()
+        await popup.goto(new URL('popup.html',worker.url()).href)
+        await expect(popup.getByText('连接你的书签库')).toBeVisible()
+        await popup.getByRole('main').screenshot({path:testInfo.outputPath('logout.png')})
+        await popup.close()
+        await web.bringToFront()
+        await login()
+        expect((await read()).token).not.toBe(ext)
+        expect(await sessionStatus((await read()).token)).toBe(200)
+        // 联动退出后改用不同身份，不得自动把本机收藏连接到另一个书签库。
+        await web.goto(AUTH_BASE + '/#settings/account')
+        await web.getByRole('button', { name: '退出登录' }).click()
+        await web.locator('#login-username').waitFor()
+        const alternate = { username: 'alternate206', password: 'test-D206-account' }
+        await createAuthUser(alternate.username, alternate.password)
+        await web.locator('#login-username').fill(alternate.username)
+        await web.locator('#login-password').fill(alternate.password)
+        await web.locator('button[type=submit]').click()
+        await expect(web.getByText('登录账号已更换，插件未自动连接。')).toBeVisible()
+        expect((await read()).token).toBe('')
+        // 模拟扩展已停用。网页仍须退出，并明确告知本机插件状态无法确认。
+        await web.evaluate(() => localStorage.setItem('mf-browser-id', 'a'.repeat(32)))
+        await web.goto(AUTH_BASE + '/#settings/account')
+        await web.getByRole('button', { name: '退出登录' }).click()
+        await expect(web.getByText(/无法确认插件是否退出/)).toBeVisible()
+        expect(await web.evaluate(() => localStorage.getItem('mf-admin-token'))).toBeNull()
     } finally {
-        release()
         await ctx.close()
     }
 })

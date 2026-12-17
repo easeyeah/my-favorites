@@ -2,8 +2,9 @@ import { usePrivateVisible } from '@/lib/use-private-visible'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { fetchers, loadPrivateVisible, savePrivateVisible, type AdminConfig, type Bookmark } from '@/lib/api'
 import { apiStatus, dedupeById, type LibraryStatusFilter } from '@/lib/library-view'
+import { trackWebEvent } from '@/lib/analytics'
 
-export const PAGE = 10
+export const PAGE = 20
 
 interface Scope {
     selected: string
@@ -70,6 +71,7 @@ export function useBookmarkList(cfg: AdminConfig, { selected, folders, status, t
             page = pageRef.current
         }
         request.current?.abort()
+        const startedAt = performance.now()
         const controller = new AbortController()
         request.current = controller
         const abort = () => controller.abort()
@@ -87,10 +89,33 @@ export function useBookmarkList(cfg: AdminConfig, { selected, folders, status, t
             pageRef.current = next.page
             setListError(null)
             setResult(next)
+            if (!background) {
+                trackWebEvent(
+                    current.current.cfg,
+                    'operation_finished',
+                    {
+                        kind: 'library_load',
+                        ok: true,
+                        durationMs: Math.min(600_000, Math.round(performance.now() - startedAt)),
+                    },
+                    'web',
+                )
+            }
         } catch (error) {
             if (controller.signal.aborted) return
             if (background) throw error // D82 保留已有结果，由调度器退避重试
             setListError(String(error instanceof Error ? error.message : error).slice(0, 120))
+            trackWebEvent(
+                current.current.cfg,
+                'operation_finished',
+                {
+                    kind: 'library_load',
+                    ok: false,
+                    durationMs: Math.min(600_000, Math.round(performance.now() - startedAt)),
+                    errorCode: 'network',
+                },
+                'web',
+            )
         } finally {
             background?.signal?.removeEventListener('abort', abort)
             if (request.current === controller) {

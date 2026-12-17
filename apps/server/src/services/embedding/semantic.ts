@@ -8,6 +8,7 @@ import { checkPrivacy, type PrivacyRules } from '@mf/shared'
 import type { Store, BookmarkRow } from '../../db/store'
 import type { LlmClient } from '@mf/ai/llm-client'
 import { cosine } from './proto-classify' // 余弦统一用 proto-classify 的对称实现（维度不一致时截断到较短向量）
+import { runWithAiCall, runWithAiTask } from '../ai-usage'
 
 /** D135：语义扫描上限（M1 内存余弦的数据量级决策；超限响应带 truncated，不静默） */
 export const SEMANTIC_SCAN_CAP = 10_000
@@ -61,7 +62,11 @@ export class SemanticService {
         const cache = this.store.getCache(bookmarkId)
         const text = `${bm.title}\n${(cache?.l1_summary as string) ?? ''}\n${(cache?.l2_text as string) ?? ''}`.trim()
         if (text.length < 6) return false // 标题本身可索引
-        const vector = await this.embed(text)
+        const vector = await runWithAiTask(
+            this.store,
+            { taskKey: `semantic_${bookmarkId}`, purpose: 'embedding', itemKeys: [bookmarkId], firstOrganize: false },
+            () => runWithAiCall(() => this.embed(text)),
+        )
         if (!vector) return false
         // DEV-03 异步竞态：等待期间规则/私密状态变化 → 丢弃结果（不外发后的写回）
         const after = this.store.getBookmark(bookmarkId)

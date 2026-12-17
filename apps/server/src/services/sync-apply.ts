@@ -25,6 +25,8 @@
  */
 import { canonicalizeUrl } from '@mf/shared'
 import type { BookmarkRow, FolderRow, Store } from '../db/store'
+import { newBookmarkCount } from '../deployment/guards'
+import { trackPlacementTruncated } from './analytics'
 import { runAsSyncDevice } from '../db/tenancy'
 
 export type SyncMutation =
@@ -175,6 +177,15 @@ export function applySyncMutations(
         (r.status === 'skipped' && !RETRYABLE_SKIP_ERRORS.has(r.error ?? ''))
     // D67：发起设备标记走 ALS 上下文（原 Store 单例可变字段在多用户下会跨用户污染防回环标记）
     return runAsSyncDevice(deviceId, () => {
+        // D214：云端同步新增书签按新增条数校验配额（到期只读由写入闸先行拒绝）
+        if (store.assertBookmarkCapacity) {
+            const creates = mutations.filter(
+                (m): m is { kind: 'bookmark.create'; url: unknown } =>
+                    (m as { kind?: unknown })?.kind === 'bookmark.create',
+            )
+            const createCount = newBookmarkCount(store, creates.map(m => m.url))
+            if (createCount) store.assertBookmarkCapacity(createCount)
+        }
         const results: SyncApplyResult[] = []
         store.ensureDevice(deviceId)
         // D81 §3-D-4：apply 只可能来自开启同步的设备——标记后镜像 ops 停发（单一执行器）
@@ -234,6 +245,7 @@ function applyOne(store: Store, deviceId: string, m: SyncMutation): SyncApplyRes
                       folderId: targetFolder.id,
                       urlRaw: m.url,
                       urlCanonical: canon.canonical,
+                      batchCapacityChecked: true,
                       urlKeyVersion: canon.rulesVersion,
                       title: m.title || m.url,
                   })
@@ -363,6 +375,7 @@ function applyOne(store: Store, deviceId: string, m: SyncMutation): SyncApplyRes
             if (targetFolder && row.folder_id !== targetFolder.id) {
                 store.moveBookmark(row.id, targetFolder.id)
                 store.clearInboxState(row.id) // 手动移动 = 用户意图神圣 → 退出分类自检（D77）
+                trackPlacementTruncated(store, row.id, 'sync_replay')
                 changed = true
             }
             const finalRow = store.getBookmark(row.id)!
@@ -415,6 +428,7 @@ function applyOne(store: Store, deviceId: string, m: SyncMutation): SyncApplyRes
             }
             store.moveBookmark(app, m.appFolderId)
             store.clearInboxState(app)
+            trackPlacementTruncated(store, app, 'sync_replay')
             return {
                 kind: m.kind,
                 browserId: m.browserId,
@@ -434,6 +448,7 @@ function applyOne(store: Store, deviceId: string, m: SyncMutation): SyncApplyRes
                 store.unbindIdentity(deviceId, m.browserId)
                 return { kind: m.kind, browserId: m.browserId, appBookmarkId: app, status: 'noop' }
             }
+            trackPlacementTruncated(store, app, 'bookmark_deleted')
             store.deleteBookmark(app, { skipMirrorRemoveForDevice: deviceId })
             return { kind: m.kind, browserId: m.browserId, appBookmarkId: app, status: 'ok' }
         }

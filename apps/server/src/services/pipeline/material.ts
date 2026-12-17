@@ -8,6 +8,7 @@ import { currentUserId, runAsUser } from '../../db/tenancy'
 import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
 import type { MaterialScanItem, MaterialScanResult, Pipeline } from '../pipeline'
+import { recordAiCacheHit, runWithAiCall, runWithAiTask } from '../ai-usage'
 
 export const materialMethods = {
     async materialize(this: Pipeline, bookmarkId: string, ogImage?: string, opts: { awaitCover?: boolean } = {}): Promise<void> {
@@ -270,10 +271,22 @@ export const materialMethods = {
             // 判定缓存优先：同一正文（指纹一致）沿用既有结论，不重问模型（防翻转、省成本）
             const cachedVerdict = this.store.getPageVerdict(bm.id, sha256Text(text))
             if (cachedVerdict === 'entry') {
+                recordAiCacheHit(this.store, {
+                    purpose: 'judge',
+                    taskKey: `material_${bm.id}`,
+                    itemKeys: [bm.id],
+                    firstOrganize: false,
+                })
                 if (!report({ ...base, status: 'not_content', reason: 'previously_judged_entry' })) break
                 continue
             }
             if (cachedVerdict === 'content') {
+                recordAiCacheHit(this.store, {
+                    purpose: 'judge',
+                    taskKey: `material_${bm.id}`,
+                    itemKeys: [bm.id],
+                    firstOrganize: false,
+                })
                 this.store.upsertMaterial({
                     bookmarkId: bm.id,
                     type: 'article',
@@ -322,7 +335,16 @@ export const materialMethods = {
             }
             return
         }
-        const verdicts = await judgeContentPages(llm, items)
+        const verdicts = await runWithAiTask(
+            this.store,
+            {
+                taskKey: `material_batch_${items.map(i => i.id).sort().join('|').slice(0, 100)}`,
+                purpose: 'judge',
+                itemKeys: items.map(i => i.id),
+                firstOrganize: false,
+            },
+            () => runWithAiCall(() => judgeContentPages(llm, items)),
+        )
         for (let idx = 0; idx < items.length; idx++) {
             const it = items[idx]!
             const base = { id: it.id, title: it.title, url: it.url }

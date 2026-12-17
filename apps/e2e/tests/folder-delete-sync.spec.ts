@@ -1,3 +1,5 @@
+import { attachFixtureAccount } from './fixtures'
+import { driveSync } from './sync-driver'
 import { test, expect, chromium } from '@playwright/test'
 import {
     AUTH_BASE,
@@ -62,17 +64,15 @@ test('D73 目录删除双向同步：库删目录 → 浏览器对应目录整�
     ctx.on('serviceworker', w => attachSwLog(w))
     const extId = new URL(sw!.url()).host
     const page = await ctx.newPage()
-    await page.goto(`chrome-extension://${extId}/options.html`)
+    await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
     await pointExtensionTo(page, BASE)
     await page.waitForTimeout(700)
 
     // 登录
-    await page.getByPlaceholder('alice').fill('admin')
-    await page.locator('#cloud-pw').fill('123456')
-    await page.locator('#cloud-login').click()
+    await attachFixtureAccount(page)
     await page.waitForTimeout(1500)
-    await expect(page.locator('#acct-in')).toBeVisible()
+    await expect(page.getByLabel('管理插件连接')).toBeVisible()
 
     // 开局自清理（D72/D73 教训：changes 游标「消费即弃」——上一轮失败运行可能已用旧构建
     // 消费过同名目录的删除事件，残留的浏览器空壳必须先删，否则本轮断言纠缠）
@@ -93,8 +93,7 @@ test('D73 目录删除双向同步：库删目录 → 浏览器对应目录整�
     }
 
     // 开启收藏夹双向同步（引擎接管目录树）——断言开启成功（否则后续全空转）
-    await page.locator('#sync-master').check()
-    await expect(page.locator('#msg-sync')).toContainText('已开启', { timeout: 15_000 })
+    await driveSync(page,'on')
     await page.waitForTimeout(4000) // 首次全量对齐
 
     // ① 服务端建目录「验收D73」（空目录——管理台口径：删书签后再删目录）→ 引擎 tick 拉取 → 浏览器出现同名目录
@@ -165,7 +164,7 @@ test('D73 目录删除双向同步：库删目录 → 浏览器对应目录整�
     void shellId // 空壳清扫按 fMap 映射校验，无映射的裸目录不动（保守）——此处仅回归主链路
 
     // 清理：关闭同步 + 建盒状态保持
-    await page.locator('#sync-master').uncheck()
+    await driveSync(page,'off')
     await page.waitForTimeout(800)
     await ctx.close()
 })

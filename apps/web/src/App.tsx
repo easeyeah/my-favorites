@@ -1,3 +1,4 @@
+import { LOGOUT_NOTICE } from '@/lib/browser-link'
 /**
  * 应用壳：探活 → 鉴权探测 → 登录门 / 管理台。
  * hash 路由：#tab?key=value（概览数字卡钻取、报告→整理中心带话术等均走它）。
@@ -58,6 +59,7 @@ export function App() {
     }
 
     if (phase === 'offline') {
+        const notice = sessionStorage.getItem(LOGOUT_NOTICE)
         return (
             <div className="text-foreground flex min-h-screen flex-col items-center justify-center gap-4 p-6 text-center">
                 <div className="flex size-14 items-center justify-center rounded-2xl border bg-muted text-2xl shadow-sm">
@@ -65,6 +67,7 @@ export function App() {
                 </div>
                 <div>
                     <p className="font-semibold">连不上服务端</p>
+                    {notice && <p role="alert" className="mx-auto mt-2 max-w-sm text-sm text-amber-700">{notice}</p>}
                     <p className="text-muted-foreground mx-auto mt-1.5 max-w-sm text-xs leading-relaxed">
                         确认服务端已启动（自建端：
                         <code className="font-mono">docker compose -f docker/docker-compose.dev.yml up</code>），

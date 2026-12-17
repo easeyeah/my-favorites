@@ -13,8 +13,10 @@ import type { MaterialFilter } from '../db/store/rows'
 import { buildMaterialMarkdown, removeCoverFile } from '../services/materials/materials'
 import { buildMaterialCleaningPage, buildMaterialViewHtml, kbZipChunks } from '../services/materials/kb-export'
 import { MATERIAL_VIEW_COOKIE, materialViewErrorHtml, readViewCookie, signMaterialView, verifyMaterialView } from '../security/material-view'
+import { entitlementJson } from '../deployment/guards'
 import { handleMcpRequest } from '../services/materials/mcp'
 import { privateVisible, type RouteContext } from './context'
+import { contentEligible, recordServerEvent, trackFeatureUsed } from '../services/analytics'
 
 /** 列表与知识库导出共用的筛选解析（D158；单一来源——两个消费面不允许各写一遍，D103） */
 function materialFilterFromQuery(c: {
@@ -98,6 +100,15 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
         if (result.status === 'failed') {
             // hint 带失败原因码：ApiError.message = hint，前端 toast 才能显示「为什么失败」而非裸 HTTP 400
             return c.json({ ...result, error: 'convert_failed', hint: result.reason }, 400)
+        }
+        if (contentEligible(store, body.bookmarkId)) {
+            trackFeatureUsed(store, 'material_convert', 'manual')
+            recordServerEvent(
+                store,
+                'material_lifecycle',
+                { action: 'convert', surface: 'web' },
+                { requireContentPolicy: true },
+            )
         }
         return c.json(result, result.status === 'created' ? 201 : 200)
     })
@@ -183,6 +194,15 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
         const m = store.getMaterial(c.req.param('id'))
         if (!m) return c.json({ error: 'not_found' }, 404)
         if (m.is_private === 1 && !privateVisible(c)) return c.json({ error: 'not_found' }, 404)
+        if (contentEligible(store, String(m.bookmark_id))) {
+            recordServerEvent(
+                store,
+                'material_lifecycle',
+                { action: 'read', surface: 'web' },
+                { requireContentPolicy: true },
+            )
+            trackFeatureUsed(store, 'material_read', 'manual')
+        }
         const token = signMaterialView(store, ctx.registry, currentUserId())
         c.header(
             'Set-Cookie',
@@ -229,6 +249,15 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
         }
         // 封面文件清理（removeCoverFile 自吞缺失/越界异常，不会让已提交的移出回滚）
         if (result.coverRelPath) removeCoverFile(dataDir, result.coverRelPath)
+        const dismissed = store.getMaterial(id)
+        if (!dismissed || contentEligible(store, String(dismissed.bookmark_id))) {
+            recordServerEvent(
+                store,
+                'material_lifecycle',
+                { action: 'dismiss', surface: 'web' },
+                { requireContentPolicy: true },
+            )
+        }
         return c.json({ ok: true, restoredBookmark: result.restoredBookmark })
     })
 
@@ -243,11 +272,26 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
         if (!bm) return c.json({ error: 'not_found' }, 404)
         if (!bm.materialized_at) return c.json({ error: 'already_bookmark' }, 409)
         if (store.restoreMaterialEntry(bookmarkId) !== 'ok') return c.json({ error: 'already_bookmark' }, 409)
+        if (contentEligible(store, bookmarkId)) {
+            recordServerEvent(
+                store,
+                'material_lifecycle',
+                { action: 'restore', surface: 'web' },
+                { requireContentPolicy: true },
+            )
+        }
         return c.json({ ok: true })
     })
 
     // ---------- D64 MCP 端点：书签库与资料库的 AI 一等消费面（D143 扩展为书签读写；鉴权随 /api/v1 中间件） ----------
-    api.post('/mcp', c => handleMcpRequest(store, pipeline, c))
+    api.post('/mcp', async c => {
+        const res = await handleMcpRequest(store, pipeline, c, async () => {
+            const decision = await ctx.entitlements.checkWrite(currentUserId(), 'mcp.bookmarks_add')
+            return decision.failure ? entitlementJson(c, decision.failure) : null
+        })
+        if (res.ok) trackFeatureUsed(store, 'mcp_call', 'auto')
+        return res
+    })
 }
 
 /**

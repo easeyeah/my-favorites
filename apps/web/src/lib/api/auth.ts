@@ -1,4 +1,5 @@
 import { isMock, MOCK_SERVER_INFO } from '../mock'
+import { rememberCapabilitiesHealth } from '../capabilities'
 import { ApiError, api, apiUrl } from './client'
 import type { AdminConfig, AuthIdentity, HealthInfo } from './types'
 
@@ -41,7 +42,9 @@ export async function probeHealth(serverUrl: string): Promise<HealthInfo | null>
             signal: AbortSignal.timeout(5000),
         })
         if (!res.ok) return null
-        return (await res.json()) as HealthInfo
+        const info = (await res.json()) as HealthInfo
+        rememberCapabilitiesHealth(serverUrl, info)
+        return info
     } catch {
         return null
     }

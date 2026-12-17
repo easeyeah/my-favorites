@@ -1,4 +1,5 @@
 /** D151：浏览器重新导入薄路由；校验参数，业务/备份走服务层，SQL/事务走 Store。 */
+import { recordFirstImport } from '../deployment/import-trial'
 import type { Hono } from 'hono'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
@@ -72,7 +73,9 @@ export function mountBrowserReimport(api: Hono, ctx: RouteContext): void {
         if (!record(body) || body.confirm !== true) {
             return c.json({ error: 'confirm_required', hint: '提交替换需要这次重新导入的明确确认' }, 400)
         }
-        return c.json(service.commit(c.req.param('id')))
+        const task = service.commit(c.req.param('id'))
+        recordFirstImport(ctx.registry, task.report?.imported ?? 0)
+        return c.json(task)
     })
 
     api.post(`${prefix}/tasks/:id/cancel`, c => c.json(service.cancel(c.req.param('id'))))

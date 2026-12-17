@@ -1,154 +1,374 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
+import { Check, Eye, Plus } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Btn, Switch, toast } from '@/components/shared'
-import { useShell } from '@/components/layout'
-import { ApiError, apiCall } from '@/lib/api'
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog'
+import { NumberedPagination } from '@/components/shared'
+import { useRoute, useShell } from '@/components/layout'
+import { apiCall, ApiError } from '@/lib/api'
+import { isMock } from '@/lib/mock'
+
+type Preferences = {
+    preferExistingDirs: boolean
+    organizeRules: string[]
+    organizeTaxonomy: { categories: { name: string }[] } | null
+    planningModelConfigured: boolean
+}
+type Action = { kind: 'edit'; index: number } | { kind: 'delete'; index: number } | { kind: 'reset' }
+const examples = ['编程教程优先归入「开发学习」', '把机票和酒店预订网站归为「旅行」', '将设计工具和设计教程分开归类']
+const pageSize = 10
 
 export function OrganizeRulesCard() {
-    const { cfg } = useShell()
-    const [rules, setRules] = useState<string[]>([])
+    const { cfg, modules } = useShell()
+    const { go } = useRoute()
+    const [prefs, setPrefs] = useState<Preferences>()
+    const [reload, setReload] = useState(0)
+    const [error, setError] = useState('')
+    const [saving, setSaving] = useState(false)
+    const [message, setMessage] = useState('')
+    const [action, setAction] = useState<Action | null>(null)
     const [draft, setDraft] = useState('')
-    const [loaded, setLoaded] = useState(false)
-    const [preferExisting, setPreferExisting] = useState(false)
-    /** D125 已应用的大类骨架（整库预览按它复用；可清空重新设计） */
-    const [taxonomy, setTaxonomy] = useState<Array<{ name: string }> | null>(null)
-    const [confirmReset, setConfirmReset] = useState(false)
+    const [page, setPage] = useState(1)
 
     useEffect(() => {
-        apiCall<{
-            organizeRules?: string[]
-            preferExistingDirs?: boolean
-            organizeTaxonomy?: { categories?: Array<{ name: string }> } | null
-        }>(cfg, '/settings/prefs')
-            .then(r => {
-                setRules(r.organizeRules ?? [])
-                setPreferExisting(r.preferExistingDirs === true)
-                setTaxonomy(r.organizeTaxonomy?.categories ?? null)
+        let active = true
+        setError('')
+        setMessage('')
+        setPrefs(undefined)
+        apiCall<Preferences>(cfg, '/settings/prefs?planning=1')
+            .then(result => {
+                if (active) setPrefs(result)
             })
-            .catch(() => undefined)
-            .finally(() => setLoaded(true))
-    }, [cfg])
-
-    /** D125：清空大类骨架 → 下次整库预览重新设计（已建目录与书签不受影响） */
-    const resetTaxonomy = async () => {
-        try {
-            await apiCall(cfg, '/settings/prefs', {
-                method: 'PATCH',
-                body: JSON.stringify({ organizeTaxonomy: null }),
+            .catch(() => {
+                if (active) setError('未能读取整理偏好，请检查连接后重试。')
             })
-            setTaxonomy(null)
-            setConfirmReset(false)
-            toast.ok('已清空大类骨架，下次整库预览会重新设计')
-        } catch (e) {
-            toast.err(`保存失败：${e instanceof ApiError ? e.message : String(e)}`)
+        return () => {
+            active = false
         }
-    }
+    }, [cfg, reload])
 
-    const savePrefer = async (v: boolean) => {
-        const prev = preferExisting
-        setPreferExisting(v)
-        try {
-            await apiCall(cfg, '/settings/prefs', { method: 'PATCH', body: JSON.stringify({ preferExistingDirs: v }) })
-        } catch (e) {
-            setPreferExisting(prev)
-            toast.err(`保存失败：${e instanceof ApiError ? e.message : String(e)}`)
-        }
-    }
-
-    const save = async (next: string[]) => {
-        const prev = rules
-        setRules(next)
-        try {
-            await apiCall(cfg, '/settings/prefs', { method: 'PATCH', body: JSON.stringify({ organizeRules: next }) })
-        } catch (e) {
-            setRules(prev)
-            toast.err(`保存失败：${e instanceof ApiError ? e.message : String(e)}`)
-        }
-    }
-
-    return (
-        <div className="text-sm">
-            <p className="text-muted-foreground mb-2 text-xs">
-                这些规则会注入整理 AI（如「同一文档的多个版本共存时不合并」）——在此手动添加，长期生效。
+    if (!prefs)
+        return error ? (
+            <div role="alert" className="text-sm">
+                {error}
+                <Button variant="outline" size="sm" onClick={() => setReload(n => n + 1)}>
+                    重新加载
+                </Button>
+            </div>
+        ) : (
+            <p role="status" className="text-muted-foreground text-sm">
+                正在读取整理偏好…
             </p>
-            <div className="mb-3 flex items-center justify-between gap-4 rounded-lg bg-muted/40 px-3 py-2.5">
-                <div className="min-w-0">
-                    <p className="text-[13px] font-medium">已有目录优先</p>
-                    <p className="text-muted-foreground mt-0.5 text-xs">
-                        开启 = 整理时把书签归入你现有的目录结构；关闭（默认）=
-                        按内容重新规划一套更精简的分类，不受旧目录牵制。
+        )
+
+    const { preferExistingDirs: existing, organizeRules: rules, planningModelConfigured } = prefs
+    const categories = prefs.organizeTaxonomy?.categories ?? []
+    const ai = modules.ai && planningModelConfigured
+    const current = Math.min(page, Math.max(1, Math.ceil(rules.length / pageSize)))
+    const start = (current - 1) * pageSize
+    const value = draft.trim()
+    const editing = action?.kind === 'edit' && action.index < rules.length
+    const duplicate =
+        action?.kind === 'edit' && value && rules.some((rule, i) => i !== action.index && rule.trim() === value)
+    const open = (next: Action | null) => {
+        setDraft(next?.kind === 'edit' ? (rules[next.index] ?? '') : '')
+        setAction(next)
+    }
+    const save = async (change: Partial<Preferences>, result: string, nextPage = current) => {
+        if (saving) return
+        setSaving(true)
+        setError('')
+        setMessage('')
+        try {
+            const saved = await apiCall<Preferences>(cfg, '/settings/prefs', {
+                method: 'PATCH',
+                body: JSON.stringify(change),
+            })
+            setPrefs({ ...prefs, ...saved })
+            setMessage(result)
+            setPage(nextPage)
+            open(null)
+        } catch (e) {
+            setError(
+                e instanceof ApiError && e.status === 401
+                    ? '登录已过期，请重新登录后再保存。'
+                    : '未能确认保存结果，请检查连接后重试。',
+            )
+        } finally {
+            setSaving(false)
+        }
+    }
+    const submit = () => {
+        if (!action) return
+        if (action.kind === 'reset') return save({ organizeTaxonomy: null }, '下次整库预览会重新规划大类')
+        if (action.kind === 'delete')
+            return save({ organizeRules: rules.filter((_, i) => i !== action.index) }, '已删除规则')
+        if (!value || duplicate || rules[action.index] === value) return
+        const next = [...rules]
+        next[action.index] = value
+        return save(
+            { organizeRules: next },
+            editing ? '已更新规则' : '已添加规则',
+            Math.floor(action.index / pageSize) + 1,
+        )
+    }
+    const failure = error && (
+        <p role="alert" className="text-destructive text-xs">
+            {error}
+        </p>
+    )
+    return (
+        <div className="space-y-6 text-[13px]">
+            <section>
+                <fieldset disabled={saving}>
+                    <legend className="mb-2 font-medium">整理时，怎么选目录？</legend>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                        {[false, true].map(mode => (
+                            <label
+                                key={String(mode)}
+                                className="has-checked:border-primary has-checked:bg-primary/5 has-focus-visible:ring-ring flex cursor-pointer items-start gap-2 rounded-xl border p-3 has-focus-visible:ring-2"
+                            >
+                                <input
+                                    type="radio"
+                                    name="directory-mode"
+                                    checked={existing === mode}
+                                    className="accent-primary mt-1 shrink-0"
+                                    onChange={() => void save({ preferExistingDirs: mode }, '已保存整理方式')}
+                                />
+                                <span>
+                                    <span className="font-medium">{mode ? '优先用已有目录' : '按内容规划目录'}</span>
+                                    <span className="text-muted-foreground mt-1 block text-xs leading-5">
+                                        {mode
+                                            ? '目录已经分好，想把散落的书签放回去。'
+                                            : '目录太杂，想把同类书签集中起来。'}
+                                    </span>
+                                </span>
+                            </label>
+                        ))}
+                    </div>
+                </fieldset>
+                <div className="bg-muted/60 mt-2 space-y-1 rounded-lg px-3 py-2.5 text-xs leading-5" aria-live="polite">
+                    <p>
+                        {existing
+                            ? '例如，「摄影入门」会优先找已有的「兴趣 / 摄影」，找不到合适的目录时仍可能新建。'
+                            : '例如，「摄影入门」和「相机选购」可能一起归到「摄影」，即使它们原来分散在不同目录。'}
                     </p>
+                    {!existing &&
+                        (categories.length ? (
+                            <>
+                                <p className="text-muted-foreground break-all">
+                                    整库整理会优先沿用上次的 {categories.length} 个大类 ·{' '}
+                                    {categories.map(c => c.name).join('、')}
+                                </p>
+                                <Button
+                                    variant="link"
+                                    size="xs"
+                                    className="px-0"
+                                    disabled={saving}
+                                    onClick={() => open({ kind: 'reset' })}
+                                >
+                                    重新规划大类
+                                </Button>
+                            </>
+                        ) : (
+                            <p className="text-muted-foreground">整库预览时会建议大类，应用后可沿用。</p>
+                        ))}
                 </div>
-                <Switch checked={preferExisting} onChange={v => void savePrefer(v)} label="已有目录优先" />
-            </div>
-            <div className="mb-3 flex items-center justify-between gap-4 rounded-lg bg-muted/40 px-3 py-2.5">
-                <div className="min-w-0">
-                    <p className="text-[13px] font-medium">顶层大类骨架</p>
-                    <p className="text-muted-foreground mt-0.5 text-xs">
-                        {taxonomy && taxonomy.length > 0
-                            ? `已固定 ${taxonomy.length} 个大类：${taxonomy.map(c => c.name).join('、')}。下次整库预览沿用这套结构。`
-                            : '还没有固定骨架——首次整库预览会按内容设计一套大类，应用后自动固定。'}
-                    </p>
-                </div>
-                {taxonomy && taxonomy.length > 0 && (
-                    <Btn
-                        className="h-8 shrink-0 px-3 text-xs"
-                        onClick={() => {
-                            if (!confirmReset) {
-                                setConfirmReset(true)
-                                window.setTimeout(() => setConfirmReset(false), 4000)
-                                return
-                            }
-                            void resetTaxonomy()
-                        }}
-                        title="只清空大类骨架；已建的目录与书签不受影响"
+            </section>
+
+            <section>
+                <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-medium">
+                        我的分类规则 <span className="text-muted-foreground font-normal">· 选填</span>
+                    </h3>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={saving}
+                        onClick={() => open({ kind: 'edit', index: rules.length })}
                     >
-                        {confirmReset ? '确认重新设计？' : '重新设计大类'}
-                    </Btn>
+                        <Plus />
+                        添加规则
+                    </Button>
+                </div>
+                <p className="text-muted-foreground mt-1 text-xs leading-5">
+                    AI 分类时会参考这些规则。写清哪类书签放到哪里，目录名可能与预期不同。
+                </p>
+                {!rules.length && (
+                    <p className="bg-muted/50 mt-2 rounded-lg p-3 text-xs">还没有规则。试试写一句「{examples[0]}」。</p>
                 )}
-            </div>
-            <ul className="divide-border/60 divide-y">
-                {rules.map(r => (
-                    <li key={r} className="flex items-center gap-3 py-2.5">
-                        <span className="min-w-0 flex-1 text-[13px]">{r}</span>
-                        <button
-                            className="text-muted-foreground hover:text-destructive text-xs"
-                            onClick={() => void save(rules.filter(x => x !== r))}
-                        >
-                            删除
-                        </button>
-                    </li>
-                ))}
-                {loaded && rules.length === 0 && (
-                    <li className="text-muted-foreground py-2.5 text-xs">
-                        还没有规则——例如添加「同一文档的不同版本永远共存，不要合并」。
-                    </li>
+                {rules.slice(start, start + pageSize).map((rule, offset) => {
+                    const index = start + offset
+                    return (
+                        <Fragment key={index}>
+                            {offset > 0 && <div className="bg-border/60 h-px" />}
+                            <div className="data-row flex items-center gap-1 rounded-lg px-2 py-2">
+                                <span className="min-w-0 flex-1 break-all">{rule}</span>
+                                <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={saving}
+                                    onClick={() => open({ kind: 'edit', index })}
+                                >
+                                    编辑
+                                </Button>
+                                <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={saving}
+                                    onClick={() => open({ kind: 'delete', index })}
+                                >
+                                    删除
+                                </Button>
+                            </div>
+                        </Fragment>
+                    )
+                })}
+                {rules.length > pageSize && (
+                    <NumberedPagination
+                        page={current}
+                        total={rules.length}
+                        pageSize={pageSize}
+                        onPageChange={setPage}
+                        disabled={saving}
+                        label="分类规则分页"
+                    />
                 )}
-            </ul>
-            <div className="mt-2 flex gap-1.5">
-                <Input
-                    className="h-8 flex-1 text-xs"
-                    placeholder="添加整理规则，例如：工作相关书签永远放「工作」目录"
-                    value={draft}
-                    onChange={e => setDraft(e.target.value)}
-                    onKeyDown={e => {
-                        if (e.key === 'Enter' && draft.trim()) {
-                            void save([...rules, draft.trim()])
-                            setDraft('')
-                        }
-                    }}
-                />
-                <Btn
-                    className="h-8 px-3 text-xs"
-                    onClick={() => {
-                        if (!draft.trim()) return
-                        void save([...rules, draft.trim()])
-                        setDraft('')
-                    }}
+            </section>
+
+            <section className="bg-muted/60 space-y-2 rounded-xl p-4">
+                <p role="status" className="flex items-center gap-1.5 font-medium">
+                    {!saving && !error && <Check className="text-primary size-4" />}
+                    {saving ? '正在保存…' : error ? '保存待确认' : message || '已保存'} ·{' '}
+                    {existing ? '已有目录优先' : '按内容规划'} · {rules.length} 条规则
+                </p>
+                {!action && error && (
+                    <>
+                        {failure}
+                        <Button variant="outline" size="sm" onClick={() => setReload(n => n + 1)}>
+                            重新读取设置
+                        </Button>
+                    </>
+                )}
+                <p className="text-muted-foreground text-xs leading-5">
+                    {!modules.ai
+                        ? 'AI 模块已关闭，开启后才能使用整理偏好。'
+                        : !planningModelConfigured
+                          ? '未配置整理模型。当前按系统规则整理，无法使用这些 AI 偏好。'
+                          : isMock()
+                            ? '保存不会移动书签。演示预览使用示例数据，不调用模型。'
+                            : '保存不会移动书签。新生成的 AI 方案会参考这些设置，已有预览保持原样。'}
+                </p>
+                <Button
+                    size="sm"
+                    disabled={saving || !!error}
+                    onClick={() =>
+                        ai
+                            ? go('bookmarks', { from: 'organize-rules' })
+                            : go('capabilities', undefined, modules.ai ? 'ai' : 'modules')
+                    }
                 >
-                    添加
-                </Btn>
-            </div>
+                    {ai ? (
+                        <>
+                            <Eye />
+                            去书签库预览
+                        </>
+                    ) : modules.ai ? (
+                        '配置 AI 模型'
+                    ) : (
+                        '管理功能模块'
+                    )}
+                </Button>
+            </section>
+            <Dialog
+                open={!!action}
+                onOpenChange={v => {
+                    if (!v && !saving) open(null)
+                }}
+            >
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>
+                            {action?.kind === 'reset'
+                                ? '重新规划大类？'
+                                : action?.kind === 'delete'
+                                  ? '删除这条规则？'
+                                  : editing
+                                    ? '编辑分类规则'
+                                    : '添加分类规则'}
+                        </DialogTitle>
+                        <DialogDescription className="break-all">
+                            {action?.kind === 'reset'
+                                ? '清除上次保存的大类方案。下次整库预览会重新规划，现有目录和书签保持不变。'
+                                : action?.kind === 'delete'
+                                  ? rules[action.index]
+                                  : '一条只写一个要求。可以选一句示例，再换成自己的目录名。'}
+                        </DialogDescription>
+                    </DialogHeader>
+                    {action?.kind === 'edit' && (
+                        <>
+                            <Input
+                                autoFocus
+                                aria-label="分类规则"
+                                value={draft}
+                                disabled={saving}
+                                placeholder="哪类书签，优先放到哪里？"
+                                onChange={e => setDraft(e.target.value)}
+                                onKeyDown={e => {
+                                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) void submit()
+                                }}
+                            />
+                            {duplicate && (
+                                <p role="alert" className="text-destructive text-xs">
+                                    已有相同规则，请换一个要求。
+                                </p>
+                            )}
+                            <div className="flex flex-wrap gap-2">
+                                {examples.map(example => (
+                                    <Button
+                                        key={example}
+                                        size="xs"
+                                        variant="secondary"
+                                        disabled={saving}
+                                        onClick={() => setDraft(example)}
+                                    >
+                                        {example}
+                                    </Button>
+                                ))}
+                            </div>
+                        </>
+                    )}
+                    {action && failure}
+                    <DialogFooter>
+                        <Button variant="outline" disabled={saving} onClick={() => open(null)}>
+                            取消
+                        </Button>
+                        <Button
+                            variant={action?.kind === 'edit' ? 'default' : 'destructive'}
+                            disabled={
+                                saving ||
+                                (action?.kind === 'edit' && (!value || !!duplicate || value === rules[action.index]))
+                            }
+                            onClick={() => void submit()}
+                        >
+                            {saving
+                                ? '保存中…'
+                                : action?.kind === 'delete'
+                                  ? '确认删除'
+                                  : action?.kind === 'reset'
+                                    ? '清除大类方案'
+                                    : '保存规则'}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </div>
     )
 }

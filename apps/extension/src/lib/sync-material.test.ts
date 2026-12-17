@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
     },
 }))
 vi.mock('wxt/browser', () => ({ browser: mocks.browser }))
-vi.mock('./api', () => ({ api: mocks.api, getConfig: mocks.getConfig, saveConfig: mocks.saveConfig }))
+vi.mock('./api', () => ({ api: mocks.api, getConfig: mocks.getConfig, saveConfig: mocks.saveConfig, trackEvent: vi.fn() }))
 vi.mock('./device', () => ({ getDeviceId: async () => 'device', pruneEmptyMirrorFolders: async () => 0 }))
 vi.mock('./executor', () => ({ withBrowserExecutor: async (fn: () => Promise<unknown>) => fn() }))
 import { runSyncTick } from './sync'

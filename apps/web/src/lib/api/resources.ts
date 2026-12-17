@@ -1,6 +1,7 @@
 import { api, apiDownload, ApiError, privateHeaders } from './client'
-import type { AdminConfig, SystemUser } from './types'
+import type { AdminConfig } from './types'
 import type * as Types from './types'
+import type { AnalyticsPersonalSettings, AnalyticsReport, AnalyticsView } from '@mf/shared'
 
 async function mutateMaterial(cfg: AdminConfig, path: string, method: 'DELETE' | 'POST'): Promise<{ ok: true }> {
     const result = await api<{ ok?: boolean; error?: string }>(cfg, path, {
@@ -134,8 +135,11 @@ export const fetchers = {
     bookmarkDetail: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
         api<Types.BookmarkDetail>(cfg, `/bookmarks/${id}`, { signal }),
     /** D132：跨面使用计数（非核心装饰，fire-and-forget 不阻塞打开动作，D62）。所有打开书签的管理面共用此单点。 */
-    recordBookmarkClick: (cfg: AdminConfig, id: string) =>
-        api<{ ok: boolean }>(cfg, `/bookmarks/${id}/click`, { method: 'POST' }).catch(() => undefined),
+    recordBookmarkClick: (cfg: AdminConfig, id: string, opts?: { surface?: string; source?: string }) =>
+        api<{ ok: boolean }>(cfg, `/bookmarks/${id}/click`, {
+            method: 'POST',
+            ...(opts ? { body: JSON.stringify(opts) } : {}),
+        }).catch(() => undefined),
     inboxItems: (cfg: AdminConfig, signal?: AbortSignal, options?: { placedLimit?: number; placedOffset?: number }) => {
         const p = new URLSearchParams()
         if (options?.placedLimit !== undefined) p.set('placedLimit', String(options.placedLimit))
@@ -216,24 +220,7 @@ export const fetchers = {
     navSiteDetail: (cfg: AdminConfig, slug: string) => api<Types.NavSiteDetail>(cfg, `/nav/sites/${slug}`),
     providers: (cfg: AdminConfig) => api<Types.ProviderConfigRow[]>(cfg, '/settings/providers'),
     tokens: (cfg: AdminConfig) => api<{ tokens: Types.TokenRow[] }>(cfg, '/auth/tokens'),
-    system: (cfg: AdminConfig) => api<{ registrationOpen: boolean; users: SystemUser[] }>(cfg, '/admin/system'),
-    setRegistrationOpen: (cfg: AdminConfig, registrationOpen: boolean) =>
-        api<{ registrationOpen: boolean }>(cfg, '/admin/system', {
-            method: 'PATCH',
-            body: JSON.stringify({ registrationOpen }),
-        }),
-    createUser: (cfg: AdminConfig, input: { username: string; password: string; role: 'admin' | 'user' }) =>
-        api<{ user: SystemUser }>(cfg, '/admin/users', { method: 'POST', body: JSON.stringify(input) }),
-    updateUser: (
-        cfg: AdminConfig,
-        id: string,
-        input: { disabled?: boolean; role?: 'admin' | 'user'; newPassword?: string },
-    ) =>
-        api<{ user: SystemUser; revokedTokens: number }>(cfg, `/admin/users/${encodeURIComponent(id)}`, {
-            method: 'PATCH',
-            body: JSON.stringify(input),
-        }),
-    exportUser: (cfg: AdminConfig, id: string) => apiDownload(cfg, `/admin/users/${encodeURIComponent(id)}/export`),
+    entitlement: (cfg: AdminConfig) => api<Types.EntitlementView>(cfg, '/account/entitlement'),
     revokeToken: (cfg: AdminConfig, tokenId: string) =>
         api<{ revoked: boolean }>(cfg, `/auth/tokens/${tokenId}`, { method: 'DELETE' }),
     privacyRules: (cfg: AdminConfig) => api<{ patterns: string[]; revision: number }>(cfg, '/privacy/rules'),
@@ -442,4 +429,60 @@ export const fetchers = {
             method: 'POST',
             body: '{}',
         }),
+    // ---------- D213 产品分析与使用反馈 ----------
+    analyticsSettings: (cfg: AdminConfig, signal?: AbortSignal) =>
+        api<AnalyticsPersonalSettings>(cfg, '/analytics/settings', { signal }),
+    saveAnalyticsSettings: (
+        cfg: AdminConfig,
+        patch: {
+            enabled?: boolean
+            reportTimezone?: string
+            categories?: Partial<{ product_usage: boolean; reliability: boolean; cost_capacity: boolean }>
+        },
+    ) =>
+        api<{
+            ok: boolean
+            enabled: boolean
+            updatedAt?: string
+            reportTimezone: string
+            categories?: { product_usage: boolean; reliability: boolean; cost_capacity: boolean }
+        }>(cfg, '/analytics/settings', {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+        }),
+    clearAnalyticsData: (cfg: AdminConfig) =>
+        api<{ ok: boolean; cleared: Record<string, number> }>(cfg, '/analytics/data', { method: 'DELETE' }),
+    recordContentEvent: (
+        cfg: AdminConfig,
+        body: { name: 'summary_viewed'; bookmarkId: string; props: { expanded: boolean; surface: string } },
+    ) =>
+        api<{ recorded: boolean; excluded?: boolean }>(cfg, '/analytics/content-event', {
+            method: 'POST',
+            body: JSON.stringify(body),
+        }).catch(() => undefined),
+    analyticsReport: (
+        cfg: AdminConfig,
+        opts: {
+            view: AnalyticsView
+            scope: 'self' | 'instance'
+            from?: string
+            to?: string
+            compare?: 'previous' | 'none'
+            source?: string
+            version?: string
+            scale?: string
+            deployment?: string
+            signal?: AbortSignal
+        },
+    ) => {
+        const p = new URLSearchParams({ view: opts.view, scope: opts.scope })
+        if (opts.from) p.set('from', opts.from)
+        if (opts.to) p.set('to', opts.to)
+        if (opts.compare) p.set('compare', opts.compare)
+        if (opts.source) p.set('source', opts.source)
+        if (opts.version) p.set('version', opts.version)
+        if (opts.scale) p.set('scale', opts.scale)
+        if (opts.deployment) p.set('deployment', opts.deployment)
+        return api<AnalyticsReport>(cfg, `/analytics/report?${p}`, { signal: opts.signal })
+    },
 }

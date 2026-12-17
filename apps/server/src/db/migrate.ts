@@ -1365,6 +1365,210 @@ export const MIGRATION_V40_AI_USAGE_PRICE_BAND: Migration = {
     },
 }
 
+/**
+ * D213：产品分析与使用反馈——版本化分析事件、短期关联键、搜索会话、按日使用事实、
+ * 匿名公开站点击、失败计数、日汇总（13 个月）与成本来源输入。
+ * 原始分析事件与旧 `events` 表隔离；业务关联键只留本用户库，不随导出/官方出口外发。
+ */
+export const MIGRATION_V41_ANALYTICS: Migration = {
+    version: 41,
+    name: 'analytics_product_usage',
+    up: db => {
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS analytics_event (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        schema_version INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        surface TEXT NOT NULL,
+        app_version TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'client',
+        props TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX IF NOT EXISTS idx_analytics_event_name_time ON analytics_event(name, occurred_at);
+      CREATE INDEX IF NOT EXISTS idx_analytics_event_time ON analytics_event(occurred_at);
+      CREATE INDEX IF NOT EXISTS idx_analytics_event_received ON analytics_event(received_at);
+
+      CREATE TABLE IF NOT EXISTS analytics_placement (
+        id TEXT PRIMARY KEY,
+        bookmark_id TEXT NOT NULL,
+        folder_id TEXT NOT NULL,
+        version_id TEXT,
+        task_kind TEXT NOT NULL DEFAULT 'organize',
+        source TEXT NOT NULL DEFAULT 'unknown',
+        created_at TEXT NOT NULL,
+        corrected_at TEXT,
+        corrected_to_folder_id TEXT,
+        correction_kind TEXT,
+        truncated_at TEXT,
+        truncated_reason TEXT,
+        settled_at TEXT,
+        corrected_24h INTEGER,
+        corrected_7d INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_analytics_placement_bookmark ON analytics_placement(bookmark_id, corrected_at);
+      CREATE INDEX IF NOT EXISTS idx_analytics_placement_created ON analytics_placement(created_at);
+
+      CREATE TABLE IF NOT EXISTS analytics_search_session (
+        session_id TEXT PRIMARY KEY,
+        started_at TEXT NOT NULL,
+        last_activity_at TEXT NOT NULL,
+        ended_at TEXT,
+        entry TEXT NOT NULL DEFAULT 'other',
+        mode TEXT NOT NULL DEFAULT 'keyword',
+        query_changes INTEGER NOT NULL DEFAULT 0,
+        result_count_bucket TEXT NOT NULL DEFAULT '0',
+        outcome TEXT,
+        opened_at TEXT,
+        first_open_rank_bucket TEXT,
+        elapsed_ms INTEGER,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_analytics_search_started ON analytics_search_session(started_at);
+
+      CREATE TABLE IF NOT EXISTS analytics_bookmark_open (
+        bookmark_id TEXT NOT NULL,
+        open_date TEXT NOT NULL,
+        first_opened_at TEXT NOT NULL,
+        last_opened_at TEXT NOT NULL,
+        opens INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (bookmark_id, open_date)
+      );
+      CREATE INDEX IF NOT EXISTS idx_analytics_bookmark_open_date ON analytics_bookmark_open(open_date);
+
+      CREATE TABLE IF NOT EXISTS analytics_anonymous_click (
+        day TEXT PRIMARY KEY,
+        clicks INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS analytics_failure_counter (
+        kind TEXT PRIMARY KEY,
+        count INTEGER NOT NULL DEFAULT 0,
+        last_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS analytics_daily_rollup (
+        day TEXT NOT NULL,
+        category TEXT NOT NULL,
+        dimension TEXT NOT NULL DEFAULT '{}',
+        numerator REAL NOT NULL DEFAULT 0,
+        denominator REAL NOT NULL DEFAULT 0,
+        sample INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (day, category, dimension)
+      );
+
+      CREATE TABLE IF NOT EXISTS analytics_cost_input (
+        month TEXT NOT NULL,
+        category TEXT NOT NULL,
+        source TEXT NOT NULL,
+        amount_cny REAL NOT NULL,
+        complete INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (month, category, source)
+      );
+    `)
+        // D213：AI 用量账本补成本来源（official / byok / local / rule / unknown）
+        const cols = db.prepare('PRAGMA table_info(ai_usage_event)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'cost_source')) {
+            db.exec(`ALTER TABLE ai_usage_event ADD COLUMN cost_source TEXT NOT NULL DEFAULT 'unknown'`)
+        }
+    },
+}
+
+
+
+/**
+ * D213 补强：AI 成本可归因到任务与去重处理条数、结果/重试/超时/拒绝/缓存/缺失统计，
+ * 以及整理预览抽检最终评价（同一任务条目只保留最终 verdict）。
+ */
+export const MIGRATION_V42_ANALYTICS_COST_PREVIEW: Migration = {
+    version: 42,
+    name: 'analytics_ai_task_preview_rating',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+        }
+        addColumn('ai_usage_event', 'task_key', 'TEXT')
+        addColumn('ai_usage_event', 'processed_items', 'INTEGER NOT NULL DEFAULT 0')
+        addColumn('ai_usage_event', 'outcome', "TEXT NOT NULL DEFAULT 'success'")
+        addColumn('ai_usage_event', 'attempt', 'INTEGER NOT NULL DEFAULT 1')
+        addColumn('ai_usage_event', 'duration_ms', 'INTEGER')
+        addColumn('ai_usage_event', 'first_organize', 'INTEGER NOT NULL DEFAULT 0')
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS ai_task_item (
+        task_key TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        purpose TEXT NOT NULL DEFAULT 'organize',
+        first_organize INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (task_key, item_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_task_item_created ON ai_task_item(created_at);
+      CREATE TABLE IF NOT EXISTS analytics_preview_rating (
+        task_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        verdict TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'unknown',
+        confidence_band TEXT NOT NULL DEFAULT 'unknown',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (task_id, item_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_analytics_preview_updated ON analytics_preview_rating(updated_at);
+    `)
+    },
+}
+
+/**
+ * D214：审计事件归属字段（范围/操作者/主体/实例）、云端权益缓存与 AI 预留对账台账。
+ * 存量审计行无法可靠按用户名文本猜测归属，统一进入 restricted（受限审计），
+ * 只有实例管理员（自建）与运营服务身份可读；普通用户只能看 subject = 本人的个人记录。
+ * 存量数据卷未写 deployment_mode/instance_id：由启动层按自建固化身份。
+ */
+export const MIGRATION_V43_DEPLOYMENT_AUDIT_ENTITLEMENT: Migration = {
+    version: 43,
+    name: 'deployment_audit_entitlement',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+        }
+        addColumn('audit_log', 'scope', "TEXT NOT NULL DEFAULT 'restricted'")
+        addColumn('audit_log', 'actor_user_id', 'TEXT')
+        addColumn('audit_log', 'subject_user_id', 'TEXT')
+        addColumn('audit_log', 'instance_id', 'TEXT')
+        db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_audit_scope_subject_time
+        ON audit_log(scope, subject_user_id, created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_scope_time
+        ON audit_log(scope, created_at DESC, id DESC);
+      CREATE TABLE IF NOT EXISTS ops_entitlement_cache (
+        user_id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        fetched_at TEXT NOT NULL,
+        valid_until TEXT NOT NULL,
+        instance_id TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ops_ai_reservation (
+        request_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        model TEXT NOT NULL,
+        estimated_points INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_ops_ai_reservation_status ON ops_ai_reservation(status, updated_at);
+    `)
+    },
+}
+
 /** 全部迁移按版本升序注册（只追加） */
 export const MIGRATIONS: Migration[] = [
     BASELINE_MIGRATION,
@@ -1407,6 +1611,9 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V38_SNAPSHOT_LIFETIME,
     MIGRATION_V39_AI_USAGE,
     MIGRATION_V40_AI_USAGE_PRICE_BAND,
+    MIGRATION_V41_ANALYTICS,
+    MIGRATION_V42_ANALYTICS_COST_PREVIEW,
+    MIGRATION_V43_DEPLOYMENT_AUDIT_ENTITLEMENT,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

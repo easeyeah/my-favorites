@@ -4,7 +4,7 @@ import path from 'node:path'
 const extension = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../extension/.output/chrome-mv3')
 
 // 隔离配置和模拟接口。只验证 popup 发出的消息，不写浏览器书签或真实服务。
-test('紧凑弹窗按需展开，保留手选、备注、隐私和新建确认', async () => {
+test('紧凑弹窗按需展开，保留手选、备注、隐私和新建确认', async ({}, testInfo) => {
     const context = await chromium.launchPersistentContext('', {
         channel: 'msedge', headless: true, viewport: { width: 336, height: 570 },
         args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
@@ -14,14 +14,25 @@ test('紧凑弹窗按需展开，保留手选、备注、隐私和新建确认',
         const sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker')
         const base = 'http://127.0.0.1:3007'
         await sw.evaluate(instance => chrome.storage.local.set({
-            serverUrl: instance, ['privacyRules:' + instance]: {
+            serverUrl: instance, token: "mock-extension", ['privacyRules:' + instance]: {
                 rules: { patterns: ['localhost'], revision: 1 }, syncedAt: Date.now(), instance,
             },
         }), base)
         const page = await context.newPage()
         await page.route('**/api/v1/**', route => route.fulfill({
             json: route.request().url().endsWith('/folders') ?
-                [{ id: 'a', name: '开发工具' }, { id: 'b', name: '文档' }] : { items: [] },
+                [
+                    { id: 'a', name: '开发工具', parent_id: 'tools' },
+                    { id: 'b', name: '文档' },
+                    { id: 'bar', name: '收藏夹栏' },
+                    { id: 'tools', name: '效率工具', parent_id: 'bar' },
+                    { id: 'mobile', name: '移动收藏夹' },
+                    { id: 'other', name: '开发工具', parent_id: 'mobile' },
+                    { id: 'deep', name: '长期项目与历史资料'.repeat(4), parent_id: 'tools' },
+                    { id: 'orphan', name: '上级暂不可用', parent_id: 'absent' },
+                    { id: 'cycle', name: '自引用', parent_id: 'cycle' },
+                    { id: 'last', name: 'API / SDK', parent_id: 'deep' },
+                ] : { items: [] },
         }))
         await page.addInitScript(() => {
             const api = chrome as unknown as {
@@ -30,7 +41,7 @@ test('紧凑弹窗按需展开，保留手选、备注、隐私和新建确认',
             }
             api.tabs.query = async () => [{
                 url: location.search === '?private' ? 'https://localhost/' : 'https://example.org/',
-                title: '长标题'.repeat(50),
+                title: location.search ? '长标题'.repeat(50) : 'Karakeep – The Bookmark Everything App',
             }]
             api.runtime.sendMessage = async message => {
                 if (message.type !== 'popup-suggest') {
@@ -51,12 +62,39 @@ test('紧凑弹窗按需展开，保留手选、备注、隐私和新建确认',
         const destination = page.locator('.destination')
         await page.goto(url)
         await expect(destination).toContainText('开发工具')
+        await expect(destination).toContainText('书签库 / 收藏夹栏 / 效率工具')
+        await expect(destination).toHaveAttribute('title', '书签库 / 收藏夹栏 / 效率工具 / 开发工具')
+        const capture = async (name: string) => {
+            await page.evaluate(() => document.fonts.ready)
+            await page.locator('main').screenshot({ path: testInfo.outputPath(name + '.png') })
+        }
+        await capture('nested')
+        await destination.click()
+        await page.getByRole('searchbox').fill('开发工具')
+        await expect(page.locator('.option').last()).toContainText('新建「开发工具」')
+        await capture('picker')
+        await page.locator('.option[title="书签库 / 移动收藏夹 / 开发工具"]').click()
+        await expect(destination).toContainText('书签库 / 移动收藏夹')
+        await destination.click()
+        await expect(page.locator('.option').filter({ hasText: '上级暂不可用' })).toContainText('已有目录')
+        await expect(page.locator('.option').filter({ hasText: '自引用' })).not.toContainText('顶层目录')
+        await page.getByText('API / SDK', { exact: true }).click()
+        await expect(destination).toHaveAttribute('title', /长期项目.* \/ API \/ SDK$/)
+        await expect(destination).toContainText('API / SDK')
+        await capture('deep')
+        await destination.click()
+        await page.getByText('移动收藏夹', { exact: true }).click()
+        await expect(destination).toContainText('书签库 · 顶层目录')
+        await expect(destination).not.toContainText('新建')
+        await capture('root')
         await expect(page.getByText('开发接口')).toHaveCount(0)
         expect((await page.locator('main').boundingBox())!.height).toBeLessThan(300)
         await destination.click()
         await expect(page.getByText('开发接口')).toBeVisible()
         await page.getByText('新建「搜索接口」').click()
         await expect(page.getByRole('button', { name: '新建并收藏' })).toBeEnabled()
+        await expect(destination).not.toContainText('书签库')
+        await capture('new')
         await destination.click()
         await page.getByRole('searchbox').fill('笔记')
         await page.getByText('新建「笔记」').click()

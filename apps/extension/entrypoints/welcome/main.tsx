@@ -1,3 +1,4 @@
+import { openAdminPage, openConnection } from '../../src/lib/open-admin'
 /**
  * 安装引导四步（原型 01 · Aha Moment 流程）
  *
@@ -5,7 +6,7 @@
  *  1 欢迎 + 选择导入方式（直接读取书签树【推荐】/ Netscape HTML 文件）
  *  2 一键导入进度（分批 100 条/批 + 会话级幂等键：中断重试只补未完成批次）
  *  3 AI 已经帮你整理好了（规则引擎 · 0 token；D27 直接生效 + 一键恢复）★ Aha
- *  4 设为新标签页 + 使用引导
+ *  4 使用指南
  *
  * 2026-11-23 自主评审修订（R1–R7）：
  *  - 展平复用 lib/import.ts：旧本地实现按「path 是否为空」判虚拟根，逐层命中同一条件，
@@ -20,8 +21,8 @@ import { Icon } from '../../src/components/icon'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browser } from 'wxt/browser'
-import { filterItemsByRootScope, parseNetscapeBookmarks } from '@mf/shared'
-import { api, getConfig, sendEvent, type FolderDto } from '../../src/lib/api'
+import { countBucket, filterItemsByRootScope, parseNetscapeBookmarks } from '@mf/shared'
+import { api, getConfig, trackEvent, type FolderDto } from '../../src/lib/api'
 import { importItems, newImportKey, type ImportStat } from '../../src/lib/ingest'
 import {
     flattenBookmarkTree,
@@ -44,6 +45,7 @@ interface OrganizeResult {
 
 /** 一次导入尝试：重试复用同一批条目 + 同一幂等键（已确认批次由服务端回放，不重复导入） */
 interface ImportAttempt {
+    context: {id:string;source:ImportSource}
     key: string
     items: BookmarkImportItem[]
 }
@@ -68,7 +70,7 @@ function Welcome() {
     const [foldersLoading, setFoldersLoading] = useState(false)
     const [showDetail, setShowDetail] = useState(false)
     const [error, setError] = useState('')
-    /** 第 4 步跳转失败提示（打开新标签页 / 管理台） */
+    /** 第 4 步跳转失败提示（打开管理台） */
     const [linkError, setLinkError] = useState('')
     const [busy, setBusy] = useState(false)
     /** 当前导入通道（state 而非从 attemptRef 派生：渲染期读 ref 不纯，且成功后 ref 会被清空） */
@@ -77,10 +79,35 @@ function Welcome() {
     const [scope, setScope] = useState<ImportScope>('all')
     /** 当前导入尝试（ref 而非 state：重试要复用同一份条目与幂等键，不该因它触发额外渲染） */
     const attemptRef = useRef<ImportAttempt | null>(null)
+    const completed = useRef<{id:string;at:number} | null>(null)
+    // 成功渲染并实际可见才记一次，后台页面等到切回，整理失败后重试也沿用原计时。
+    useEffect(() => {
+        if (step !== 3 || !organize || !completed.current) return
+        let frame = 0
+        const observe = () => {
+            cancelAnimationFrame(frame)
+            if (document.visibilityState !== 'visible') return
+            frame = requestAnimationFrame(() => {
+                const current = completed.current
+                if (!current || document.visibilityState !== 'visible') return
+                completed.current = null
+                void trackEvent('result_viewed', {
+                    importId:current.id, stage:'result',visible:true,first:true,imported:true,organized:true,
+                    elapsedMs: Math.min(86_400_000,Math.ceil(performance.now()-current.at)),
+                },'welcome')
+            })
+        }
+        observe()
+        document.addEventListener('visibilitychange',observe)
+        return ()=>{cancelAnimationFrame(frame);document.removeEventListener('visibilitychange',observe)}
+    },[step,organize])
     /** D136：连接前置检查——未连接时导入必 401，先给可行动入口而不是裸错误 */
     const [connected, setConnected] = useState<boolean | null>(null)
     useEffect(() => {
-        void (async () => {
+        void trackEvent('onboarding_viewed', { step }, 'welcome')
+    }, [step])
+    useEffect(() => {
+        const check = async () => {
             const cfg = await getConfig()
             if (!cfg.serverUrl || !cfg.token) {
                 setConnected(false)
@@ -89,10 +116,21 @@ function Welcome() {
             try {
                 await api('/auth/me', {})
                 setConnected(true)
-            } catch {
+                void trackEvent('connection_result', { ok: true, method: 'welcome' }, 'welcome')
+            } catch (err) {
                 setConnected(false)
+                const msg = String(err)
+                const reason = msg.includes('401') || msg.includes('unauthorized')
+                    ? 'unauthorized'
+                    : msg.includes('network') || msg.includes('Failed')
+                      ? 'network'
+                      : 'other'
+                void trackEvent('connection_result', { ok: false, method: 'welcome', reason }, 'welcome')
             }
-        })()
+        }
+        void check()
+        window.addEventListener('focus', check)
+        return () => window.removeEventListener('focus', check)
     }, [])
     /** 已确认进度（重试续传用：ref 保证回调里读到最新值，不受 useCallback 闭包快照影响） */
     const statRef = useRef<ImportStat | null>(null)
@@ -135,18 +173,19 @@ function Welcome() {
 
     /** 第 3 步：规则整理（阶段 1 · 0 token，无 LLM 也能跑）。失败不阻塞——书签已安全入库 */
     const stage1Ref = useRef(false)
-    const runStage1 = useCallback(async (): Promise<void> => {
-        if (stage1Ref.current) return // 「再试一次」连点：同一时刻只跑一轮
+    const runStage1 = useCallback(async (): Promise<OrganizeResult | null> => {
+        if (stage1Ref.current) return null // 「再试一次」连点：同一时刻只跑一轮
         stage1Ref.current = true
         setPhase('organizing')
         setOrganizeError('')
+        let outcome: OrganizeResult | null = null
         try {
             const result = await api<OrganizeResult>('/organize/sessions', {
                 method: 'POST',
                 body: JSON.stringify({ message: '整理' }),
             })
+            outcome = result
             setOrganize(result)
-            void sendEvent('organize_applied', { applied: result.applied ?? 0, via: 'welcome' })
         } catch (err) {
             setOrganize(null)
             setOrganizeError(String(err).slice(0, 160))
@@ -156,6 +195,7 @@ function Welcome() {
             // D62：目录预览是装饰信息，不得阻塞 Aha 页——不 await（失败也已在 loadFolders 内吞掉）
             void loadFolders()
         }
+        return outcome
     }, [loadFolders])
 
     /** 上行一次尝试（首跑与重试同一条路径：同 items + 同幂等键 ⇒ 已确认批次不会被重复导入） */
@@ -165,20 +205,19 @@ function Welcome() {
         setError('')
         setPhase('uploading')
         try {
-            const final = await importItems(attempt.items, attempt.key, applyStat, statRef.current)
+            const final = await importItems(attempt.items, attempt.key, applyStat, statRef.current,{importContext:attempt.context})
             statRef.current = final
             attemptRef.current = null // 全部批次已确认：下次点击是全新导入（URL 查重仍兜底）
-            void sendEvent('import_completed', { imported: final.imported, skipped: final.skipped, via: 'welcome' })
+            completed.current = final.imported > 0 ? {id:attempt.context.id,at:performance.now()} : null
             await runStage1()
             setStep(3)
-            void sendEvent('stage1_result_viewed')
         } catch (err) {
             // 停在第 2 步：进度、重试入口与 attempt 全部保留
             setPhase('uploading')
             const msg = String(err)
             if (msg.includes('401') || msg.includes('unauthorized')) {
                 setConnected(false)
-                setError('未登录或登录已失效——请到扩展设置页重新登录后再重试')
+                setError('未登录或登录已失效——请点工具栏的 my-favorites 重新连接后再试')
             } else {
                 setError(msg.slice(0, 200))
             }
@@ -214,8 +253,19 @@ function Welcome() {
                 return
             }
             setSource(src)
+            completed.current = null
+            void trackEvent(
+                'import_started',
+                {
+                    source: src === 'tree' ? 'tree' : 'file',
+                    scope: scope === 'bar' || scope === 'other' ? scope : 'all',
+                    scale: countBucket(items.length),
+                },
+                'welcome',
+            )
             attemptRef.current = {
                 key: newImportKey('welcome'),
+                context: {id:crypto.randomUUID(),source:src},
                 items,
             }
             setStep(2)
@@ -281,7 +331,7 @@ function Welcome() {
                             [1, '选择导入方式'],
                             [2, '一键导入'],
                             [3, '快整理结果'],
-                            [4, '设为新标签页'],
+                            [4, '使用指南'],
                         ] as Array<[1 | 2 | 3 | 4, string]>
                     ).map(([n, label], i) => (
                         <span key={n} className="flex items-center gap-2">
@@ -317,17 +367,17 @@ function Welcome() {
                             <div className="text-4xl"><Icon name="bookmark" size={38} /></div>
                             <h2 className="mt-2 text-xl font-bold">欢迎使用 my-favorites</h2>
                             <p className="mt-1 text-sm text-neutral-500">
-                                把失控的书签堆，变成你每天使用的个人导航主页。全程约 1 分钟。
+                                集中管理书签，随时收藏、整理和查找。全程约 1 分钟。
                             </p>
                         </div>
                         {connected === false && (
                             <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
-                                <b>先连接服务</b>——导入需要登录你的自建服务或官方云账号。到扩展设置页完成连接后回到本页即可导入。
+                                <b>先连接服务</b>。已登录管理台？在管理台点击「连接浏览器」，再打开工具栏的 my-favorites 即可。也可以在插件弹窗中填写自建服务地址，前往管理台登录。
                                 <button
                                     className="ml-2 rounded-lg border border-amber-400 px-2.5 py-1 font-medium"
-                                    onClick={() => void browser.runtime.openOptionsPage()}
+                                    onClick={openConnection}
                                 >
-                                    打开扩展设置 →
+                                    连接服务 →
                                 </button>
                             </div>
                         )}
@@ -410,7 +460,7 @@ function Welcome() {
                         </div>
                         <div className="mt-6 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950 dark:text-indigo-200">
                             <Icon name="shield" /> 隐私保护已内置：银行 / 内网段等常见敏感域名在导入时只保存 URL——不抓取正文、不送
-                            AI、不做快照。 稍后可在设置中自定义清单。
+                            AI、不做快照。 稍后可在管理台的隐私保护中自定义清单。
                         </div>
                         <p className="mt-6 text-center text-[11px] text-neutral-400">
                             现在不需要配置任何 AI Key——先用规则整理体验，想要更强效果时再到管理台配置模型（D35）。
@@ -420,11 +470,8 @@ function Welcome() {
                                 type="button"
                                 className="text-neutral-500 underline-offset-2 hover:text-indigo-600 hover:underline"
                                 onClick={() => {
-                                    void (async () => {
-                                        const { serverUrl } = await getConfig()
-                                        const base = (serverUrl || 'http://localhost:3000').replace(/\/$/, '')
-                                        await browser.tabs.create({ url: `${base}/#overview` })
-                                    })()
+                                    if (connected === false) openConnection()
+                                    else void openAdminPage()
                                 }}
                             >
                                 暂不导入，打开管理台添加第一条 →
@@ -461,10 +508,10 @@ function Welcome() {
                                         返回上一步
                                     </button>
                                     <button
-                                        onClick={() => void browser.runtime.openOptionsPage()}
+                                        onClick={openConnection}
                                         className="rounded-lg border border-red-300 px-3 py-1.5 text-xs dark:border-red-800"
                                     >
-                                        打开扩展设置
+                                        连接服务
                                     </button>
                                 </div>
                             </div>
@@ -543,7 +590,7 @@ function Welcome() {
                                     className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white"
                                     onClick={() => setStep(4)}
                                 >
-                                    设为新标签页 →
+                                    使用指南 →
                                 </button>
                             </div>
                         </div>
@@ -624,9 +671,9 @@ function Welcome() {
                                 </div>
                             </div>
                             <div className="flex-1 rounded-xl bg-white p-3 shadow-sm dark:bg-neutral-900">
-                                <p className="text-[11px] font-semibold text-neutral-500">新标签页（搜索 + 常用磁贴）</p>
+                                <p className="text-[11px] font-semibold text-neutral-500">快速查找</p>
                                 <p className="mt-2 text-[11px] text-neutral-400">
-                                    打开新标签页：搜索书签、顺手点常用站点。完整导航站在管理台「导航站」发布 →
+                                    在管理台搜索书签、资料和目录，或按收藏夹浏览。
                                 </p>
                             </div>
                         </div>
@@ -640,34 +687,15 @@ function Welcome() {
                 {step === 4 && (
                     <div>
                         <div className="rounded-2xl bg-indigo-600 p-5 text-white">
-                            <div className="text-lg font-bold"><Icon name="done" size={20} /> 整理完成！新标签页已就绪</div>
-                            <p className="mt-1 text-sm opacity-90">每次打开新标签页，都是一次整齐的开始。</p>
+                            <div className="text-lg font-bold"><Icon name="done" size={20} /> 开始使用你的书签库</div>
+                            <p className="mt-1 text-sm opacity-90">主扩展保留当前新标签页。可在管理台「能力 → 新标签页」预览可选起始页。</p>
                             <div className="mt-3 flex gap-2">
                                 <button
                                     className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-indigo-600"
                                     onClick={() => {
-                                        // 先等开页成功再关本页：立刻 window.close() 会中断未完成的 promise（点了没反应）
                                         setLinkError('')
-                                        void browser.tabs
-                                            .create({ url: 'newtab.html' })
-                                            .then(() => window.close())
-                                            .catch(() => setLinkError('打开新标签页失败，请稍后手动打开。'))
-                                    }}
-                                >
-                                    打开新标签页 →
-                                </button>
-                                <button
-                                    className="rounded-lg border border-white/40 px-3 py-1.5 text-xs"
-                                    onClick={() => {
-                                        setLinkError('')
-                                        void getConfig()
-                                            .then(c =>
-                                                browser.tabs.create({
-                                                    url: `${c.serverUrl.replace(/\/+$/, '')}/#overview`,
-                                                }),
-                                            )
-                                            .then(() => window.close())
-                                            .catch(() => setLinkError('打开管理台失败，请检查扩展设置里的服务端地址。'))
+                                        void openAdminPage().then(() => window.close())
+                                            .catch(() => setLinkError('打开管理台失败，请检查插件弹窗里的服务端地址。'))
                                     }}
                                 >
                                     打开管理台
@@ -684,13 +712,13 @@ function Welcome() {
                         {/* D49/D50：双向同步是主路径，最后一步给一行入口（低频说明不占卡片位） */}
                         <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-neutral-100 px-4 py-3 text-xs text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
                             <span className="min-w-0 flex-1">
-                                想让书签和浏览器收藏夹保持一致？打开「与浏览器收藏夹同步」即双向自动收敛。
+                                如需同步当前浏览器的收藏夹，可在管理台开启双向同步。
                             </span>
                             <button
                                 className="shrink-0 rounded-lg border px-2.5 py-1"
-                                onClick={() => void browser.runtime.openOptionsPage()}
+                                onClick={() => void openAdminPage('settings/browser').catch(() => setLinkError('打开失败，请检查插件连接。'))}
                             >
-                                去设置
+                                浏览器与同步
                             </button>
                         </div>
                         <div className="mt-4 grid grid-cols-3 gap-3 text-xs">

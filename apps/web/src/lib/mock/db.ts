@@ -102,6 +102,9 @@ export interface MockDb {
     webhooks: Array<{ id: string; url: string; events: string[]; enabled: boolean }>
     /** D58 操作审计日志（演示态） */
     audit: Array<{ id: number; kind: string; detail: string; source: string | null; created_at: string }>
+    /** D213 个人分析授权（演示态默认关闭） */
+    analyticsEnabled: boolean
+    analyticsDataCleared: boolean
     lastLink: LinkCheckReport
 }
 
@@ -483,7 +486,7 @@ export function seed(): MockDb {
             },
         ],
         notifyStyle: 'toast',
-        organizeRules: ['同一文档的多个版本共存时不合并'],
+        organizeRules: ['编程教程优先归入「开发学习」'],
         materialBookmarkPolicy: 'remove',
         preferExistingDirs: false,
         organizeCategoryCount: 8,
@@ -597,6 +600,8 @@ export function seed(): MockDb {
                 created_at: d(17),
             },
         ],
+        analyticsEnabled: false,
+        analyticsDataCleared: false,
         lastLink,
     }
 }

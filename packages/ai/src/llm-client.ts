@@ -14,6 +14,21 @@ export interface LlmConfig {
     purpose?: LlmPurpose
     /** D192：成功解析响应后回调（缺 usage 字段时 token=0 且 usageMissing=true） */
     onUsage?: (event: LlmUsageEvent) => void
+    /** D213：每次调用尝试（成功/超时/审核拒收/失败）回调，用于成本/稳定性统计 */
+    onAttempt?: (event: LlmAttemptEvent) => void
+    /** D214：官方付费模型调用前的预留/结算钩子（BYOK 不挂；自建不消耗点数） */
+    billing?: LlmBillingHooks
+}
+
+export interface LlmBillingReservation {
+    settle(actualPoints: number): Promise<void>
+    release(reason: string): Promise<void>
+    /** 结果不明（如供应商超时）：交由运营侧对账，不直接释放 */
+    markUnknown(reason: string): Promise<void>
+}
+
+export interface LlmBillingHooks {
+    reserve(kind: LlmUsageKind, model: string): Promise<LlmBillingReservation>
 }
 
 export type LlmPurpose = 'organize' | 'summarize' | 'embedding' | 'other'
@@ -29,6 +44,22 @@ export interface LlmUsageEvent {
     totalTokens: number
     usageMissing: boolean
     baseUrl: string
+}
+
+export interface LlmAttemptEvent {
+    model: string
+    kind: LlmUsageKind
+    purpose: LlmPurpose
+    baseUrl: string
+    outcome: 'success' | 'timeout' | 'rejected' | 'error'
+    durationMs: number
+    /** 仅成功调用携带 */
+    usage?: {
+        promptTokens: number
+        completionTokens: number
+        totalTokens: number
+        usageMissing: boolean
+    }
 }
 
 export interface ChatMessage {
@@ -192,10 +223,60 @@ export class LlmClient {
         }
     }
 
+    private emitAttempt(
+        kind: LlmUsageKind,
+        model: string,
+        outcome: LlmAttemptEvent['outcome'],
+        durationMs: number,
+        parsed?: ReturnType<typeof parseUsageBlock>,
+    ): void {
+        const hook = this.config.onAttempt
+        if (!hook) return
+        try {
+            hook({
+                model,
+                kind,
+                purpose: this.config.purpose ?? 'other',
+                baseUrl: this.config.baseUrl,
+                outcome,
+                durationMs: Math.max(0, Math.round(durationMs)),
+                ...(parsed
+                    ? {
+                          usage: {
+                              promptTokens: parsed.promptTokens,
+                              completionTokens: parsed.completionTokens,
+                              totalTokens: parsed.totalTokens,
+                              usageMissing: parsed.usageMissing,
+                          },
+                      }
+                    : {}),
+            })
+        } catch {
+            // 统计上报失败绝不影响主调用
+        }
+    }
+
+    private async reserveBilling(
+        kind: LlmUsageKind,
+        model: string,
+        started: number,
+    ): Promise<LlmBillingReservation | null> {
+        const billing = this.config.billing
+        if (!billing) return null
+        try {
+            return await billing.reserve(kind, model)
+        } catch (err) {
+            this.emitAttempt(kind, model, 'error', Date.now() - started)
+            throw err instanceof LlmUnavailableError ? err : new LlmUnavailableError(err instanceof Error ? err.message : String(err))
+        }
+    }
+
     /** embeddings 端点（语义搜索/聚类；模型由 LLM_EMBEDDING_MODEL 或供应商配置决定） */
     async embeddings(input: string, embeddingModel?: string, timeoutMs = 30_000): Promise<number[]> {
         // AbortSignal.timeout：Node 原生类型源，规避 DOM/Node AbortSignal 双类型冲突
         const model = embeddingModel ?? this.config.model
+        const started = Date.now()
+        const reservation = await this.reserveBilling('embeddings', model, started)
         try {
             const res = await endpointFetch(`${this.config.baseUrl.replace(/\/$/, '')}/embeddings`, {
                 method: 'POST',
@@ -215,9 +296,35 @@ export class LlmClient {
             if (!Array.isArray(vector) || vector.length === 0) {
                 throw new LlmUnavailableError('empty embedding')
             }
-            this.emitUsage('embeddings', model, parseUsageBlock(body.usage))
+            const parsed = parseUsageBlock(body.usage)
+            this.emitUsage('embeddings', model, parsed)
+            this.emitAttempt('embeddings', model, 'success', Date.now() - started, parsed)
+            if (reservation) {
+                try {
+                    await reservation.settle(1)
+                } catch {
+                    // 结算失败不覆盖成功响应，运营侧由对账收敛
+                }
+            }
             return vector
         } catch (err) {
+            const outcome: LlmAttemptEvent['outcome'] =
+                isLlmContentModeration(err)
+                    ? 'rejected'
+                    : err instanceof Error && err.name === 'TimeoutError'
+                      ? 'timeout'
+                      : err instanceof LlmUnavailableError && /timeout/i.test(String(err))
+                        ? 'timeout'
+                        : 'error'
+            if (reservation) {
+                try {
+                    if (outcome === 'timeout') await reservation.markUnknown(outcome)
+                    else await reservation.release(outcome)
+                } catch {
+                    // 释放失败不覆盖原错误
+                }
+            }
+            this.emitAttempt('embeddings', model, outcome, Date.now() - started)
             if (err instanceof LlmUnavailableError) throw err
             if (err instanceof Error && err.name === 'TimeoutError') {
                 throw new LlmUnavailableError('timeout')
@@ -227,6 +334,8 @@ export class LlmClient {
     }
 
     async chat(messages: ChatMessage[], opts?: { json?: boolean; timeoutMs?: number; temperature?: number }): Promise<string> {
+        const started = Date.now()
+        const reservation = await this.reserveBilling('chat', this.config.model, started)
         try {
             const res = await endpointFetch(`${this.config.baseUrl.replace(/\/$/, '')}/chat/completions`, {
                 method: 'POST',
@@ -254,9 +363,35 @@ export class LlmClient {
             }
             const content = body.choices?.[0]?.message?.content
             if (!content) throw new LlmUnavailableError('empty completion')
-            this.emitUsage('chat', this.config.model, parseUsageBlock(body.usage))
+            const parsed = parseUsageBlock(body.usage)
+            this.emitUsage('chat', this.config.model, parsed)
+            this.emitAttempt('chat', this.config.model, 'success', Date.now() - started, parsed)
+            if (reservation) {
+                try {
+                    await reservation.settle(1)
+                } catch {
+                    // 结算失败不覆盖成功响应，运营侧由对账收敛
+                }
+            }
             return content
         } catch (err) {
+            const outcome: LlmAttemptEvent['outcome'] =
+                isLlmContentModeration(err)
+                    ? 'rejected'
+                    : err instanceof Error && err.name === 'TimeoutError'
+                      ? 'timeout'
+                      : err instanceof LlmUnavailableError && /timeout/i.test(String(err))
+                        ? 'timeout'
+                        : 'error'
+            if (reservation) {
+                try {
+                    if (outcome === 'timeout') await reservation.markUnknown(outcome)
+                    else await reservation.release(outcome)
+                } catch {
+                    // 释放失败不覆盖原错误
+                }
+            }
+            this.emitAttempt('chat', this.config.model, outcome, Date.now() - started)
             if (err instanceof LlmUnavailableError) throw err
             if (err instanceof Error && err.name === 'TimeoutError') {
                 throw new LlmUnavailableError('timeout')

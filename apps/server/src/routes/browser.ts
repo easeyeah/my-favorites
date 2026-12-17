@@ -3,6 +3,7 @@
  * 待执行操作（拉取 → 执行 → 回执）、书签重排。
  */
 import type { Hono } from 'hono'
+import { currentUserId } from '../db/tenancy'
 import { enqueueBrowserReorder } from '../services/organize/organize'
 import type { RouteContext } from './context'
 
@@ -23,10 +24,26 @@ export function mountBrowser(api: Hono, ctx: RouteContext): void {
      * 扩展拉取 pending 操作 → 执行浏览器节点移动 → 回执。
      * 幂等：enqueue 已去重；回执后不再下发；失败递增 attempts 保留待重试。
      */
-    api.get('/browser/ops', c => {
+    api.get('/browser/ops', async c => {
         const deviceId = c.req.query('deviceId')
         if (!deviceId) return c.json({ error: 'deviceId_required' }, 400)
-        return c.json({ ops: store.pendingBrowserOps(deviceId) })
+        const ops = store.pendingBrowserOps(deviceId)
+        if (ctx.deployment.kind !== 'cloud') return c.json({ ops })
+        // D214：到期/超额/权益不可用时不向浏览器传播删除——移除类镜像操作就地取消，续费后也不会补删
+        const allowDelete = await ctx.entitlements.canPropagateDelete(
+            currentUserId(),
+            store.countBookmarks().total,
+        )
+        if (allowDelete) return c.json({ ops })
+        const kept: typeof ops = []
+        for (const op of ops) {
+            if (op.op === 'remove') {
+                store.completeBrowserOp(op.id, 'cancelled', 'delete_propagation_suppressed')
+                continue
+            }
+            kept.push(op)
+        }
+        return c.json({ ops: kept })
     })
 
     api.post('/browser/ops/:id/result', async c => {

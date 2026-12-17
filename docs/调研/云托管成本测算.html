@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>藏舟 · 云托管成本测算</title>
+    <style>
+      body {
+        font: 16px/1.7 system-ui;
+        color: #162441;
+        background: #f2f6ff;
+        margin: 6vh auto;
+        padding: 0 5%;
+        max-width: 850px;
+      }
+      form,
+      section {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 18px;
+        padding: 24px;
+        background: white;
+        border-radius: 18px;
+        margin: 20px 0;
+      }
+      input,
+      button {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        font: inherit;
+        border: 1px solid #c4d1ec;
+        border-radius: 8px;
+        padding: 8px;
+      }
+      section {
+        background: #213b89;
+        color: white;
+      }
+      strong {
+        display: block;
+        font-size: 23px;
+      }
+      button {
+        background: #e8edff;
+        color: #16368c;
+        cursor: pointer;
+        align-self: end;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>藏舟 · 云托管成本测算</h1>
+    <p>
+      仅计算一年续费收入。下方数字为示例，非实际账单。所有输入仅在本页计算。
+    </p>
+    <form>
+      <label
+        >续费人数<input type="number" min="0" value="1000" required
+      /></label>
+      <label
+        >年费（元）<input type="number" min="0" step="any" value="39" required
+      /></label>
+      <label
+        >目标毛利率（%）<input
+          type="number"
+          min="0"
+          max="100"
+          step="any"
+          value="70"
+          required
+      /></label>
+      <label
+        >每位续费用户年成本（元）<input
+          type="number"
+          min="0"
+          step="any"
+          value="6"
+          required
+      /></label>
+      <label
+        >免费与体验年总成本（元）<input
+          type="number"
+          min="0"
+          step="any"
+          value="2000"
+          required
+      /></label>
+      <label
+        >停费留存年总成本（元）<input
+          type="number"
+          min="0"
+          step="any"
+          value="1000"
+          required
+      /></label>
+      <label
+        >共享年总成本（元）<input
+          type="number"
+          min="0"
+          step="any"
+          value="2700"
+          required
+      /></label>
+      <button type="reset">恢复示例</button>
+    </form>
+    <section aria-live="polite"></section>
+    <p>
+      人均成本含续费赠点、存储和同步。共享成本含尚未分摊的备份、带宽和运维等费用。请避免重复计入。未计首购收入、首购赠点和研发等费用，结果不能代表净利润。
+    </p>
+    <script>
+      const form = document.querySelector("form"),
+        box = document.querySelector("section");
+      function compute() {
+        if (!form.checkValidity()) {
+          box.textContent = "请检查必填数字、非负金额及毛利率范围。";
+          return;
+        }
+        const [n, fee, goal, unit, free, expired, shared] = Array.from(
+          form.querySelectorAll("input"),
+          (el) => el.valueAsNumber,
+        );
+        const revenue = n * fee,
+          cost = n * unit + free + expired + shared,
+          budget = revenue * (1 - goal / 100);
+        const money = (v) =>
+          "¥" +
+          v.toLocaleString("zh-CN", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          });
+        box.replaceChildren();
+        for (const [label, value] of [
+          ["续费年收入", money(revenue)],
+          ["年总成本", money(cost)],
+          ["年毛利", money(revenue - cost)],
+          [
+            "实际毛利率",
+            revenue ? ((1 - cost / revenue) * 100).toFixed(2) + "%" : "无收入",
+          ],
+          ["人均总成本上限", n ? money(budget / n) : "无续费用户"],
+          ["距目标预算的余额", money(budget - cost)],
+        ]) {
+          const item = document.createElement("div"),
+            num = document.createElement("strong");
+          num.textContent = value;
+          item.append(label, num);
+          box.append(item);
+        }
+      }
+      form.oninput = compute;
+      form.onreset = () => setTimeout(compute);
+      form.onsubmit = (e) => e.preventDefault();
+      compute();
+    </script>
+  </body>
+</html>

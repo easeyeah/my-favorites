@@ -1,3 +1,5 @@
+import { attachFixtureAccount } from './fixtures'
+import { driveSync } from './sync-driver'
 /**
  * D81 复核清单 E2E（docs/归档/开发任务/2026-11-同步整改/同步整改复核清单-D81.md §3 验收项）+ 任务书 C 场景补网。
  *
@@ -185,27 +187,18 @@ async function launchExt(profileDir: string) {
     ctx.on('serviceworker', attach)
     const extId = new URL(sw!.url()).host
     const page = await ctx.newPage()
-    await page.goto(`chrome-extension://${extId}/options.html`)
+    await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
     await pointExtensionTo(page, process.env.MF_DIRECT === '1' ? AUTH_BASE : PROXY_BASE)
     return { ctx, page }
 }
 async function loginExt(page: import('@playwright/test').Page): Promise<void> {
-    if (!(await page.locator('#acct-out').isVisible())) return // 重开 profile 时已登录
-    await page.getByPlaceholder('alice').fill(FIXTURE_ADMIN.username)
-    await page.locator('#cloud-pw').fill(FIXTURE_ADMIN.password)
-    await page.locator('#cloud-login').click()
-    await expect(page.locator('#acct-in')).toBeVisible({ timeout: 15_000 })
+    await attachFixtureAccount(page)
+    await expect(page.getByLabel('管理插件连接')).toBeVisible({ timeout: 15_000 })
 }
 async function setSync(page: import('@playwright/test').Page, on: boolean): Promise<void> {
-    const box = page.locator('#sync-master')
-    if (on) await box.check()
-    else await box.uncheck()
-    // 可观测状态断言（不依赖提示文案）：开关已持久化 + **本轮操作已完成**（info.at 不早于操作时刻）。
-    // 仅看 on/state 会接受重建完成前的旧状态——recover 重建耗时数秒，早于它的 ok 是上一轮的
     const t0 = Date.now()
-    if (on) await box.check()
-    else await box.uncheck()
+    await driveSync(page,on?'on':'off')
     if (on) {
         await poll(
             () => syncStatus(page),
@@ -213,8 +206,6 @@ async function setSync(page: import('@playwright/test').Page, on: boolean): Prom
             '开启同步并完成本轮收敛',
             120_000,
         )
-    } else {
-        await expect(page.locator('#msg-sync')).toContainText('已关闭', { timeout: 30_000 })
     }
 }
 async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, what: string, timeoutMs = 30_000): Promise<T> {
@@ -583,7 +574,7 @@ test('SYNC-R01：过期恢复不绕过目录删除保险丝——挂起重启 SW
 
     // 确认时服务端对树删返回 failed → 操作保留在出站队列，不因失败回执被清除
     fault.failKind = 'folder.deleteTree'
-    await page.locator('#sync-confirm-delete').click()
+    await driveSync(page,'confirm')
     await poll(
         () => outbox(page),
         ops => ops.filter(o => o.mut?.kind === 'folder.deleteTree').length === 5,
@@ -763,8 +754,8 @@ for (const cancel of [false, true])
         const keepUrls = fullSet.filter(u => !targets.some(t => t.url_raw === u)).sort()
         expect(keepUrls).toHaveLength(5)
         await Promise.all(targets.map(b => api(`/bookmarks/${b.id}`, { method: 'DELETE' })))
-        await page.locator('#sync-now').click()
-        await expect(page.locator('#sync-guard-row')).toBeVisible({ timeout: 15_000 })
+        await driveSync(page,'now')
+        await expect.poll(async ()=>(await driveSync(page,'status')).info?.state).toBe('pending_confirm')
 
         // 未确认前：浏览器完整 40 URL 集合不变
         expect(await browserUrls()).toEqual(fullSet)
@@ -776,14 +767,14 @@ for (const cancel of [false, true])
         expect((await stableFingerprint(page)).bookmarks).toEqual(mid.bookmarks)
         expect((await syncStatus(page)).info?.state).toBe('pending_confirm')
         // 等待时再次同步：仍 pending、完整 URL 集不变、不补删
-        await page.locator('#sync-now').click()
+        await driveSync(page,'now')
         await settle(page)
         expect(await browserUrls()).toEqual(fullSet)
         expect((await syncStatus(page)).info?.state).toBe('pending_confirm')
 
         if (cancel) {
-            await page.locator('#sync-cancel-delete').click({ timeout: 5000 })
-            await expect(page.locator('#sync-guard-row')).toBeHidden({ timeout: 30000 })
+            await driveSync(page,'restore')
+            await expect.poll(async ()=>(await driveSync(page,'status')).info?.state).not.toBe('pending_confirm')
             await settle(page)
             const stable = await stableFingerprint(page)
             for (let round = 0; round < 2; round++) {
@@ -803,7 +794,7 @@ for (const cancel of [false, true])
             return
         }
         // 确认只影响核准集合：浏览器恰为 keepUrls，库侧同口径
-        await page.locator('#sync-confirm-delete').click()
+        await driveSync(page,'confirm')
         await poll(
             async () => (await browserUrls()).length,
             n => n === 5,
@@ -897,8 +888,8 @@ for (const cancel of [true, false])
         ).toEqual(libIdsBefore)
 
         if (cancel) {
-            await page.locator('#sync-cancel-delete').click({ timeout: 5000 })
-            await expect(page.locator('#sync-guard-row')).toBeHidden({ timeout: 30000 })
+            await driveSync(page,'restore')
+            await expect.poll(async ()=>(await driveSync(page,'status')).info?.state).not.toBe('pending_confirm')
             await settle(page)
             const stable = await stableFingerprint(page)
             for (let round = 0; round < 2; round++) {
@@ -917,7 +908,7 @@ for (const cancel of [true, false])
             await ctx.close()
             return
         }
-        await page.locator('#sync-confirm-delete').click()
+        await driveSync(page,'confirm')
         await poll(
             async () => (await libBookmarks()).filter(b => b.url_raw.includes(`c6b-fuse.example/${stamp}-`)).length,
             n => n === 1,

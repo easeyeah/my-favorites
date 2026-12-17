@@ -1,0 +1,138 @@
+<!doctype html>
+
+<html lang="zh-CN">
+    <head>
+        <meta charset="utf-8" />
+        <script src="assets/js/preferences.js"></script>
+        <meta content="width=device-width, initial-scale=1" name="viewport" />
+        <title data-en="Self-hosting · Favark">自部署 · 藏舟 Favark</title>
+        <meta
+            content="通过 Docker 自建藏舟，连接浏览器扩展，导入自己的书签。"
+            data-en="Host Favark with Docker and connect your browser."
+            name="description"
+        />
+        <link href="https://favark.com/self-host.html" rel="canonical" />
+        <meta content="website" property="og:type" />
+        <meta content="自部署 · 藏舟 Favark" property="og:title" />
+        <meta
+            content="通过 Docker 自建藏舟，连接浏览器扩展，导入自己的书签。"
+            data-en="Host Favark with Docker and connect your browser."
+            property="og:description"
+        />
+        <meta content="https://favark.com/self-host.html" property="og:url" />
+        <meta content="https://favark.com/assets/img/og.png" property="og:image" />
+        <meta content="summary_large_image" name="twitter:card" />
+        <meta content="#e4efff" name="theme-color" />
+        <link href="assets/img/mark.svg" rel="icon" />
+        <link href="assets/css/site.css" rel="stylesheet" />
+        <script defer="" src="assets/js/main.js"></script>
+    </head>
+    <body>
+        <a class="skip" data-en="Skip to content" href="#content">跳到正文</a>
+        <header>
+            <a class="brand" href="index.html">
+                <img src="assets/img/mark.svg" width="38" height="38" alt="" />
+                <b>藏舟</b>
+                <span>Favark</span>
+            </a>
+            <nav aria-label="主导航">
+                <a data-en="Home" href="index.html">首页</a>
+                <a data-en="Pricing" href="pricing.html">价格</a>
+                <a aria-current="page" data-en="Self-host" href="self-host.html">自部署</a>
+            </nav>
+            <div class="tools-right">
+                <div class="controls">
+                    <button aria-label="Switch to English" id="language" lang="en">EN</button>
+                    <button aria-label="切换明暗模式" id="theme">
+                        <svg
+                            aria-hidden="true"
+                            fill="none"
+                            height="19"
+                            stroke="currentColor"
+                            stroke-linecap="round"
+                            stroke-width="1.8"
+                            viewBox="0 0 24 24"
+                            width="19"
+                        >
+                            <path class="moon" d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 0 0 20.8 14Z"></path>
+                            <g class="sun">
+                                <circle cx="12" cy="12" r="4"></circle>
+                                <path
+                                    d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4"
+                                ></path>
+                            </g>
+                        </svg>
+                    </button>
+                </div>
+                <a class="git" href="https://github.com/easeyeah/my-favorites">
+                    <svg aria-hidden="true" fill="currentColor" height="19" viewBox="0 0 24 24" width="19">
+                        <path
+                            d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.3c-3.3.7-4-1.4-4-1.4-.6-1.4-1.4-1.7-1.4-1.7-1.1-.8.1-.8.1-.8 1.2.1 1.9 1.3 1.9 1.3 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.8-1.5-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.3-3.2-.2-.3-.6-1.5.1-3.1 0 0 1-.4 3.3 1.2a11.9 11.9 0 0 1 6 0C17.5 5 18.5 5.3 18.5 5.3c.7 1.6.3 2.8.1 3.1.9.8 1.3 1.9 1.3 3.2 0 4.5-2.8 5.5-5.4 5.8.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"
+                        ></path>
+                    </svg>
+                    GitHub ↗
+                </a>
+            </div>
+        </header>
+        <main id="content">
+            <section class="sub">
+                <p class="eyebrow" data-en="Open source">开源自部署</p>
+                <h1 data-en="Run Favark on your computer">在自己的设备上运行藏舟</h1>
+                <p data-en="For macOS and Linux. Install Git and OpenSSL, then start Docker.">
+                    适用于 macOS 和 Linux。准备好 Git、OpenSSL，并启动 Docker。
+                </p>
+            </section>
+            <section class="guide install">
+                <h2 data-en="01　Start Favark">01　启动藏舟</h2>
+                <p
+                    data-en="Run these two commands in your terminal. The first downloads Favark and the second starts it."
+                >
+                    在终端依次运行两行命令，下载源码并启动服务。
+                </p>
+                <pre tabindex="0"><code>git clone https://github.com/easeyeah/my-favorites.git
+cd my-favorites &amp;&amp; sh scripts/self-host.sh</code></pre>
+                <p
+                    data-en="First launch builds the image and binds to localhost only. Back up ~/.favark-key separately and keep it private."
+                >
+                    首次启动会构建镜像，只开放本机端口。请单独备份 ~/.favark-key，勿分享密钥。
+                </p>
+                <h2 data-en="02　Set up the admin account">02　初始化管理员</h2>
+                <p
+                    data-en="Open the console and complete first-time admin setup with the Setup token shown in your terminal. Keep it private. Import bookmarks under Settings → Data management."
+                >
+                    用终端显示的 Setup token 在管理台完成首次初始化（设置唯一首位管理员），请勿分享凭据。随后从「设置 → 数据管理」导入书签。
+                </p>
+                <details>
+                    <summary data-en="Can’t find the setup token?">找不到引导凭据？</summary>
+                    <pre tabindex="0"><code>docker exec favark printenv MF_SETUP_TOKEN</code></pre>
+                </details>
+                <a class="btn" data-en="Open local console ↗" href="http://127.0.0.1:3000">打开本机管理台 ↗</a>
+                <details>
+                    <summary data-en="Install and connect the browser extension">安装并连接浏览器扩展</summary>
+                    <p
+                        data-en="Once Favark is listed, install it from your browser’s extension store. In the meantime, you can import bookmark files and organize them in the console."
+                    >
+                        藏舟上架后，可直接从浏览器应用商店安装扩展。现在就能在管理台导入书签文件，开始整理。
+                    </p>
+                    <p
+                        data-en="Open Favark from the browser toolbar. For this local setup, enter http://127.0.0.1:3000 as the server address. Save it and sign in to the console to connect automatically."
+                    >
+                        安装后，点击浏览器工具栏里的藏舟图标。按本页步骤在本机部署的用户，在「自建服务地址」填入
+                        http://127.0.0.1:3000，点击「保存并前往管理台」，登录后扩展会自动连接。
+                    </p>
+                </details>
+            </section>
+        </main>
+        <footer>
+            <a class="brand" href="index.html">
+                <img src="assets/img/mark.svg" width="38" height="38" alt="" />
+                <b>藏舟</b>
+                <span>Favark</span>
+            </a>
+            <span data-en="A home for every bookmark.">收藏有舟，乱流归岸。</span>
+            <a data-en="Pricing" href="pricing.html">价格</a>
+            <a data-en="Self-host" href="self-host.html">自部署</a>
+            <a data-en="GitHub ↗" href="https://github.com/easeyeah/my-favorites">GitHub ↗</a>
+        </footer>
+    </body>
+</html>

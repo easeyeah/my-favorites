@@ -1,3 +1,4 @@
+import { driveSync } from './sync-driver'
 /** D151：真实 GUI 重导后手动重开同步，不复制目录、不折叠标准根。
  * 每例独立账号 + 空 userDataDir；仅使用 AUTH fixture，绝不清理树来制造通过。
  * helpers 沿用 options-ui 的启动顺序，但不 import spec（避免注册其他 tests）。
@@ -9,6 +10,7 @@ import type { BrowserReimportPreflight, BrowserReimportTask } from '../../../pac
 import {
     AUTH_BASE,
     EXTENSION_PATH,
+    createAuthUser,
     FIXTURE_ADMIN,
     ensureBlockProxy,
     startAuthServer,
@@ -67,13 +69,7 @@ async function api<T>(resource: string, headers: Headers, init: RequestInit = {}
 async function openOptions(): Promise<{ ctx: BrowserContext; page: Page; headers: Headers }> {
     // 破坏性重导只替换本例账号；两个用例不共用 owner 库或另一个用例的账号。
     const username = `resync-${randomUUID().slice(0, 12)}`
-    const register = await fetch(`${AUTH_BASE}/auth/register`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ username, password: 'resync-fixture-password' }),
-        signal: AbortSignal.timeout(5000),
-    })
-    expect(register.ok).toBe(true)
-    const { token } = await register.json() as { token: string }
+    const { token } = await createAuthUser(username, 'resync-fixture-password')
     const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
     await api('/bookmarks/ingest', headers, {
         method: 'POST',
@@ -100,9 +96,8 @@ async function openOptions(): Promise<{ ctx: BrowserContext; page: Page; headers
             favoritesSync: false,
         }), { base: AUTH_BASE, token, username })
         const page = await ctx.newPage()
-        await page.goto(`chrome-extension://${new URL(sw.url()).host}/options.html`, { waitUntil: 'domcontentloaded' })
-        await expect(page.locator('#conn-url')).toHaveText(AUTH_BASE)
-        await expect(page.locator('#acct-in')).toBeVisible()
+        await page.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`, { waitUntil: 'domcontentloaded' })
+        await expect(page.getByLabel('管理插件连接')).toBeVisible()
         return { ctx, page, headers }
     } catch (error) {
         await ctx.close()
@@ -224,7 +219,7 @@ async function exercise(
         return state
     }
     try {
-        await expect(page.locator('#sync-master')).not.toBeChecked()
+        expect((await driveSync(page,'status')).on).toBe(false)
         expect((await page.evaluate(() => chrome.storage.local.get('favoritesSync'))).favoritesSync).toBe(false)
         // 全新隔离 profile 必须本来就为空；禁止 remove/removeTree/merge 清理输入。
         expect(await page.evaluate(async () => Promise.all(['1', '2'].map(id => chrome.bookmarks.getChildren(id))))).toEqual([[], []])
@@ -245,6 +240,7 @@ async function exercise(
         expect(preflight.counts).toEqual({ bookmarks: 1, folders: 1, materials: 0, privateBookmarks: 0 })
         expect(before.libraryBookmarks.map(bookmark => bookmark.url_raw)).toEqual([OLD_URL])
 
+        await page.goto(new URL('imports.html',page.url()).href)
         await page.locator('#browser-reimport-run').click()
         const dialog = page.getByRole('dialog', { name: '从浏览器重新导入', exact: true })
         await expect(dialog).toBeVisible()
@@ -279,16 +275,15 @@ async function exercise(
         expectLibraryLocations(reimported, seeded, '重导后/开同步前', false)
         await dialog.getByRole('button', { name: '关闭', exact: true }).click()
         await expect(dialog).not.toBeVisible()
-        await expect(page.locator('#sync-master')).not.toBeChecked()
+        expect((await driveSync(page,'status')).on).toBe(false)
         if (afterReimport) {
             await afterReimport({ page, seeded, record, evidence })
             return
         }
 
         // 只有用户真实 GUI check 才开启，不能用 storage 或直接 sync-set 代替。
-        await page.locator('#sync-master').check()
-        await expect(page.locator('#msg-sync')).toContainText('已开启', { timeout: 15_000 })
-        await expect(page.locator('#sync-master')).toBeChecked()
+        await driveSync(page,'on')
+        expect((await driveSync(page,'status')).on).toBe(true)
         await record('after-enable')
         for (let round = 1; round <= 2; round++) {
             const reply = await syncNow(page)
@@ -347,10 +342,9 @@ test('D151 同根改名序列：重导 AI 后 A AI→AI 不生成空影子目录
         await page.evaluate(({ id, title }) => chrome.bookmarks.update(id, { title }), prefixed)
         const beforeEnable = await record('before-enable-prefixed')
         expectBrowserLocations(beforeEnable, [prefixed], '原目录改为 A AI，同步仍关闭')
-        await expect(page.locator('#sync-master')).not.toBeChecked()
-        await page.locator('#sync-master').check()
-        await expect(page.locator('#msg-sync')).toContainText('已开启', { timeout: 15_000 })
-        await expect(page.locator('#sync-master')).toBeChecked()
+        expect((await driveSync(page,'status')).on).toBe(false)
+        await driveSync(page,'on')
+        expect((await driveSync(page,'status')).on).toBe(true)
         await record('after-enable-prefixed')
         let prefixedState = beforeEnable
         for (let round = 1; round <= 2; round++) {

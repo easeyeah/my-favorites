@@ -442,9 +442,9 @@ describe('D151 串行暂存、取消与状态恢复', () => {
 })
 
 /** 静态调用方契约网，不冒充真浏览器验证；父会话负责 GUI/E2E。 */
-describe('D151 options 原生 dialog/入口契约', () => {
-    const html = readFileSync(new URL('../../entrypoints/options/index.html', import.meta.url), 'utf8')
-    const main = readFileSync(new URL('../../entrypoints/options/main.ts', import.meta.url), 'utf8')
+describe('D151 imports 原生 dialog/入口契约', () => {
+    const html = readFileSync(new URL('../../entrypoints/imports/index.html', import.meta.url), 'utf8')
+    const main = readFileSync(new URL('../../entrypoints/imports/main.ts', import.meta.url), 'utf8')
     it('只有两个中性 SVG 动作，删除旧 realign/reset 和共享范围入口', () => {
         const row = html.match(/<div[^>]+id="reimport-row"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? ''
         expect(row.match(/<button\b/g)).toHaveLength(2)
@@ -473,8 +473,9 @@ describe('D151 options 原生 dialog/入口契约', () => {
         expect(main.match(/\.showModal\(\)/g)).toHaveLength(2)
         expect(main).toContain("reimportDialog.setAttribute('closedby', locked ? 'none' : 'closerequest')")
         expect(main).toContain("reimportDialog.addEventListener('cancel'")
-        expect(html).toMatch(/dialog:modal\s*\{[^}]*overscroll-behavior:\s*contain/)
-        expect(html).toMatch(/dialog::backdrop\s*\{[^}]*overflow:\s*hidden;[^}]*overscroll-behavior:\s*contain/)
+        const css = readFileSync(new URL('../../entrypoints/imports/panel.css', import.meta.url), 'utf8')
+        expect(css).toMatch(/dialog:modal\s*\{[^}]*overscroll-behavior:\s*contain/)
+        expect(css).toMatch(/dialog::backdrop\s*\{[^}]*overflow:\s*hidden;[^}]*overscroll-behavior:\s*contain/)
         expect(html).not.toMatch(/<[^>]+\son\w+=/i)
         expect(html).toContain('来源范围不限制整库清空。')
     })

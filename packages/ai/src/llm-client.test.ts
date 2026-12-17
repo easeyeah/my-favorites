@@ -118,6 +118,29 @@ describe('LlmClient', () => {
         })
     })
 
+
+    it('D213：onAttempt 记录成功/拒绝/故障的结果与耗时', async () => {
+        const attempts: Array<{ outcome: string; durationMs: number; promptTokens?: number }> = []
+        const c = new LlmClient({
+            baseUrl: `http://localhost:${PORT}/v1`,
+            apiKey: 'test',
+            model: 'mock',
+            purpose: 'organize',
+            onAttempt: e =>
+                attempts.push({
+                    outcome: e.outcome,
+                    durationMs: e.durationMs,
+                    promptTokens: e.usage?.promptTokens,
+                }),
+        })
+        await c.chat([{ role: 'user', content: 'hello' }])
+        await c.chat([{ role: 'user', content: 'moderation-boom' }]).catch(() => undefined)
+        await c.chat([{ role: 'user', content: 'boom' }]).catch(() => undefined)
+        expect(attempts.map(a => a.outcome)).toEqual(['success', 'rejected', 'error'])
+        expect(attempts[0]!.promptTokens).toBe(7)
+        expect(attempts.every(a => Number.isFinite(a.durationMs) && a.durationMs >= 0)).toBe(true)
+    })
+
     it('chatJson 容忍 markdown 代码块包裹', async () => {
         const out = await client.chatJson<{ category: string }>([{ role: 'user', content: 'hello' }])
         expect(out.category).toBe('开发')

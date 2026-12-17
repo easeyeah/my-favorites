@@ -1,11 +1,16 @@
+import { accountDigest } from '../src/lib/connect-account'
+import { disconnectService } from '../src/lib/service-connection'
+import { openAdminPage } from '../src/lib/open-admin'
+import { installAdminLink } from '../src/lib/admin-link'
 /**
  * background service worker —— 收件箱监听（F1.5）、右键收藏、埋点
  * MV3 约束：bookmarks 事件可唤醒 SW；所有监听注册必须包在 defineBackground 内
  * （构建期 WXT 用 mock browser 导入本模块提取 manifest，顶层 API 调用会报 not implemented）。
  */
 import { browser } from 'wxt/browser'
-import { INBOX_FOLDER_TITLE } from '@mf/shared'
-import { api, fetchWeeklyReport, getConfig, getServerNotifyStyle, saveConfig, sendEvent } from '../src/lib/api'
+import { INBOX_FOLDER_TITLE, type BrowserStatus } from '@mf/shared'
+import { api, fetchWeeklyReport, getConfig, getServerNotifyStyle, saveConfig, sendEvent, trackEvent } from '../src/lib/api'
+import { clearExtensionAnalyticsQueue, invalidateExtensionAnalyticsConsent } from '../src/lib/analytics'
 import type { BookmarkDto, ExtensionConfig, SuggestDto } from '../src/lib/api'
 import { decidePrivacy } from '../src/lib/privacy'
 import { drainQueue, pendingOpsCount, enqueueOp, getDeviceId, isMirrorMove, runMirrorOps } from '../src/lib/device'
@@ -17,6 +22,7 @@ import {
     scheduleSyncTick,
     setFavoritesSync,
     startEventStream,
+    stopSyncForLogout,
 } from '../src/lib/sync'
 import { reconcileInboxMaterials } from '../src/lib/inbox-material'
 import { withBrowserExecutor } from '../src/lib/executor'
@@ -135,6 +141,7 @@ async function saveFromTab(
     opts: { folderId?: string; note?: string; snapshot?: boolean; userChoice?: boolean; titleHint?: string } = {},
 ): Promise<{ saved: boolean; bookmarkId: string; isPrivate: boolean; folderName?: string } | null> {
     if (!tab?.id) return null
+    const started = Date.now()
     const url = overrideUrl ?? tab.url
     if (!url || !/^https?:/.test(url)) return null
     // D136：右键收藏【链接】时目标页并未打开——不能拿当前标签页的正文/标题/快照冒充目标页
@@ -149,6 +156,8 @@ async function saveFromTab(
         // 就地捕获（通道A：用户正在页面上，登录墙/内网/反爬全覆盖）
         // D97：优先 Readability 文件注入——MV3 隔离世界禁 eval，库代码不能经 func 序列化；
         // 未列出脚本写 data-mf-capture 属性回传，第二步 func 注入读取；失败回退 legacy func（innerText 全页兜底）
+        const extractStarted = Date.now()
+        let extractFallback = false
         try {
             await browser.scripting.executeScript({
                 target: { tabId: tab.id },
@@ -164,6 +173,7 @@ async function saveFromTab(
             // 文件注入失败（受限页面/旧构建）：回退 legacy
         }
         if (!capture) {
+            extractFallback = true
             try {
                 const [injection] = await browser.scripting.executeScript({
                     target: { tabId: tab.id },
@@ -174,6 +184,17 @@ async function saveFromTab(
                 // 受限页面（chrome:// 等）：仅存元数据
             }
         }
+        void trackEvent(
+            'operation_finished',
+            {
+                kind: 'extract',
+                ok: Boolean(capture),
+                durationMs: Math.min(600_000, Date.now() - extractStarted),
+                fallback: extractFallback,
+                ...(!capture ? { errorCode: 'other' as const } : {}),
+            },
+            'extension',
+        )
         // 回收回传属性（best effort，失败不影响主流程）
         try {
             await browser.scripting.executeScript({
@@ -243,6 +264,11 @@ async function saveFromTab(
         void snapshotById(tab, created.id, created.is_private !== 0).catch(() => console.warn('[snapshot] capture or upload failed'))
     }
 
+    void trackEvent(
+        'operation_finished',
+        { kind: 'popup_save', ok: !created.duplicate, durationMs: Math.min(600_000, Date.now() - started) },
+        'extension',
+    )
     return { saved: !created.duplicate, bookmarkId: created.id, isPrivate: created.is_private !== 0, folderName }
 }
 
@@ -252,16 +278,16 @@ interface InboxInfo {
 }
 
 /** 确保两端收纳盒存在：服务器目录 + 浏览器同名文件夹（D36 改名 + 原型 07 位置可调：书签栏/其他书签） */
-function ensureInboxFolder(): Promise<InboxInfo> {
-    return withBrowserWriteActivity(ensureInboxFolderInner)
+function ensureInboxFolder(parent?: '1' | '2'): Promise<InboxInfo> {
+    return withBrowserWriteActivity(()=>ensureInboxFolderInner(parent))
 }
 
-async function ensureInboxFolderInner(): Promise<InboxInfo> {
+async function ensureInboxFolderInner(parent?: '1' | '2'): Promise<InboxInfo> {
     const server = await api<{ id: string }>('/inbox/setup', { method: 'POST' })
     // D151：setup 的改名/换父/补建也是浏览器写者；网络在锁外，真正出队时执行器再次查持久闸。
     return withBrowserExecutor(async () => {
         const { inboxExtId, inboxParent } = await getConfig()
-        const parentId = inboxParent === '2' ? '2' : '1'
+        const parentId = parent ?? (inboxParent === '2' ? '2' : '1')
         if (inboxExtId) {
             const node = await browser.bookmarks.get(inboxExtId).catch(() => [])
             if (node[0]) {
@@ -273,17 +299,19 @@ async function ensureInboxFolderInner(): Promise<InboxInfo> {
                 if (node[0].parentId !== parentId) {
                     await browser.bookmarks.move(inboxExtId, { parentId })
                 }
+                if (parent) await saveConfig({ inboxParent: parent })
                 return { serverId: server.id, extId: inboxExtId }
             }
         }
         const created = await browser.bookmarks.create({ parentId, title: INBOX_TITLE })
-        await saveConfig({ inboxExtId: created.id })
+        await saveConfig({ inboxExtId: created.id, inboxParent: parentId })
         return { serverId: server.id, extId: created.id }
     })
 }
 
 /** 两个「丢入收纳盒」入口共用完整写活动，pause 也要等在网络途中的收藏停稳。 */
 function saveIntoInbox(url: string, title: string, note?: string): Promise<BookmarkDto & { is_private: number }> {
+    const started = Date.now()
     return withBrowserWriteActivity(async () => {
         const inbox = await ensureInboxFolderInner()
         const created = await api<BookmarkDto & { is_private: number }>('/bookmarks', {
@@ -299,6 +327,11 @@ function saveIntoInbox(url: string, title: string, note?: string): Promise<Bookm
                 })
             }
         })
+        void trackEvent(
+            'operation_finished',
+            { kind: 'popup_save', ok: true, durationMs: Math.min(600_000, Date.now() - started) },
+            'extension',
+        )
         return created
     })
 }
@@ -335,7 +368,7 @@ function captureTabMhtml(tabId: number): Promise<ArrayBuffer | null> {
 // 仅对尚未上传时临时文件消失重拍一次。每次都重新判定隐私和当前页面。
 const SNAPSHOT_CAPTURE_ATTEMPTS = 2
 
-async function snapshotById(
+async function snapshotByIdInner(
     tab: chrome.tabs.Tab | undefined,
     bookmarkId: string,
     isPrivateBookmark: boolean,
@@ -361,6 +394,40 @@ async function snapshotById(
     await uploadSnapshot(bookmarkId, mhtml)
     void ev('snapshot_created')
     return true
+}
+
+async function snapshotById(
+    tab: chrome.tabs.Tab | undefined,
+    bookmarkId: string,
+    isPrivateBookmark: boolean,
+): Promise<boolean> {
+    const started = Date.now()
+    try {
+        const ok = await snapshotByIdInner(tab, bookmarkId, isPrivateBookmark)
+        void trackEvent(
+            'operation_finished',
+            {
+                kind: 'snapshot',
+                ok,
+                durationMs: Math.min(600_000, Date.now() - started),
+                ...(!ok ? { errorCode: 'other' as const } : {}),
+            },
+            'extension',
+        )
+        return ok
+    } catch (err) {
+        void trackEvent(
+            'operation_finished',
+            {
+                kind: 'snapshot',
+                ok: false,
+                durationMs: Math.min(600_000, Date.now() - started),
+                errorCode: /timeout|abort/i.test(String(err)) ? 'timeout' : 'network',
+            },
+            'extension',
+        )
+        throw err
+    }
 }
 
 /** F2.4 一键快照：pageCapture 原生 MHTML → 上传（先确保书签已收藏） */
@@ -487,7 +554,7 @@ async function flushInboxInner(): Promise<void> {
     } catch (err) {
         if (isBrowserWritePausedError(err)) return // 在途归位遇到暂停，不回执未执行的镜像动作
         // 服务端不可达/未授权：事件留在持久队列，等下次唤醒（A2 验收：离线不丢操作）。
-        // D71（D62 规范③）：失败必须可观测——角标 ⚠ + 原因落 storage（options 状态行展示），
+        // D71（D62 规范③）：失败必须可观测——角标 ⚠ + 原因落 storage（插件弹窗展示），
         // 此前静默吞掉导致「浏览器收纳盒有条目、管理台空空如也」而用户毫不知情。
         const reason = String(err).slice(0, 200)
         await browser.storage.local.set({ mfInboxLastError: reason })
@@ -525,7 +592,113 @@ async function maybeSweepInboxInner(): Promise<void> {
     }
 }
 
+async function sweepNow() {
+    try {
+        const result = await withBrowserWriteActivity(async () => {
+            const deviceId = await getDeviceId()
+            const inbox = await ensureInboxFolderInner()
+            const items = await api<Array<{ id: string }>>(`/bookmarks?folderId=${inbox.serverId}&limit=200`, {})
+            const processed =
+                items.length > 0
+                    ? await api<{ moved: Array<{ id: string }> }>('/inbox/process', {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json' },
+                          body: JSON.stringify({ bookmarkIds: items.map((b) => b.id), deviceId }),
+                      })
+                    : { moved: [] }
+            await runMirrorOps()
+            return processed
+        })
+        if (result.moved.length > 0) {
+            void sendEvent('inbox_auto_sorted', { count: result.moved.length, via: 'manual_sweep' })
+        }
+        return { moved: result.moved.length }
+    } catch (err) {
+        return { moved: 0, error: String(err) }
+    }
+}
+
+async function setupInbox() {
+    try {
+        const folder = await ensureInboxFolder()
+        await browser.storage.local.remove('mfInboxSetupError')
+        return folder
+    } catch (err) {
+        await browser.storage.local.set({ mfInboxSetupError: '投递文件夹初始化失败，请重试。' })
+        throw err
+    }
+}
+
 export default defineBackground((): void => {
+    const extensionStarted = Date.now()
+    void trackEvent(
+        'operation_finished',
+        { kind: 'extension_start', ok: true, durationMs: Math.max(0, Date.now() - extensionStarted) },
+        'extension',
+    )
+    installAdminLink(async (action, cfg, username, userId) => {
+        if (action === 'logout') {
+            void clearExtensionAnalyticsQueue()
+            invalidateExtensionAnalyticsConsent()
+            if (await isBrowserWritePaused()) return { error: 'reimport_paused' }
+            await stopSyncForLogout(cfg)
+            await browser.storage.session.remove(['adminLaunch', 'pairLaunch'])
+            const revoked = await disconnectService(cfg, undefined, await accountDigest(cfg.serverUrl, userId))
+            return { revoked }
+        }
+        if (action === 'missing' || action === 'replace') {
+            await browser.windows.create({
+                type: 'popup',
+                width: 720,
+                height: 820,
+                url: browser.runtime.getURL('/imports.html') + '#' + action,
+            })
+            return { ok: true }
+        }
+        if (action === 'status') {
+            const node = cfg.inboxExtId ? (await browser.bookmarks.get(cfg.inboxExtId).catch(() => []))[0] : null
+            const { mfInboxLastError, mfInboxSetupError } = await browser.storage.local.get([
+                'mfInboxLastError',
+                'mfInboxSetupError',
+            ])
+            return {
+                username,
+                version: browser.runtime.getManifest().version,
+                on: !!cfg.favoritesSync,
+                info: cfg.favoritesSync ? await getSyncInfo() : undefined,
+                paused: await isBrowserWritePaused(),
+                parent: node?.parentId ?? cfg.inboxParent ?? '1',
+                ready: !!node,
+                pending: await pendingOpsCount(),
+                lastError:
+                    typeof mfInboxSetupError === 'string'
+                        ? mfInboxSetupError
+                        : mfInboxLastError
+                          ? '上次投递失败，请检查连接后重试。'
+                          : undefined,
+            } satisfies BrowserStatus
+        }
+        if (await isBrowserWritePaused()) throw new Error('重导期间暂停写入，请前往数据管理查看任务。')
+        const current = await getConfig()
+        if (current.token !== cfg.token || current.serverUrl !== cfg.serverUrl)
+            throw new Error('连接已变化，请刷新页面。')
+        if (action === 'enable' || action === 'disable') return { info: await setFavoritesSync(action === 'enable') }
+        if (action === 'sync' || action === 'restore' || action === 'confirm')
+            return {
+                info: await runSyncTick({ confirmDeletes: action === 'confirm', cancelDeletes: action === 'restore' }),
+            }
+        if (action === 'retry') {
+            await ensureInboxFolder()
+            await browser.storage.local.remove('mfInboxSetupError')
+            await flushInbox()
+            return { ok: true }
+        }
+        if (action === 'repair' || action === 'bar' || action === 'other') {
+            await ensureInboxFolder(action === 'repair' ? undefined : action === 'bar' ? '1' : '2')
+            await browser.storage.local.remove('mfInboxSetupError')
+            return { ok: true }
+        }
+    }, setupInbox)
     browser.runtime.onInstalled.addListener(details => {
         // 原型 02：右键菜单三条入口（收藏 / 收纳盒 / 快照）
         browser.contextMenus.create({
@@ -554,7 +727,7 @@ export default defineBackground((): void => {
             const { syncPrivacyRules } = await import('../src/lib/privacy')
             await syncPrivacyRules()
         })()
-        // 原型 01：安装引导（每设备一次；Aha 流程 = 导入 → 快整理 → 设为新标签页）
+        // 原型 01：安装引导（每设备一次；Aha 流程 = 导入 → 快整理 → 使用引导）
         if (details.reason === 'install') {
             void (async () => {
                 const { onboarded } = await browser.storage.local.get(['onboarded'])
@@ -772,12 +945,16 @@ export default defineBackground((): void => {
         if (!isBrowserWritePausedError(err)) console.warn('[bg] resume failed:', String(err).slice(0, 200))
     })
 
-    // ---------- 消息路由（popup/options → background） ----------
+    // ---------- 消息路由（popup/imports → background） ----------
     browser.runtime.onMessage.addListener((msg: { type: string } & Record<string, unknown>, _sender, sendResponse) => {
         void (async () => {
             // 兜底：任何分支抛错（服务不可达等）必须回包，否则 popup 卡在"进行中"且 SW 未处理拒绝反复重启
             try {
-                if (msg.type === 'save-current') {
+                if (msg.type === 'open-admin') {
+                    // 弹窗在标签切换时销毁，创建和导航必须由后台连续完成。
+                    await openAdminPage(msg.sync ? 'settings/browser' : 'overview')
+                    sendResponse({ok:true})
+                } else if (msg.type === 'save-current') {
                     const tab = (await browser.tabs.query({ active: true, currentWindow: true }))[0]
                     // 原型 02 变体 A：popup 指定目录 + 备注 + 快照开关
                     const opts = msg as { folderId?: string; note?: string; snapshot?: boolean; userChoice?: boolean }
@@ -811,39 +988,15 @@ export default defineBackground((): void => {
                     void sendEvent('bookmark_saved')
                     sendResponse({ saved: !created.duplicate })
                 } else if (msg.type === 'setup-inbox') {
-                    sendResponse(await ensureInboxFolder())
+                    sendResponse(await setupInbox())
                 } else if (msg.type === 'inbox-status') {
-                    // D71：options 状态行数据源（待同步队列 + 上次失败原因）
+                    // D71：弹窗待同步提示（待同步队列 + 上次失败原因）
                     const pending = await pendingOpsCount()
                     const { mfInboxLastError } = await browser.storage.local.get('mfInboxLastError')
                     sendResponse({ pending, lastError: (mfInboxLastError as string | null) ?? null })
                 } else if (msg.type === 'sweep-inbox') {
                     // 原型 07「立即清扫」：手动触发整箱归位 + 镜像同步（与 D57 定时清扫同路径）
-                    try {
-                        const result = await withBrowserWriteActivity(async () => {
-                            const deviceId = await getDeviceId()
-                            const inbox = await ensureInboxFolderInner()
-                            const items = await api<Array<{ id: string }>>(
-                                `/bookmarks?folderId=${inbox.serverId}&limit=200`,
-                                {},
-                            )
-                            const processed = items.length > 0
-                                ? await api<{ moved: Array<{ id: string }> }>('/inbox/process', {
-                                      method: 'POST',
-                                      headers: { 'content-type': 'application/json' },
-                                      body: JSON.stringify({ bookmarkIds: items.map(b => b.id), deviceId }),
-                                  })
-                                : { moved: [] }
-                            await runMirrorOps()
-                            return processed
-                        })
-                        if (result.moved.length > 0) {
-                            void sendEvent('inbox_auto_sorted', { count: result.moved.length, via: 'manual_sweep' })
-                        }
-                        sendResponse({ moved: result.moved.length })
-                    } catch (err) {
-                        sendResponse({ moved: 0, error: String(err) })
-                    }
+                    sendResponse(await sweepNow())
                 } else if (msg.type === 'reimport-pause' || msg.type === 'reimport-release') {
                     const { expected, leaseId, committed } = msg as unknown as {
                         expected: ConnectionIdentity
@@ -885,6 +1038,17 @@ export default defineBackground((): void => {
                     }
                 }
             } catch (err) {
+                if (msg.type === 'save-current' || msg.type === 'save-to-inbox')
+                    void trackEvent(
+                        'operation_finished',
+                        {
+                            kind: 'popup_save',
+                            ok: false,
+                            durationMs: 0,
+                            errorCode: /timeout/i.test(String(err)) ? 'timeout' : /401|unauthor/.test(String(err)) ? 'unauthorized' : 'network',
+                        },
+                        'extension',
+                    )
                 // 兜底回包：任何未捕获异常都回 {error}，popup 不再卡死、SW 不产生未处理拒绝
                 sendResponse({ error: String(err).slice(0, 200) })
             }

@@ -14,7 +14,8 @@ import {
     Trash2,
     X,
 } from 'lucide-react'
-import type { Dispatch, SetStateAction } from 'react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
+import { fetchers, loadConfig } from '@/lib/api'
 import { Btn, fmtDate, libraryAge } from '@/components/shared'
 import { Input } from '@/components/ui/input'
 import { MoveButton } from '@/components/library-controls'
@@ -74,6 +75,7 @@ export function LibraryDetailPanel({
         saveEdit,
         copyDraft,
     } = panel
+    const [summaryOpen, setSummaryOpen] = useState(false)
     if (detailId !== b.id) return null
     return (
 <li data-marquee-skip className="mx-1 mb-1 mt-0">
@@ -285,9 +287,29 @@ export function LibraryDetailPanel({
                         0) && (
                     <div className="mt-2.5 space-y-2">
                         {detail.cache?.l1_summary && (
-                            <p className="text-[13px] leading-relaxed">
-                                {detail.cache.l1_summary}
-                            </p>
+                            <div>
+                                <p className={summaryOpen ? 'text-[13px] leading-relaxed' : 'text-[13px] leading-relaxed line-clamp-1'}>
+                                    {detail.cache.l1_summary}
+                                </p>
+                                <button
+                                    type="button"
+                                    className="text-muted-foreground hover:text-foreground mt-1 text-[11px] underline-offset-2 hover:underline"
+                                    aria-expanded={summaryOpen}
+                                    onClick={() => {
+                                        if (!summaryOpen && detail.is_private !== 1) {
+                                            // D213：内容相关事件走服务端内容策略校验（私密/隐私域/策略未知不记录）
+                                            void fetchers.recordContentEvent(loadConfig(), {
+                                                name: 'summary_viewed',
+                                                bookmarkId: detail.id,
+                                                props: { expanded: true, surface: 'library' },
+                                            })
+                                        }
+                                        setSummaryOpen(v => !v)
+                                    }}
+                                >
+                                    {summaryOpen ? '收起摘要' : '展开摘要'}
+                                </button>
+                            </div>
                         )}
                         {(detail.cache?.l1_tags ?? [])
                             .length > 0 && (

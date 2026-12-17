@@ -4,6 +4,7 @@ node_modules
 .git
 .DS_Store
 docs
+apps/website
 # server 产物（镜像内重新构建）；web/dist 保留——管理台静态产物直接进镜像
 apps/server/dist
 apps/extension/.output
@@ -11,3 +12,26 @@ apps/extension/.wxt
 **/*.db
 data
 /data
+
+# D215 公开镜像不接收运营代码、环境文件和本地备份（包括开发镜像 COPY）
+**/.git
+**/.env
+**/.env.*
+**/my-favorites-ops
+**/private
+**/secrets
+**/ops
+apps/ops-*
+packages/ops-*
+docker/docker-compose.cloud*.yml
+**/backups
+**/*.db-*
+**/*.sqlite*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/.npmrc
+**/tmp
+**/.turbo
+**/deploy/core.compose*

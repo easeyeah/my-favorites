@@ -16,6 +16,10 @@ import { trainUserModel } from '../services/learning/trainer'
 import { discoverCandidates } from '../services/learning/candidates'
 import { runSynonymPatrol } from '../services/folders/synonym-patrol'
 import { processSnapshotIndexBatch, SNAPSHOT_INDEX_BATCH } from '../services/search/snapshot-index'
+import { runAnalyticsDailyJob } from '../services/analytics-report'
+import { analyticsProductCollectionAllowed, trackFeatureDailySnapshot } from '../services/analytics'
+import { pushAnalyticsRollupToOps } from '../services/analytics-ops-push'
+import type { OpsTransport } from '../deployment/entitlements'
 
 /**
  * D58：增长表保留裁剪（常驻，不依赖 MF_MAINTENANCE_INTERVAL_HOURS——
@@ -378,4 +382,51 @@ export function startBackupJob(deps: BackupDeps): void {
     void tick()
     const t = setInterval(() => void tick(), 60 * 60_000)
     if (typeof t.unref === 'function') t.unref()
+}
+
+
+/**
+ * D213：分析日汇总与结算（启动 + 每日一次；幂等可重跑）。
+ * D217：云端在日任务后向运营端推送周期聚合；自建整段跳过。
+ */
+export function startAnalyticsJob(
+    store: Store,
+    registry?: Registry,
+    opts: { ops?: OpsTransport; instanceId?: string; dataDir?: string } = {},
+): void {
+    if (!analyticsProductCollectionAllowed()) {
+        console.log('[analytics] skipped on selfhosted (D217)')
+        return
+    }
+    const kick = (): void => {
+        for (const uid of registry ? registry.listUserIds() : ['self']) {
+            runAsUser(uid, () => {
+                try {
+                    const r = runAnalyticsDailyJob(store, { includeOldest: true })
+                    trackFeatureDailySnapshot(store)
+                    if (r.rolledUp.length > 0 || r.settled > 0) {
+                        console.log(`[analytics] settled ${r.settled}, rolled up ${r.rolledUp.length} day(s)`)
+                    }
+                } catch (err) {
+                    console.error('[analytics] daily job failed:', String(err).slice(0, 160))
+                }
+            })
+        }
+        if (opts.ops && opts.instanceId && opts.dataDir && registry) {
+            void pushAnalyticsRollupToOps({
+                store,
+                registry,
+                dataDir: opts.dataDir,
+                instanceId: opts.instanceId,
+                ops: opts.ops,
+            })
+                .then(r => {
+                    if (r.skipped) console.log(`[analytics] ops push skipped: ${r.reason}`)
+                    else console.log(`[analytics] ops push ok rollupId=${r.ack?.rollupId}`)
+                })
+                .catch(err => console.error('[analytics] ops push failed:', String(err).slice(0, 200)))
+        }
+    }
+    kick()
+    setInterval(kick, 86400_000)
 }

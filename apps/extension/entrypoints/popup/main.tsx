@@ -1,11 +1,13 @@
+import { Connection, Pending } from './connection'
+import { Pair, pairTarget } from './pair'
 /** 收藏弹窗。推荐只决定初始去向，用户手选优先，展开后可查看理由与其他目录。 */
 import { Icon } from '../../src/components/icon'
-import { DestinationPicker, inbox, type Destination } from './destination-picker'
+import { DestinationPicker, FolderLabel, folderLocation, folderLocations, inbox, type Destination } from './destination-picker'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browser } from 'wxt/browser'
 import { matchCategoryFolderGlobally, matchFolderByCodePrefix, matchFolderExact, splitCategoryPath } from '@mf/shared'
-import { api, getConfig, type FolderDto, type InboxItemDto, type SuggestDto } from '../../src/lib/api'
+import { api, getConfig, trackEvent, type ExtensionConfig, type FolderDto, type InboxItemDto, type SuggestDto } from '../../src/lib/api'
 import {
     isConfidentCandidate,
     pickDefaultFolderId,
@@ -23,7 +25,9 @@ function hostOf(url: string): string {
     }
 }
 
-function Popup() {
+function Popup({cfg}:{cfg:ExtensionConfig}) {
+    const [account,setAccount]=useState(false)
+    const [name,setName]=useState(cfg.accountName)
     const [tabInfo, setTabInfo] = useState<chrome.tabs.Tab | null>()
     const [suggest, setSuggest] = useState<SuggestDto | null>(null)
     // false=正常；字符串=被隐私策略拦截的原因码（区分「命中清单」与「规则未加载」，不误标用户网站为隐私站）
@@ -37,6 +41,25 @@ function Popup() {
     // 收纳盒原本不拍快照，保持默认关闭，单次开启不更改普通收藏的偏好。
     const [inboxSnapshot, setInboxSnapshot] = useState(false)
     // 站点图标加载失败（内网页/坏链接）时回退品牌标
+    const openAdmin = async (sync = false) => {
+        const result = await browser.runtime.sendMessage({ type: 'open-admin', sync })
+        if (result?.error) setStatus('打开失败，请检查服务地址')
+        else window.close()
+    }
+    const [connection, setConnection] = useState('检测中')
+    const [alert, setAlert] = useState('')
+    useEffect(() => {
+        void browser.runtime.sendMessage({ type: 'sync-status' }).then(result => {
+            if (result?.on && result.info?.state && result.info.state !== 'ok')
+                setAlert(result.info.state === 'pending_confirm' ? '删除待确认' : '同步异常')
+        }).catch(() => setAlert('检查同步'))
+        void api<{ username?: string }>('/auth/me', { signal: AbortSignal.timeout(3000), redirect: 'error' })
+            .then(me => {
+                setName(me.username || '管理员')
+                setConnection('已连接')
+            })
+            .catch(e => setConnection(String(e).includes('401') ? '授权已失效' : '检查连接'))
+    }, [])
     const [iconOk, setIconOk] = useState(true)
     const [snapshotOn, setSnapshotOn] = useState(true)
     const [note, setNote] = useState('')
@@ -120,7 +143,15 @@ function Popup() {
             const res = await browser.runtime.sendMessage({
                 type: 'save-to-inbox', note: note || undefined, snapshot: inboxSnapshot,
             }) as { saved?: boolean; error?: string } | undefined
-            if (typeof res?.saved !== 'boolean' || res.error) throw new Error(res?.error ?? '后台无响应')
+            if (typeof res?.saved !== 'boolean' || res.error) {
+                void trackEvent('bookmark_saved', {
+                    surface: 'popup',
+                    persisted: false,
+                    duplicate: false,
+                    reason: res?.error ? 'other' : 'network',
+                })
+                throw new Error(res?.error ?? '后台无响应')
+            }
             setStatus(res.saved ? '已放入收纳盒' : '已收藏过')
             setTimeout(() => window.close(), 180)
         } catch (err) {
@@ -139,6 +170,14 @@ function Popup() {
             (res: { saved?: boolean; folderName?: string; error?: string } | undefined) => {
                 setBusy(false)
                 const done = Boolean(res && !res.error)
+                if (!done) {
+                    void trackEvent('bookmark_saved', {
+                        surface: 'popup',
+                        persisted: false,
+                        duplicate: false,
+                        reason: res?.error ? 'other' : 'network',
+                    })
+                }
                 setStatus(
                     res?.error
                         ? `收藏失败：${res.error.slice(0, 60)}`
@@ -226,20 +265,26 @@ function Popup() {
             .catch((err: unknown) => flash(`重试失败：${String(err).slice(0, 60)}`))
     }
 
-    const folderOptions = useMemo(() => folders.filter(f => f.is_system_inbox !== 1), [folders])
+    const folderOptions = useMemo(() => folderLocations(folders), [folders])
     const currentUrl = tabInfo?.url ?? ''
     const savable = /^https?:/.test(currentUrl)
     const suggestedId = pickDefaultFolderId(suggest?.candidates) ||
         (suggest?.source !== 'none' && isConfidentCandidate(suggest) ? suggest?.folderId : null)
     const topId = foldersLoaded && !folderOptions.some(f => f.id === suggestedId) ? null : suggestedId
     const top = suggest?.candidates?.find(c => c.folderId === topId)
+    const suggestedPath = top?.path?.length ? top.path : suggest?.folderId === topId ? suggest?.folderPath : undefined
     const newName = !suggest?.folderId && (suggest?.confidence ?? 0) >= SUGGEST_NEW_CATEGORY_CONFIDENCE
         ? suggest?.newCategorySuggestions?.[0] : undefined
     const automatic: Destination | null = privacy ? null
         : newName ? { kind: 'new', name: newName }
-        : topId ? { kind: 'folder', id: topId, name: top?.path?.join(' / ') || suggest?.folderPath?.join(' / ') || top?.name || suggest?.category || '' }
+        : topId ? { kind: 'folder', id: topId, name: top?.name || suggestedPath?.at(-1) || suggest?.category || '' }
         : inbox
     const destination = manual ?? automatic
+    const existing = destination?.kind === 'folder' ? folderOptions.find(f => f.id === destination.id) : undefined
+    const folderTrail = destination?.kind === 'folder'
+        ? existing ?? folderLocation(!manual && suggestedPath?.length ? suggestedPath : [destination.name], false)
+        : undefined
+    const destinationLabel = folderTrail?.label ?? destination?.name ?? '选择目录'
     const inInbox = destination?.kind === 'inbox'
     const creating = destination?.kind === 'new'
     const hint = suggest?.emptyReason && ({
@@ -263,6 +308,7 @@ function Popup() {
         else void sendToInbox()
     }
 
+    if (account) return <Connection initial={{...cfg,accountName:name}} expired={connection==='授权已失效'} back={()=>setAccount(false)}/>
     return (
         <main className="popup" aria-busy={tabInfo === undefined} onKeyDown={e => {
             if (e.key === 'Escape' && panel) {
@@ -272,15 +318,10 @@ function Popup() {
         }}>
             <header className="flex items-center gap-2.5">
                 <h1 className="sr-only">my-favorites</h1>
-                <button className="site-mark" title="打开管理台" aria-label="打开管理台"
-                    onClick={async () => {
-                        const cfg = await getConfig()
-                        await browser.tabs.create({ url: cfg.serverUrl.replace(/\/$/, '') + '/#overview' })
-                        window.close()
-                    }}>
+                <span className="site-mark">
                     <img src={tabInfo?.favIconUrl && iconOk ? tabInfo.favIconUrl : '/brand/mark-color.svg'}
                         onError={() => setIconOk(false)} alt="" className="size-6 rounded-md object-contain" />
-                </button>
+                </span>
                 <div className="min-w-0 flex-1">
                     <p className="truncate text-[14px] font-semibold" title={tabInfo?.title}>{tabInfo?.title || hostOf(currentUrl)}</p>
                     <p className="muted truncate text-xs">{hostOf(currentUrl)}</p>
@@ -292,10 +333,6 @@ function Popup() {
                         <span className="count">{inboxItems.length > 99 ? '99+' : inboxItems.length}</span>
                     </button>
                 )}
-                <button className="tool" title="设置" aria-label="设置"
-                    onClick={() => void browser.tabs.create({ url: 'options.html' })}>
-                    <Icon name="settings" size={18} />
-                </button>
             </header>
             <div className="scroll-slim min-h-0 overflow-y-auto">
                 {tabInfo === undefined && <div className="h-[110px]" />}
@@ -308,13 +345,17 @@ function Popup() {
                             </span>}
                         </div>
                         <button className="destination" aria-expanded={panel === 'folders'}
-                            aria-label={`收藏到 ${destination?.name || '选择目录'}`}
-                            title={destination?.name || '选择目录'} disabled={busy}
+                            aria-label={`收藏到 ${creating ? '新建 ' : ''}${destinationLabel}`}
+                            title={destinationLabel} disabled={busy}
                             onClick={() => toggle('folders')}>
                             <Icon name={inInbox ? 'inbox' : creating ? 'create' : 'folder'} size={19} className="accent" />
-                            <span className="flex-1 truncate text-left text-sm font-medium" dir="rtl">
-                                <bdi>{destination?.name || '选择目录'}</bdi>
-                            </span>
+                            {folderTrail && destination ? (
+                                <FolderLabel parent={folderTrail.parentLabel} name={existing?.name ?? destination.name} />
+                            ) : (
+                                <span className="flex-1 truncate text-left text-sm font-medium" dir="rtl">
+                                    <bdi>{destination?.name || '选择目录'}</bdi>
+                                </span>
+                            )}
                             {badge && <span className="badge" aria-live="polite">
                                 {!inInbox && !creating && <Icon name="spark" size={13} />} {badge}
                             </span>}
@@ -367,10 +408,11 @@ function Popup() {
                                             {folderOptions.slice(0, 3).map(f => (
                                                 <button
                                                     key={f.id}
-                                                    className="h-7 rounded-md bg-neutral-100 px-2 text-xs text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                                                    title={f.label}
+                                                    className="flex h-7 max-w-full items-center gap-1 rounded-md bg-neutral-100 px-2 text-xs text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
                                                     onClick={() => assign(it.id, f.id, it.is_private === 1)}
                                                 >
-                                                    <Icon name="folder" /> {f.name}
+                                                    <Icon name="folder" /><span className="truncate" dir="rtl"><bdi dir="ltr">{f.label}</bdi></span>
                                                 </button>
                                             ))}
                                         </div>
@@ -381,16 +423,17 @@ function Popup() {
                                             {folderOptions.slice(0, 3).map(f => (
                                                 <button
                                                     key={f.id}
-                                                    className="h-7 rounded-md bg-neutral-100 px-2 text-xs text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                                                    title={f.label}
+                                                    className="flex h-7 max-w-full items-center gap-1 rounded-md bg-neutral-100 px-2 text-xs text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
                                                     onClick={() => assign(it.id, f.id, true)}
                                                 >
-                                                    <Icon name="folder" /> {f.name}
+                                                    <Icon name="folder" /><span className="truncate" dir="rtl"><bdi dir="ltr">{f.label}</bdi></span>
                                                 </button>
                                             ))}
                                             {folderOptions.length > 0 && (
                                                 <button
                                                     className="rounded-md bg-neutral-100 px-1.5 py-1 text-xs hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700"
-                                                    title={`按域名记忆：${hostOf(it.url_canonical)} 以后自动进「${folderOptions[0]!.name}」`}
+                                                    title={`按域名记忆：${hostOf(it.url_canonical)} 以后自动进「${(folderOptions.find(f => f.id === it.domainRuleFolderId) ?? folderOptions[0]!).label}」`}
                                                     onClick={() =>
                                                         assign(
                                                             it.id,
@@ -437,11 +480,28 @@ function Popup() {
                 )}
             </div>
             <footer>
+                <Pending/>
                 {status && <p role="status" className="muted mb-2 break-words text-center text-xs">{status}</p>}
                 <button className="primary" disabled={!savable || busy || !destination} onClick={save}>
                     <Icon name={busy ? 'clock' : creating ? 'create' : 'bookmark'} size={17} />
                     {tabInfo === undefined ? '读取中…' : busy ? '收藏中…' : !savable ? '此页不支持收藏' : creating ? '新建并收藏' : '收藏'}
                 </button>
+                <div className="mt-3 flex items-center justify-between text-xs">
+                    <button className="flex max-w-32 items-center gap-1 muted" title={connection+' · '+cfg.serverUrl}
+                        aria-label="管理插件连接" onClick={()=>setAccount(true)}>
+                        <span className={'inline-block size-1.5 shrink-0 rounded-full '+(connection==='已连接'?'bg-green-600':'bg-amber-500')}/>
+                        <span className="truncate">{connection==='已连接'?name:connection}</span>
+                        <span aria-hidden="true">▾</span>
+                    </button>
+                    {alert && (
+                        <button className="text-amber-600" onClick={() => void openAdmin(true)}>
+                            {alert}
+                        </button>
+                    )}
+                    <button className="font-medium accent" onClick={() => void openAdmin()}>
+                        打开管理台
+                    </button>
+                </div>
             </footer>
         </main>
     )
@@ -453,4 +513,19 @@ async function decidePrivacySafe(action: 'read_content', url: string) {
     return decidePrivacy(action, url)
 }
 
-createRoot(document.getElementById('root')!).render(<Popup />)
+function App() {
+    const [cfg,setCfg]=useState<ExtensionConfig>()
+    const [target,setTarget]=useState<ReturnType<typeof pairTarget>>()
+    const [failure,setFailure]=useState(false)
+    useEffect(()=>{
+        Promise.all([getConfig(),browser.tabs.query({active:true,currentWindow:true})])
+            .then(([initial,[tab]])=>{setTarget(pairTarget(tab));setCfg(initial)})
+            .catch(()=>setFailure(true))
+    },[])
+    const [manage,setManage]=useState(false)
+    if(!cfg) return <main className="popup">{failure?'无法读取连接，请重新打开插件。':'正在读取连接…'}</main>
+    if(target&&!manage) return <Pair target={target} manage={()=>setManage(true)}/>
+    if(!cfg.token||manage) return <Connection initial={cfg} pairing={manage} back={manage?()=>{void getConfig().then(next=>{setCfg(next);setManage(false)})}:undefined}/>
+    return <Popup cfg={cfg}/>
+}
+createRoot(document.getElementById('root')!).render(<App/>)

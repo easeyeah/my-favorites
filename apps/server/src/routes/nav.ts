@@ -19,7 +19,9 @@ import {
     type NavSiteConfig,
     type NavTemplate,
 } from '../views/nav'
+import { entitlementJson, navSiteCapacityFailure } from '../deployment/guards'
 import { clientKeyOf, type RouteContext } from './context'
+import { trackFeatureUsed } from '../services/analytics'
 
 /**
  * D164：config 写入校验（写侧收口，渲染侧 themeColor 白名单只是纵深防御）。
@@ -206,6 +208,9 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
             const site = store.getNavSiteFull(slug)
             if (!site) return c.json({ error: 'site_not_found' }, 404)
         } else {
+            // D214：新建公开导航站消费云端配额（更新既有站点不重复计）
+            const capacity = navSiteCapacityFailure(store, ctx.entitlements, currentUserId(), 1)
+            if (capacity) return entitlementJson(c, capacity)
             // 加密随机 slug + 唯一冲突重试
             do {
                 slug = Store.newNavSlug()
@@ -227,6 +232,8 @@ export function mountNav(api: Hono, ctx: RouteContext): void {
             store.audit('nav.published', `发布导航站 /s/${slug}（${scopeNote}，公开 ${itemCount} 项）`, clientKeyOf(c))
             // D67：登记 slug → 数据属主（云端 /s/:slug 借此路由到用户库；自建恒 self）
             registry.setSlugOwner(slug, currentUserId())
+            trackFeatureUsed(store, 'nav_publish', 'manual')
+            if (!body.slug) trackFeatureUsed(store, 'nav_create', 'manual')
             return c.json(
                 {
                     slug,

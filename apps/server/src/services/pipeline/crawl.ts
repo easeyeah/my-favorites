@@ -6,6 +6,7 @@ import { bookmarkGate } from '../sensitive/sensitive'
 import type { MaterialConversionCandidate } from '../../db/store'
 import type { Pipeline } from '../pipeline'
 import { pipelineQueues } from './queues'
+import { trackOperationFinished } from '../analytics'
 
 /** D143：占位标题判定——标题从未被真实采集（创建时回退成 URL 或为空）。
  *  确定性规则（非启发式猜测）：用户手填/手改的标题（≠ URL）永不被服务端回填覆盖（D77 用户意图神圣）。 */
@@ -83,6 +84,7 @@ export const crawlMethods = {
             fetchedVia?: string
         } = {},
     ): Promise<{ ok: boolean; reason?: string; detail?: string; text?: string }> {
+        const started = Date.now()
         const bm = this.store.getBookmark(bookmarkId)
         if (!bm || (bm.materialized_at && !opts.allowMaterialized)) return { ok: false, reason: 'not_found' }
         if (opts.expected && !this.store.materialCandidateMatches(opts.expected))
@@ -156,6 +158,7 @@ export const crawlMethods = {
             if (!opts.skipSummary) await this.maybeSummarize(bookmarkId)
             // D89 目录资料扫描：内容型页面判定由调用方完成后再物化（crawl 本身不等于资料）
             if (!opts.skipMaterialize) await this.materialize(bookmarkId)
+            trackOperationFinished(this.store, 'extract', Date.now() - started, true)
             return { ok: true, text }
         } catch (err) {
             if (
@@ -171,6 +174,7 @@ export const crawlMethods = {
                 fetchedVia: opts.fetchedVia ?? 'server_crawl',
                 failReason: `crawl_failed:${detail}`,
             })
+            trackOperationFinished(this.store, 'extract', Date.now() - started, false, { errorCode: /timeout|abort/i.test(detail) ? 'timeout' : 'network' })
             return { ok: false, reason: 'crawl_failed', detail }
         }
     },

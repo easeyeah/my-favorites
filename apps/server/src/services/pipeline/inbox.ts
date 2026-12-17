@@ -13,6 +13,8 @@ import {
     splitCategoryPath,
 } from '@mf/shared'
 import { enqueueMirrorMoves } from '../organize/organize'
+import { trackFeatureUsed, trackPlacements } from '../analytics'
+import { recordRuleUsage, runWithAiCall, runWithAiTask } from '../ai-usage'
 import { decidePurpose, PURPOSE_INSTRUCTIONS, PURPOSE_SCHEMA } from './purpose'
 import { CLASSIFY_PRINCIPLE, userRulesNote } from './classify-prompt'
 import { currentUserId, runAsUser } from '../../db/tenancy'
@@ -135,6 +137,23 @@ export const inboxMethods = {
             const versionIdA = versionActionsA.length > 0 ? this.store.saveVersion(null, versionActionsA) : null
             firstVersionId = versionIdA
             db.exec('COMMIT')
+            trackPlacements(
+                this.store,
+                versionIdA,
+                versionActionsA
+                    .filter(a => (a as { type?: string }).type === 'move')
+                    .map(a => {
+                        const x = a as { bookmarkId: string; fromFolderId?: string; toFolderId: string; meta?: string }
+                        return {
+                            bookmarkId: x.bookmarkId,
+                            fromFolderId: x.fromFolderId ?? null,
+                            toFolderId: x.toFolderId,
+                            versionId: versionIdA,
+                            taskKind: 'inbox' as const,
+                            source: x.meta === 'inbox_rule' ? 'rule' : 'unknown',
+                        }
+                    }),
+            )
             // 收纳盒条目状态机（原型 06）：规则归位 → placed（带版本，撤销/改目录入口用）
             for (const m of moved.filter(x => x.source === 'rule')) {
                 this.store.upsertInboxState(m.id, 'placed', null, m.to, 0)
@@ -189,6 +208,23 @@ export const inboxMethods = {
                         }
                     }
                     db.exec('COMMIT')
+                    trackPlacements(
+                        this.store,
+                        versionIdP,
+                        versionActionsP
+                            .filter(a => (a as { type?: string }).type === 'move')
+                            .map(a => {
+                                const x = a as { bookmarkId: string; fromFolderId?: string; toFolderId: string; meta?: string }
+                                return {
+                                    bookmarkId: x.bookmarkId,
+                                    fromFolderId: x.fromFolderId ?? null,
+                                    toFolderId: x.toFolderId,
+                                    versionId: versionIdP,
+                                    taskKind: 'inbox' as const,
+                                    source: x.meta === 'inbox_proto' ? 'prototype' : 'unknown',
+                                }
+                            }),
+                    )
                 } catch (err) {
                     db.exec('ROLLBACK')
                     throw err
@@ -221,9 +257,15 @@ export const inboxMethods = {
             const summaries = pending.map(p => this.store.getCache(p.id)?.l1_summary ?? '')
             try {
                 const prefs = this.store.topCategories()
-                const out = await llm.chatJson<{
-                    results: Array<{ index: number; category: string; confidence: number; purpose?: unknown }>
-                }>([
+                const batchKey = `inbox:${pending.map(p => p.id).sort().join('|').slice(0, 110)}`
+                const out = await runWithAiTask(
+                    this.store,
+                    { taskKey: batchKey, purpose: 'inbox', itemKeys: pending.map(p => p.id), firstOrganize: false },
+                    () =>
+                        runWithAiCall(() =>
+                            llm.chatJson<{
+                                results: Array<{ index: number; category: string; confidence: number; purpose?: unknown }>
+                            }>([
                     {
                         role: 'system',
                         content:
@@ -251,7 +293,9 @@ export const inboxMethods = {
                             })),
                         ),
                     },
-                ])
+                ]),
+                        ),
+                )
                 // 提交短事务：逐项重查（仍在 inbox / revision 未变 / 隐私规则未变 / 非私密）
                 const versionActionsB: unknown[] = []
                 const movedB: Array<{ id: string; to: string; source: string }> = []
@@ -321,6 +365,23 @@ export const inboxMethods = {
                     }
                     secondVersionId = versionActionsB.length > 0 ? this.store.saveVersion(null, versionActionsB) : null
                     db.exec('COMMIT')
+                    trackPlacements(
+                        this.store,
+                        secondVersionId,
+                        versionActionsB
+                            .filter(a => (a as { type?: string }).type === 'move')
+                            .map(a => {
+                                const x = a as { bookmarkId: string; fromFolderId?: string; toFolderId: string; meta?: string }
+                                return {
+                                    bookmarkId: x.bookmarkId,
+                                    fromFolderId: x.fromFolderId ?? null,
+                                    toFolderId: x.toFolderId,
+                                    versionId: secondVersionId,
+                                    taskKind: 'inbox' as const,
+                                    source: x.meta === 'inbox_llm' ? 'model' : 'unknown',
+                                }
+                            }),
+                    )
                     moved.push(...movedB) // 提交成功才对外报告移动（回滚不虚报）
                     for (const m of movedB) {
                         this.store.upsertInboxState(m.id, 'placed', null, m.to, 0)
@@ -343,6 +404,18 @@ export const inboxMethods = {
 
         // 新入口均识别实际正文（包括规则归位的文章），不以 title/URL 的 material 布尔作为移出证据。
         this.enqueueInboxScan(queued.map(id => ({ id })))
+        if (moved.length > 0) {
+            trackFeatureUsed(this.store, 'inbox_auto_sort', opts.deviceId ? 'auto' : 'manual')
+            const ruleMoved = moved.filter(m => m.source === 'rule' || m.source === 'proto')
+            if (ruleMoved.length > 0 && !llm) {
+                recordRuleUsage(this.store, {
+                    purpose: 'inbox',
+                    taskKey: `inbox_rule_${Date.now()}`,
+                    itemKeys: moved.map(m => m.id),
+                    firstOrganize: false,
+                })
+            }
+        }
 
         return { moved, left, versionId: firstVersionId ?? secondVersionId, queued }
     },

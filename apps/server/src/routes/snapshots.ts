@@ -7,14 +7,19 @@ import type { Hono } from 'hono'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { newId } from '../db/connection'
+import { currentUserId } from '../db/tenancy'
+import { entitlementJson, snapshotCapacityFailure } from '../deployment/guards'
 import { buildSnapshotView } from '../views/snapshot'
 import type { RouteContext } from './context'
+import { sizeBucket } from '@mf/shared'
+import { contentEligible, recordServerEvent, trackFeatureUsed, trackOperationFinished } from '../services/analytics'
 
 export function mountSnapshots(api: Hono, ctx: RouteContext): void {
     const { store, pipeline, dataDir } = ctx
 
     // ---------- F2.4 快照（配额管控） ----------
     api.post('/snapshots', async c => {
+        const started = Date.now()
         const bookmarkId = c.req.query('bookmarkId')
         const bm = bookmarkId ? store.getBookmark(bookmarkId) : undefined
         if (!bookmarkId || !bm) {
@@ -25,6 +30,7 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
             isPrivateBookmark: bm.is_private === 1,
         })
         if (!decision.allowed) {
+            trackOperationFinished(store, 'snapshot', Date.now() - started, false, { errorCode: 'privacy_blocked' })
             return c.json({ error: 'privacy_blocked', reason: decision.reason }, 403)
         }
         const buf = await c.req.arrayBuffer()
@@ -39,6 +45,14 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
             !pipeline.serverDecide('snapshot', live.url_canonical, { isPrivateBookmark: live.is_private === 1 }).allowed)
             return c.json({ error: 'snapshot_source_changed', hint: '书签或隐私设置已变化，请刷新后重试' }, 403)
         if (buf.byteLength > SNAPSHOT_MAX_BYTES) return c.json({ error: 'snapshot_too_large', maxBytes: SNAPSHOT_MAX_BYTES }, 413)
+        // D214：云端按套餐校验快照总量（到期只读/超额暂停新增；查看与导出不受影响）
+        const cloudCapacity = snapshotCapacityFailure(
+            store,
+            ctx.entitlements,
+            currentUserId(),
+            buf.byteLength,
+        )
+        if (cloudCapacity) return entitlementJson(c, cloudCapacity)
         // 配额（技术方案 §7.2）：snapshot_quota_bytes 未设置 = 不限（自建）；云端按套餐
         const quota = Number(store.getSetting('snapshot_quota_bytes') ?? 0)
         if (quota > 0 && store.snapshotUsageBytes() + buf.byteLength > quota) {
@@ -50,6 +64,8 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
         const file = path.join(dir, `${id}.mhtml`)
         writeFileSync(file, Buffer.from(buf))
         store.insertSnapshot(id, bookmarkId, file, buf.byteLength)
+        trackFeatureUsed(store, 'snapshot', 'auto')
+        trackOperationFinished(store, 'snapshot', Date.now() - started, true)
         return c.json({ id, size: buf.byteLength, usageBytes: store.snapshotUsageBytes() }, 201)
     })
 
@@ -78,6 +94,15 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
                 return c.html(
                     `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>快照无法在线显示</title></head><body style="font:14px/1.6 -apple-system,sans-serif;max-width:560px;margin:15vh auto;padding:0 24px"><h2>该快照无法安全在线显示</h2><p>此 MHTML 不包含可净化的 HTML 部分，或解码失败。你可以下载原始文件后用浏览器打开，注意其中可能包含原始页面的脚本与外部引用。</p><p><a href="/api/v1/snapshots/${row.id}/download">下载原始 MHTML</a></p></body></html>`,
                 )
+            }
+            if (contentEligible(store, { id: row.id, is_private: row.is_private, url_raw: row.url_canonical })) {
+                recordServerEvent(
+                    store,
+                    'snapshot_viewed',
+                    { format: 'mhtml', ok: true, size: sizeBucket(mhtml.length) },
+                    { requireContentPolicy: true },
+                )
+                trackFeatureUsed(store, 'snapshot', 'manual')
             }
             c.header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'")
             c.header('content-type', 'text/html; charset=utf-8')

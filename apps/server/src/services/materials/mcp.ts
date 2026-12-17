@@ -343,7 +343,7 @@ function rpcError(id: JsonRpcRequest['id'], code: number, message: string): Reco
 }
 
 /** POST /api/v1/mcp：JSON-RPC 分发（鉴权由 /api/v1 中间件前置） */
-export async function handleMcpRequest(store: Store, pipeline: Pipeline, c: Context): Promise<Response> {
+export async function handleMcpRequest(store: Store, pipeline: Pipeline, c: Context, authorizeWrite: () => Promise<Response | null>): Promise<Response> {
     const body = (await c.req.json().catch(() => null)) as JsonRpcRequest | null
     if (!body || typeof body.method !== 'string') {
         return c.json(rpcError(null, -32600, 'invalid request: JSON-RPC 2.0 body required'), 400)
@@ -376,6 +376,10 @@ export async function handleMcpRequest(store: Store, pipeline: Pipeline, c: Cont
     if (method === 'tools/call') {
         const name = typeof params.name === 'string' ? params.name : ''
         const args = (params.arguments ?? {}) as Record<string, unknown>
+        if (name === 'bookmarks_add') {
+            const denied = await authorizeWrite()
+            if (denied) return denied
+        }
         const out = await callTool(store, pipeline, name, args)
         if (!out.ok) {
             // 工具级失败按 MCP 惯例回 isError 结果（而非协议错误），AI 可据此调整参数

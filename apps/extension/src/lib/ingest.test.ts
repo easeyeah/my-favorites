@@ -96,3 +96,12 @@ describe('importItems（D146）', () => {
         expect(a).not.toBe(newImportKey('options-reimport'))
     })
 })
+
+it('D213 引导重试沿用关联键，末批携带已确认批次累计值', async () => {
+    const importContext = { id: crypto.randomUUID(), source: 'tree' as const }
+    await importItems(items(201), 'k', () => {}, null, { importContext })
+    const contexts = calls.map(c => JSON.parse(c.opts.body).importContext)
+    expect(contexts.map(c=>c.id)).toEqual([importContext.id,importContext.id,importContext.id])
+    expect(contexts.map(c=>c.last)).toEqual([false,false,true])
+    expect(contexts[2]).toMatchObject({imported:198,skipped:2,invalid:0})
+})

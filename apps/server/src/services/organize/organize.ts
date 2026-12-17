@@ -43,6 +43,7 @@ import { SensitiveSemanticIndex } from '../sensitive/sensitive-semantic'
 import { CLASSIFY_PRINCIPLE } from '../pipeline/classify-prompt'
 import { decidePurpose, PURPOSE_INSTRUCTIONS, PURPOSE_SCHEMA } from '../pipeline/purpose'
 import { rejectFingerprintOf, runWithIsolation } from './llm-isolation'
+import { isFirstOrganizePending, recordRuleUsage, runWithAiCall, runWithAiTask } from '../ai-usage'
 
 /** D104：LLM 分类批次大小（常数即决策：单条 title+url+摘要 ≈ 200–300 字符，40 条 ≈ 10KB prompt，
  *  稳在供应商上下文与单调用时延内；全库整理按此串行分批——此前因「一把梭单调用」的顾虑
@@ -467,6 +468,8 @@ export class OrganizeService {
                 quarantined.push(item)
                 proposal.push(this.markPrivateView(item, proposal))
             }
+            const aiTaskKey = newId()
+            const firstOrganize = isFirstOrganizePending(this.store)
             for (let i = 0; i < fresh.length; i += LLM_CLASSIFY_BATCH) {
                 const slice = fresh.slice(i, i + LLM_CLASSIFY_BATCH)
                 try {
@@ -474,15 +477,25 @@ export class OrganizeService {
                         classified,
                         quarantined: isolated,
                         unprocessed,
-                    } = await this.classifyPending(
-                        llm,
-                        slice,
-                        folderNames,
-                        prefs,
-                        userRules,
-                        budget,
-                        opts.folderContext?.context,
-                        opts.scopeLabel,
+                    } = await runWithAiTask(
+                        this.store,
+                        {
+                            taskKey: aiTaskKey,
+                            purpose: 'organize',
+                            itemKeys: slice.map(p => p.id),
+                            firstOrganize,
+                        },
+                        () =>
+                            this.classifyPending(
+                                llm,
+                                slice,
+                                folderNames,
+                                prefs,
+                                userRules,
+                                budget,
+                                opts.folderContext?.context,
+                                opts.scopeLabel,
+                            ),
                     )
                     // D123：隔离定位到的肇因项落负缓存——下一次整理不再重发、不再付费
                     if (isolated.length > 0) {
@@ -539,6 +552,15 @@ export class OrganizeService {
             }
         }
 
+        if (!llm && pending.length > 0) {
+            recordRuleUsage(this.store, {
+                purpose: 'organize',
+                taskKey: `rule_${newId()}`,
+                itemKeys: scope.map(b => b.id),
+                firstOrganize: isFirstOrganizePending(this.store),
+            })
+        }
+
         const quarantineNote =
             quarantined.length > 0
                 ? `其中 ${quarantined.length} 条被供应商内容审核拒收，已自动标私密并移入「${PRIVATE_FOLDER_NAME}」（版本历史可撤销）。`
@@ -582,7 +604,7 @@ export class OrganizeService {
         if (items.length === 0) return { classified: [], quarantined: [], unprocessed: [] }
         const call = async (slice: PendingItem[]) => {
             const summaries = slice.map(item => this.store.getCache(item.id)?.l1_summary ?? '')
-            const out = await llm.chatJson<{
+            const out = await runWithAiCall(() => llm.chatJson<{
                 results: Array<{ index: number; category: string; confidence: number; purpose?: unknown }>
             }>([
                 {
@@ -609,7 +631,7 @@ export class OrganizeService {
                         })),
                     ),
                 },
-            ])
+            ]))
             const rows: Array<{ item: PendingItem; category: string }> = []
             for (const r of out.results ?? []) {
                 const item = slice[r.index]

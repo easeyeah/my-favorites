@@ -142,10 +142,10 @@ test('隔离账号同一书签从界面添加、归类、撤销、同步中断�
         await expect.poll(async () => (await current()).folder_id).toBe(dev.id)
         await page.getByRole('button', { name: '撤销本次整理' }).click()
         await expect.poll(async () => (await current()).folder_id).toBe(source.id)
-        const ntp = await ctx.newPage()
-        await ntp.goto('chrome-extension://' + prefix + '/newtab.html')
+        const extensionPage = await ctx.newPage()
+        await extensionPage.goto('chrome-extension://' + prefix + '/welcome.html')
         const sync = (on?: boolean) =>
-            ntp.evaluate(
+            extensionPage.evaluate(
                 async enabled =>
                     chrome.runtime.sendMessage(
                         enabled === undefined ? { type: 'sync-now' } : { type: 'sync-set', on: enabled },
@@ -153,11 +153,11 @@ test('隔离账号同一书签从界面添加、归类、撤销、同步中断�
                 on,
             )
         expect((await sync(true)).info.ok).toBe(true)
-        const nodes = await ntp.evaluate(u => chrome.bookmarks.search({ url: u }), url)
+        const nodes = await extensionPage.evaluate(u => chrome.bookmarks.search({ url: u }), url)
         expect(nodes).toHaveLength(1)
         fault.apply = 'fail'
         const updated = title + 'Recovered'
-        await ntp.evaluate(({ id, title }) => chrome.bookmarks.update(id, { title }), {
+        await extensionPage.evaluate(({ id, title }) => chrome.bookmarks.update(id, { title }), {
             id: nodes[0]!.id,
             title: updated,
         })
@@ -177,10 +177,12 @@ test('隔离账号同一书签从界面添加、归类、撤销、同步中断�
         await sync()
         await sync()
         expect((await current()).folder_id).toBe(source.id)
-        expect(await ntp.evaluate(u => chrome.bookmarks.search({ url: u }), url)).toHaveLength(1)
+        expect(await extensionPage.evaluate(u => chrome.bookmarks.search({ url: u }), url)).toHaveLength(1)
         const clicks = async () =>
             (await read('bookmarks/top?limit=24')).items.find((b: { id: string }) => b.id === id)?.clicks ?? 0
         const before = await clicks()
+        const ntp = await ctx.newPage()
+        await ntp.goto(AUTH_BASE + '/newtab.html')
         const input = ntp.getByPlaceholder(/搜索书签、资料与目录/)
         await input.fill(updated)
         await expect(ntp.getByTestId('ntp-search-results')).toContainText(updated)

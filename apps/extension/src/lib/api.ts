@@ -1,16 +1,18 @@
 /** 服务端 API 客户端与扩展配置（storage 封装） */
 import { browser } from 'wxt/browser'
+import { trackExtensionEvent } from './analytics'
+import type { AnalyticsEventName, AnalyticsSurface, DeploymentKind } from '@mf/shared'
+import { clearCapabilityCache } from './capabilities'
 
-/** 官方云服务地址（D67 云形态；筹备期占位，服务上线后即用） */
-export const OFFICIAL_CLOUD_URL = 'https://cloud.my-favorites.app'
-
-/** 已保存的服务条目（D67 Bitwarden 式服务下拉：官方云内置不入列，其余为用户添加的自建/自部署服务） */
+/** 已保存的服务按完整源区分。 */
 export interface ServerEntry {
     url: string
-    /** 下拉展示名（添加时选填，默认取主机名） */
+    /** 兼容旧版自定义名称，默认取主机名 */
     label: string
-    /** 形态由 /healthz 探测自动判定（决定登录表单是管理员密码还是用户名+密码） */
+    /** 兼容旧版的服务类型 */
     mode?: 'self' | 'cloud'
+    /** D214 部署形态（由 /healthz 探测；旧服务缺字段时按 selfhosted） */
+    deployment?: DeploymentKind
 }
 
 /** 整理通知方式：统一在管理台设置（D107 起只有 toast / silent 两档）；silent 仅保留版本记录。 */
@@ -18,15 +20,19 @@ export type NotifyStyle = 'toast' | 'silent'
 
 export interface ExtensionConfig {
     serverUrl: string
+    /** 仅管理台联动退出时保存服务及账号的摘要，不能用于登录。 */
+    resumeAccount?: string
     /** 浏览器书签树中收纳盒文件夹的扩展侧 id（与服务器端 inbox 对应） */
     inboxExtId?: string
-    /** 自建端管理员密码登录后的 token（F6.2 鉴权） */
+    /** 管理台授权产生的独立扩展会话，兼容已保存的扩展令牌 */
     token?: string
     /** D67：登录身份展示名（自建=管理员；云端=用户名） */
     accountName?: string
     /** D67：服务形态（自建=self 默认 / 云端=cloud）；云地址可改后不能再从 URL 推断，显式持久化 */
     serverMode?: 'self' | 'cloud'
-    /** D67 Bitwarden 式：已保存的自建/自部署服务列表（官方云为内置项不入列） */
+    /** D214：当前连接的部署形态（selfhosted / cloud） */
+    deployment?: DeploymentKind
+    /** 本机保存的服务列表 */
     servers?: ServerEntry[]
     /** 各服务地址的令牌记忆（切换服务免重登；config.token 恒等于当前服务的令牌） */
     serverTokens?: Record<string, string>
@@ -56,9 +62,11 @@ export async function getConfig(): Promise<ExtensionConfig> {
         'token',
         'accountName',
         'serverMode',
+        'deployment',
         'servers',
         'serverTokens',
         'activeServer',
+        'resumeAccount',
         'syncCursor',
         'reportReadDate',
         'notifyStyle',
@@ -68,11 +76,13 @@ export async function getConfig(): Promise<ExtensionConfig> {
     ])
     return {
         ...DEFAULTS,
+        ...(stored.resumeAccount ? { resumeAccount: stored.resumeAccount as string } : {}),
         ...(stored.serverUrl ? { serverUrl: stored.serverUrl as string } : {}),
         ...(stored.inboxExtId ? { inboxExtId: stored.inboxExtId as string } : {}),
         ...(stored.token ? { token: stored.token as string } : {}),
         ...(stored.accountName ? { accountName: stored.accountName as string } : {}),
         ...(stored.serverMode ? { serverMode: stored.serverMode as 'self' | 'cloud' } : {}),
+        ...(stored.deployment ? { deployment: stored.deployment as DeploymentKind } : {}),
         ...(stored.servers ? { servers: stored.servers as ServerEntry[] } : {}),
         ...(stored.serverTokens ? { serverTokens: stored.serverTokens as Record<string, string> } : {}),
         ...(stored.activeServer ? { activeServer: stored.activeServer as string } : {}),
@@ -88,6 +98,18 @@ export async function getConfig(): Promise<ExtensionConfig> {
 }
 
 export async function saveConfig(patch: Partial<ExtensionConfig>): Promise<void> {
+    // D214：切换实例或账号时清空旧能力缓存，避免旧部署特权/订阅能力被新连接复用
+    if (
+        'serverUrl' in patch ||
+        'token' in patch ||
+        'accountName' in patch ||
+        'activeServer' in patch ||
+        'serverMode' in patch ||
+        'deployment' in patch ||
+        'serverTokens' in patch
+    ) {
+        clearCapabilityCache()
+    }
     await browser.storage.local.set(patch)
 }
 
@@ -146,83 +168,64 @@ export async function getServerNotifyStyle(
     return sameAccount(await getConfig()) ? style : null
 }
 
-/** 自建端登录（F6.2）：密码 → token */
-export async function login(password: string): Promise<{ token: string }> {
-    const { serverUrl } = await getConfig()
-    const res = await fetch(`${serverUrl}/auth/login`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ password, label: 'extension' }),
-    })
-    if (!res.ok) throw new Error(`login failed: HTTP ${res.status}`)
-    const body = (await res.json()) as { token: string }
-    await saveConfig({ token: body.token, accountName: '管理员' })
-    return body
-}
-
-/** D73：所有部署统一的用户名 + 密码登录；错误码由调用方映射为可行动文案。 */
-export async function loginAccount(username: string, password: string): Promise<{ token: string; username?: string }> {
-    const { serverUrl } = await getConfig()
-    const res = await fetch(`${serverUrl}/auth/login`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ username, password, label: 'extension' }),
-    })
-    const body = (await res.json().catch(() => ({}))) as { token?: string; username?: string; error?: string }
-    if (!res.ok) throw new Error(body.error ?? `login failed: HTTP ${res.status}`)
-    await saveConfig({ token: body.token!, accountName: body.username ?? username })
-    return { token: body.token!, username: body.username }
-}
-
-/** 统一注册：是否可用由目标实例管理员的注册开关决定；成功即签发首令牌。
- * D134：全新生产实例首账号需引导凭据（setupToken → x-mf-setup-token，与 setup 同口径）。 */
-export async function registerAccount(
-    username: string,
-    password: string,
-    setupToken?: string,
-): Promise<{ token: string; username?: string }> {
-    const { serverUrl } = await getConfig()
-    const res = await fetch(`${serverUrl}/auth/register`, {
-        method: 'POST',
-        headers: {
-            'content-type': 'application/json',
-            ...(setupToken ? { 'x-mf-setup-token': setupToken } : {}),
-        },
-        body: JSON.stringify({ username, password, label: 'extension' }),
-    })
-    const body = (await res.json().catch(() => ({}))) as { token?: string; username?: string; error?: string }
-    if (!res.ok) throw new Error(body.error ?? `register failed: HTTP ${res.status}`)
-    await saveConfig({ token: body.token!, accountName: body.username ?? username })
-    return { token: body.token!, username: body.username }
-}
-
 const EVENTS = [
     'bookmark_saved',
     'install',
     'import_completed',
     'stage1_result_viewed',
-    'diff_accepted', // 旧确认流事件（D27 前历史数据）
-    'organize_applied', // D27：整理直接生效
+    'diff_accepted',
+    'organize_applied',
     'nav_generated',
     'ntp_enabled',
     'inbox_auto_sorted',
     'snapshot_created',
     'weekly_report_clicked',
-    'browser_reordered', // D45：按管理台顺序重排浏览器书签
+    'browser_reordered',
 ] as const
 export type EventName = (typeof EVENTS)[number]
 
-/** 埋点批量上报（fire-and-forget，失败静默——埋点永不影响主流程） */
-export async function sendEvent(name: EventName, props?: Record<string, unknown>): Promise<void> {
+/**
+ * D213：版本化事件（使用已认证配置 + 扩展端队列；未授权时服务端拒绝且不入队）。
+ * 失败只记本地原因计数，不阻塞业务。
+ */
+export async function trackEvent<K extends AnalyticsEventName>(
+    name: K,
+    props: Record<string, unknown>,
+    surface: AnalyticsSurface = 'extension',
+): Promise<void> {
     try {
-        const { serverUrl } = await getConfig()
-        await fetch(`${serverUrl}/api/v1/analytics/events`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ events: [{ name, props }] }),
-        })
+        const cfg = await getConfig()
+        if (!cfg.token || !cfg.serverUrl) return
+        // D217：自建不入队；仅 cloud / serverMode=cloud 才走同意检查与上报
+        await trackExtensionEvent(
+            {
+                serverUrl: cfg.serverUrl,
+                token: cfg.token,
+                accountName: cfg.accountName,
+                deployment: cfg.deployment,
+                serverMode: cfg.serverMode,
+            },
+            name,
+            props,
+            surface,
+        )
     } catch {
-        // 静默
+        // 分析永不阻塞业务
+    }
+}
+
+/**
+ * 旧事件名兼容入口：
+ *  - install / bookmark_saved 映射到版本化契约（浏览器 UI 层能可靠观测的事实）；
+ *  - 其余旧事件由服务端权威业务记录或已退役（ntp_enabled / stage1_result_viewed 仅作历史参考），不再上报。
+ */
+export async function sendEvent(name: EventName, _props?: Record<string, unknown>): Promise<void> {
+    if (name === 'install') {
+        await trackEvent('install', { source: 'unknown' })
+        return
+    }
+    if (name === 'bookmark_saved') {
+        await trackEvent('bookmark_saved', { surface: 'extension', persisted: true, duplicate: false })
     }
 }
 

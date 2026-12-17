@@ -14,6 +14,7 @@ import type { Db } from './connection'
 import { newId, now } from './connection'
 import { SELF_USER_ID } from './tenancy'
 import { hashPasswordSync } from '../security/password'
+import type { AuditScope, EntitlementSnapshot } from '@mf/shared'
 
 /** 令牌死行（已撤销/已过期）保留窗口：与令牌默认 30 天 TTL 同口径，留一个月审计痕迹后删除（D107） */
 export const TOKEN_DEAD_RETENTION_DAYS = 30
@@ -48,6 +49,53 @@ export interface TokenRow {
     expires_at: string | null
     revoked_at: string | null
     last_used_at: string | null
+}
+
+/** D214 审计归属：范围 + 操作者 + 归属主体 + 实例（缺省走受限制约，不靠用户名文本猜归属） */
+export interface AuditMeta {
+    scope?: AuditScope
+    actorUserId?: string | null
+    subjectUserId?: string | null
+    instanceId?: string | null
+}
+
+export interface AuditRecord {
+    id: number
+    kind: string
+    detail: string | null
+    source: string | null
+    created_at: string
+    scope: AuditScope
+    actor_user_id: string | null
+    subject_user_id: string | null
+    instance_id: string | null
+}
+
+export interface AuditQuery {
+    scopes: AuditScope[]
+    subjectUserId?: string | null
+    actorUserId?: string | null
+    limit?: number
+    offset?: number
+}
+
+export interface EntitlementCacheRow {
+    payload: string
+    fetched_at: string
+    valid_until: string
+    instance_id: string
+}
+
+export interface AiReservationRow {
+    request_id: string
+    user_id: string
+    action: string
+    model: string
+    estimated_points: number
+    status: string
+    created_at: string
+    updated_at: string
+    last_error: string | null
 }
 
 export function hashToken(token: string): string {
@@ -209,6 +257,13 @@ export class Registry {
         return this.resolveToken(token) !== undefined
     }
 
+    /** 一次性票据兑换时按原会话 ID 复验，避免拉取整份登录历史。 */
+    activeSession(userId: string, tokenId: string): boolean {
+        return !!this.db.prepare(`SELECT 1 FROM tokens t JOIN users u ON u.id=t.user_id
+            WHERE t.user_id=? AND t.token_id=? AND t.revoked_at IS NULL AND u.disabled_at IS NULL
+            AND (t.expires_at IS NULL OR t.expires_at>?)`).get(userId, tokenId, now())
+    }
+
     /** 令牌列表；userId 给定时只看该用户（云端「我的令牌」） */
     listTokens(userId?: string): TokenRow[] {
         const rows = userId
@@ -299,27 +354,160 @@ export class Registry {
         this.db.prepare('DELETE FROM settings WHERE key = ?').run(key)
     }
 
-    // ---------- 认证类审计（主库 audit_log；语义同 Store.audit，红线一致） ----------
-    audit(kind: string, detail: string, source?: string | null): void {
+    // ---------- 审计（主库 audit_log；D214 范围/操作者/主体/实例） ----------
+    audit(kind: string, detail: string, source?: string | null, meta: AuditMeta = {}): void {
+        const instanceId = meta.instanceId ?? this.getSetting('instance_id')
         this.db
-            .prepare('INSERT INTO audit_log (kind, detail, source, created_at) VALUES (?,?,?,?)')
-            .run(kind, detail.slice(0, 300), source?.slice(0, 100) ?? null, now())
+            .prepare(
+                `INSERT INTO audit_log
+           (kind, detail, source, created_at, scope, actor_user_id, subject_user_id, instance_id)
+         VALUES (?,?,?,?,?,?,?,?)`,
+            )
+            .run(
+                kind,
+                detail.slice(0, 300),
+                source?.slice(0, 100) ?? null,
+                now(),
+                meta.scope ?? 'restricted',
+                meta.actorUserId ?? null,
+                meta.subjectUserId ?? null,
+                instanceId,
+            )
     }
 
-    listAudit(
-        limit = 100,
-    ): Array<{ id: number; kind: string; detail: string | null; source: string | null; created_at: string }> {
+    private auditWhere(q: Pick<AuditQuery, 'scopes' | 'subjectUserId' | 'actorUserId'>): {
+        where: string
+        args: Array<string>
+    } {
+        const clauses = [`scope IN (${q.scopes.map(() => '?').join(',')})`]
+        const args: string[] = [...q.scopes]
+        if (q.subjectUserId) {
+            clauses.push('subject_user_id = ?')
+            args.push(q.subjectUserId)
+        }
+        if (q.actorUserId) {
+            clauses.push('actor_user_id = ?')
+            args.push(q.actorUserId)
+        }
+        return { where: clauses.join(' AND '), args }
+    }
+
+    queryAudit(q: AuditQuery): AuditRecord[] {
+        const { where, args } = this.auditWhere(q)
+        const limit = Math.min(Math.max(1, Math.trunc(q.limit ?? 25)), 2000)
+        const offset = Math.max(0, Math.trunc(q.offset ?? 0))
         return this.db
             .prepare(
-                'SELECT id, kind, detail, source, created_at FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?',
+                `SELECT id, kind, detail, source, created_at, scope, actor_user_id, subject_user_id, instance_id
+         FROM audit_log WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
             )
-            .all(Math.min(Math.max(1, Math.trunc(limit)), 2000)) as unknown as Array<{
-            id: number
-            kind: string
-            detail: string | null
-            source: string | null
-            created_at: string
-        }>
+            .all(...args, limit, offset) as unknown as AuditRecord[]
+    }
+
+    countAudit(q: Pick<AuditQuery, 'scopes' | 'subjectUserId' | 'actorUserId'>): number {
+        const { where, args } = this.auditWhere(q)
+        const row = this.db.prepare(`SELECT COUNT(*) AS c FROM audit_log WHERE ${where}`).get(...args) as { c: number }
+        return row.c
+    }
+
+    getAuditById(id: number): AuditRecord | undefined {
+        return this.db
+            .prepare(
+                `SELECT id, kind, detail, source, created_at, scope, actor_user_id, subject_user_id, instance_id
+         FROM audit_log WHERE id = ?`,
+            )
+            .get(id) as AuditRecord | undefined
+    }
+
+    /** 兼容旧调用：按时间倒序返回（含全部范围；D214 起新查询走 queryAudit/countAudit） */
+    listAudit(limit = 100): AuditRecord[] {
+        return this.db
+            .prepare(
+                `SELECT id, kind, detail, source, created_at, scope, actor_user_id, subject_user_id, instance_id
+         FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?`,
+            )
+            .all(Math.min(Math.max(1, Math.trunc(limit)), 2000)) as unknown as AuditRecord[]
+    }
+
+    // ---------- D214 云端权益缓存与 AI 预留对账台账（主库） ----------
+    saveEntitlementCache(
+        userId: string,
+        snapshot: EntitlementSnapshot,
+        fetchedAt: string,
+        instanceId: string,
+    ): void {
+        this.db
+            .prepare(
+                `INSERT INTO ops_entitlement_cache (user_id, payload, fetched_at, valid_until, instance_id)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           payload = excluded.payload, fetched_at = excluded.fetched_at,
+           valid_until = excluded.valid_until, instance_id = excluded.instance_id`,
+            )
+            .run(userId, JSON.stringify(snapshot), fetchedAt, snapshot.validUntil, instanceId)
+    }
+
+    getEntitlementCache(userId: string): EntitlementCacheRow | undefined {
+        return this.db
+            .prepare('SELECT payload, fetched_at, valid_until, instance_id FROM ops_entitlement_cache WHERE user_id = ?')
+            .get(userId) as EntitlementCacheRow | undefined
+    }
+
+    createAiReservation(input: {
+        requestId: string
+        userId: string
+        action: string
+        model: string
+        estimatedPoints: number
+        status: string
+        lastError?: string | null
+    }): boolean {
+        const ts = now()
+        return this.db
+            .prepare(
+                `INSERT INTO ops_ai_reservation
+           (request_id, user_id, action, model, estimated_points, status, created_at, updated_at, last_error)
+         VALUES (?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(request_id) DO NOTHING`,
+            )
+            .run(
+                input.requestId,
+                input.userId,
+                input.action,
+                input.model,
+                input.estimatedPoints,
+                input.status,
+                ts,
+                ts,
+                input.lastError ?? null,
+            ).changes === 1
+    }
+
+    touchAiReservation(requestId: string, expectedStatus: string, error: string | null): void {
+        this.db.prepare(
+            'UPDATE ops_ai_reservation SET updated_at = ?, last_error = ? WHERE request_id = ? AND status = ?',
+        ).run(now(), error?.slice(0, 300) ?? null, requestId, expectedStatus)
+    }
+
+    updateAiReservation(requestId: string, status: string, lastError?: string | null): void {
+        this.db
+            .prepare('UPDATE ops_ai_reservation SET status = ?, last_error = ?, updated_at = ? WHERE request_id = ?')
+            .run(status, lastError?.slice(0, 300) ?? null, now(), requestId)
+    }
+
+    getAiReservation(requestId: string): AiReservationRow | undefined {
+        return this.db.prepare('SELECT * FROM ops_ai_reservation WHERE request_id = ?').get(requestId) as
+            | AiReservationRow
+            | undefined
+    }
+
+    listPendingAiReservations(limit = 100): AiReservationRow[] {
+        return this.db
+            .prepare(
+                `SELECT * FROM ops_ai_reservation WHERE status IN ('reserving','pending','unknown','settling','releasing')
+         ORDER BY updated_at ASC LIMIT ?`,
+            )
+            .all(Math.min(Math.max(1, Math.trunc(limit)), 1000)) as unknown as AiReservationRow[]
     }
 
     // ---------- 公开站点 slug 索引（云端跨用户路由；自建恒 self） ----------

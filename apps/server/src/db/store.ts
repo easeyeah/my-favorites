@@ -23,6 +23,8 @@ import { settingsMethods } from './store/settings'
 import { navMethods, type NavItem, type NavScope, type NavScopeItem } from './store/nav'
 import { inboxMethods } from './store/inbox'
 import { searchMethods } from './store/search'
+import { analyticsMethods } from './store/analytics'
+import type { AuditMeta, AuditQuery, AuditRecord } from './registry'
 
 export * from './store/rows'
 export type { ReimportCreateInput } from './store/browser-reimport'
@@ -31,6 +33,8 @@ export type { NavItem, NavScope, NavScopeItem, NavScopeMode } from './store/nav'
 
 export class Store {
     onSnapshotQueued?: () => void
+    /** D214：当前部署实例标识（buildApp 装配时注入；用户库审计写入时带上） */
+    auditInstanceId?: string
     /**
      * D67：数据源可以是固定 Db（自建/既有测试）或解析器（云端按请求上下文取用户库）。
      * this.db 每次访问时解析——公开路由/后台无上下文时回退主库（tenancy.ts）。
@@ -57,6 +61,8 @@ export class Store {
     // ==================== M2/M3：鉴权 / 同步 / 维护 / 偏好 / 供应商 / 设置 ====================
     // ---------- 鉴权 token（D67 迁至 registry.ts——令牌是跨用户共享面，主库承载） ----------
     // ---------- 变更日志（多端同步） ----------
+    /** D214：云端装配同步准入，未提供时自建不增加查询。 */
+    assertBookmarkCapacity?: (delta: number, replace?: boolean) => void
     /** D50：变更日志落库后的进程内广播钩子（buildApp 挂 SSE 推送；异常绝不影响写入主路径） */
     onRecorded?: (ch: { entity: string; entity_id: string; op: string; device: string | null; user?: string }) => void
 
@@ -130,6 +136,8 @@ export interface Store {
         isPrivate?: boolean | 0 | 1
         /** 查重键规则版本（DEV-13；与 @mf/shared URL_KEY_RULES_VERSION 一致） */
         urlKeyVersion?: number
+        /** 仅批量操作在同一同步调用栈内已校验整批配额时提供。 */
+        batchCapacityChecked?: true
     }): BookmarkRow
     updateBookmark(id: string, fields: Partial<BookmarkRow>): void
     moveBookmark(id: string, toFolderId: string): BookmarkRow | undefined
@@ -200,7 +208,10 @@ export interface Store {
     listBookmarks(filter?: BookmarkListFilter): BookmarkRow[]
     /** D135：与 listBookmarks 同一过滤口径的 COUNT（页码分页 total；区别于统计口径 countBookmarks） */
     countBookmarksPage(filter?: BookmarkListFilter): number
-    batchMoveBookmarks(ids: string[], toFolderId: string): { moved: number; versionId: string | null }
+    batchMoveBookmarks(
+        ids: string[],
+        toFolderId: string,
+    ): { moved: number; versionId: string | null; movedIds: string[] }
     storeMoveWithinBatch(id: string, toFolderId: string): void
     resetLibraryForReimport(deviceId?: string): {
         bookmarks: number
@@ -502,10 +513,11 @@ export interface Store {
     }
     opReceipt(opId: string): unknown | null
     saveOpReceipt(opId: string, deviceId: string, result: unknown): void
-    audit(kind: string, detail: string, source?: string | null): void
-    listAudit(
-        limit?: number,
-    ): Array<{ id: number; kind: string; detail: string | null; source: string | null; created_at: string }>
+    audit(kind: string, detail: string, source?: string | null, meta?: AuditMeta): void
+    listAudit(limit?: number): AuditRecord[]
+    queryAudit(q: AuditQuery): AuditRecord[]
+    countAudit(q: Pick<AuditQuery, 'scopes' | 'subjectUserId' | 'actorUserId'>): number
+    getAuditById(id: number): AuditRecord | undefined
     pruneRetention(): {
         changes: number
         events: number
@@ -513,6 +525,14 @@ export interface Store {
         audit: number
         rejects: number
         aiUsage: number
+        analytics: {
+            events: number
+            placements: number
+            searchSessions: number
+            bookmarkOpens: number
+            anonymousClicks: number
+            rollups: number
+        }
     }
     recordAiUsage(input: {
         purpose: string
@@ -525,6 +545,13 @@ export interface Store {
         priceSource: string | null
         priceBand?: string | null
         usageMissing?: boolean
+        costSource?: string | null
+        taskKey?: string | null
+        processedItems?: number
+        outcome?: 'success' | 'timeout' | 'rejected' | 'error' | 'cache_hit' | 'rule' | 'skipped'
+        attempt?: number
+        durationMs?: number | null
+        firstOrganize?: boolean
     }): string
     aiUsageReport(range: 'today' | '7d' | '30d'): {
         summary: {
@@ -776,6 +803,8 @@ export interface Store {
     classificationReviewCandidates(limit: number): string[]
     markClassificationReviewed(bookmarkId: string): void
     clearInboxState(bookmarkId: string): void
+    /** 条目已在收纳盒内时标记 pending 并登记资料候选（D78 重新分类汇聚点） */
+    markInboxReentry(bookmarkId: string): void
     setInboxStateVersion(bookmarkId: string, versionId: string): void
     setInboxConvertVersion(bookmarkId: string, versionId: string | null): void
     countInboxRecentPlaced(): number
@@ -899,7 +928,11 @@ export interface Store {
     ): Generator<import('./store/search').SearchCandidateRow>
 }
 
-Object.assign(Store.prototype, foldersMethods, foldersSynonymMethods, bookmarksMethods, materialsMethods, sensitiveMethods, contentMethods, organizeMethods, syncMethods, privacyMethods, maintenanceMethods, settingsMethods, navMethods, inboxMethods, browserReimportMethods, searchMethods)
+/** D213：分析领域方法组签名并入 Store（与显式签名同一编译期校验） */
+export interface Store extends AnalyticsMethodsSurface {}
+type AnalyticsMethodsSurface = typeof analyticsMethods
+
+Object.assign(Store.prototype, foldersMethods, foldersSynonymMethods, bookmarksMethods, materialsMethods, sensitiveMethods, contentMethods, organizeMethods, syncMethods, privacyMethods, maintenanceMethods, settingsMethods, navMethods, inboxMethods, browserReimportMethods, searchMethods, analyticsMethods)
 
 /** 编译期校验：各领域方法组必须可赋值到 Store 对应签名（防接口与实现漂移） */
 type DomainCheck<U> = U extends { [K in keyof U]: K extends keyof Store ? Store[K] : never } ? true : never
@@ -918,3 +951,4 @@ const _check_nav: DomainCheck<typeof navMethods> = true
 const _check_inbox: DomainCheck<typeof inboxMethods> = true
 const _check_browser_reimport: DomainCheck<typeof browserReimportMethods> = true
 const _check_search: DomainCheck<typeof searchMethods> = true
+const _check_analytics: DomainCheck<typeof analyticsMethods> = true

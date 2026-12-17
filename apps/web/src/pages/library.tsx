@@ -1509,6 +1509,23 @@ export function Library() {
 
     return (
         <PageScroll>
+            {folderRoute.get('from') === 'organize-rules' && modules.ai && (
+                <section className="bg-muted/60 mb-4 space-y-2 rounded-xl p-4 text-[13px]">
+                    <h2 className="font-semibold">用新偏好预览全部书签</h2>
+                    <p>先找几条熟悉的书签，看看建议目录是否合适。应用前不会移动书签。</p>
+                    <p className="text-muted-foreground text-xs">
+                        {isMock() ? '演示预览使用示例数据。' : '生成方案可能消耗模型额度。'}
+                        新预览会替换旧的整库预览及其评估记录。
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                        <Button size="sm" disabled={activeOrganize} onClick={startPreviewLibrary}>
+                            {activeOrganize ? '整理任务进行中' : '生成新预览'}
+                        </Button>
+                        {reviewLibrary && <Button size="sm" variant="outline" onClick={() => openPreview(reviewLibrary.id)}>查看旧预览</Button>}
+                        <Button size="sm" variant="ghost" onClick={() => go('settings', undefined, 'organize-rules')}>返回整理偏好</Button>
+                    </div>
+                </section>
+            )}
             <LibraryHeader
                 viewLabel={viewLabel}
                 // 头部计数的唯一拼接点：分支只产文字，「 · 」在这里加一次（R4 复审）。
@@ -2011,7 +2028,7 @@ export function Library() {
                             {folderDeleteTarget && folderDeleteTarget.totalCount > 0
                                 ? `该目录及其子目录下的 ${folderDeleteTarget.totalCount} 条书签会一并删除，`
                                 : '该目录当前为空，'}
-                            操作不可恢复；若已开启「与浏览器收藏夹同步」，浏览器侧也会同步删除。
+                            操作不可恢复；若已开启双向同步，浏览器侧也会同步删除。
                         </DialogDescription>
                     </DialogHeader>
                     <DialogFooter>

@@ -15,6 +15,18 @@ import {
 } from '../services/organize/version-view'
 import { dispatchWebhooks } from '../services/hooks'
 import { privateVisible, type RouteContext } from './context'
+import { countBucket } from '@mf/shared'
+import { isFirstOrganizePending, markFirstOrganizeDone, recordRuleUsage } from '../services/ai-usage'
+import {
+    analyticsEventIdFor,
+    recordServerEvent,
+    trackFeatureUsed,
+    trackFolderChanged,
+    trackPlacements,
+    trackPlacementTruncated,
+    trackVersionReverted,
+    trackOperationFinished,
+} from '../services/analytics'
 
 export function mountOrganize(api: Hono, ctx: RouteContext): void {
     const { store, organize, organizeTasks } = ctx
@@ -36,11 +48,28 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
             : null
     }
 
+    // 有效方案为空时不会创建版本。用会话键去重，避免把普通问答也计作整理。
+    function recordNoMoves(sessionId: string, started: number, llm: boolean, trigger: 'manual' | 'folder') {
+        const durationMs = Math.min(86_400_000, Date.now() - started)
+        recordServerEvent(store, 'organize_completed', {
+            trigger, ok: true, durationMs, applied: '0', moved: '0', source: llm ? 'model' : 'rule',
+        }, { eventId: analyticsEventIdFor('org', sessionId) })
+        trackOperationFinished(store, 'organize', durationMs, true)
+    }
+
     api.post('/organize/sessions', async c => {
         const body = (await c.req.json().catch(() => ({}))) as { message?: string }
         if (!body.message) return c.json({ error: 'message_required' }, 400)
         const busy = organizeBusy(c)
         if (busy) return busy
+        const started = Date.now()
+        const llm = (() => {
+            try {
+                return ctx.llmFor('organize') !== null
+            } catch {
+                return false
+            }
+        })()
         try {
             const result = await organize.handleMessage(body.message)
             // F3.8 偏好记忆：只统计实际生效（applied 的 move）；冲突/跳过不计入偏好
@@ -62,9 +91,51 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
                     versionId: result.versionId,
                     applied: result.applied ?? 0,
                 })
+                const source = llm ? 'model' : 'rule'
+                const placements = (result.appliedActions ?? [])
+                    .filter(a => a.type === 'move' && a.bookmarkId && a.toFolderId)
+                    .map(a => ({
+                        bookmarkId: a.bookmarkId!,
+                        fromFolderId: a.fromFolderId ?? null,
+                        toFolderId: a.toFolderId!,
+                        versionId: result.versionId ?? null,
+                        taskKind: 'organize' as const,
+                        source,
+                    }))
+                const movedCount = placements.length
+                trackPlacements(store, result.versionId ?? null, placements)
+                if (result.versionId && movedCount === 0) {
+                    recordServerEvent(
+                        store,
+                        'organize_completed',
+                        {
+                            trigger: 'manual',
+                            ok: true,
+                            durationMs: Math.min(86_400_000, Date.now() - started),
+                            applied: countBucket(result.applied ?? 0),
+                            moved: '0',
+                            source,
+                        },
+                        { eventId: analyticsEventIdFor('org', result.versionId) },
+                    )
+                }
+                trackFeatureUsed(store, 'reorganize', 'manual')
+                trackOperationFinished(store, 'organize', Date.now() - started, true)
+                if (!llm) {
+                    recordRuleUsage(store, {
+                        purpose: 'organize',
+                        taskKey: result.versionId ?? `rule_${Date.now()}`,
+                        itemKeys: (result.appliedActions ?? []).map(a => a.bookmarkId).filter(Boolean) as string[],
+                        firstOrganize: isFirstOrganizePending(store),
+                    })
+                }
+                markFirstOrganizeDone(store)
+            } else if (result.actions?.length === 0) {
+                recordNoMoves(result.sessionId, started, llm, 'manual')
             }
             return c.json(result, 201)
         } catch (err) {
+            trackOperationFinished(store, 'organize', Date.now() - started, false, { errorCode: 'other' })
             return c.json({ error: String(err) }, 500)
         }
     })
@@ -79,6 +150,14 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
         if (!body.folderId) return c.json({ error: 'folderId_required' }, 400)
         const busy = organizeBusy(c)
         if (busy) return busy
+        const started = Date.now()
+        const llm = (() => {
+            try {
+                return ctx.llmFor('organize') !== null
+            } catch {
+                return false
+            }
+        })()
         try {
             const result = await organize.reclassifyFolder(body.folderId, {
                 includeSubfolders: body.includeSubfolders !== false,
@@ -100,9 +179,50 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
                     versionId: result.versionId,
                     applied: result.applied ?? 0,
                 })
+                const source = llm ? 'model' : 'rule'
+                const placements = (result.appliedActions ?? [])
+                    .filter(a => a.type === 'move' && a.bookmarkId && a.toFolderId)
+                    .map(a => ({
+                        bookmarkId: a.bookmarkId!,
+                        fromFolderId: a.fromFolderId ?? null,
+                        toFolderId: a.toFolderId!,
+                        versionId: result.versionId ?? null,
+                        taskKind: 'organize' as const,
+                        source,
+                    }))
+                trackPlacements(store, result.versionId ?? null, placements)
+                if (result.versionId && placements.length === 0) {
+                    recordServerEvent(
+                        store,
+                        'organize_completed',
+                        {
+                            trigger: 'folder',
+                            ok: true,
+                            durationMs: Math.min(86_400_000, Date.now() - started),
+                            applied: countBucket(result.applied ?? 0),
+                            moved: '0',
+                            source,
+                        },
+                        { eventId: analyticsEventIdFor('org', result.versionId) },
+                    )
+                }
+                trackFeatureUsed(store, 'reorganize', 'manual')
+                trackOperationFinished(store, 'organize', Date.now() - started, true)
+                if (!llm) {
+                    recordRuleUsage(store, {
+                        purpose: 'organize',
+                        taskKey: result.versionId ?? `rule_${Date.now()}`,
+                        itemKeys: (result.appliedActions ?? []).map(a => a.bookmarkId).filter(Boolean) as string[],
+                        firstOrganize: isFirstOrganizePending(store),
+                    })
+                }
+                markFirstOrganizeDone(store)
+            } else if (result.actions?.length === 0) {
+                recordNoMoves(result.sessionId, started, llm, 'folder')
             }
             return c.json(result, 201)
         } catch (err) {
+            trackOperationFinished(store, 'organize', Date.now() - started, false, { errorCode: 'other' })
             if (String(err).includes('folder_not_found')) {
                 return c.json({ error: 'folder_not_found' }, 404)
             }
@@ -163,6 +283,17 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
                 if (after.undo_status === 'failed') {
                     return c.json({ error: 'undo_failed', hint: '撤销未完成，请刷新版本历史并重新核对所选批次' }, 409)
                 }
+                trackVersionReverted(store, {
+                    originalVersionId: versionId,
+                    originalCreatedAt: version.created_at,
+                    undoVersionId: `task_${task.id}_${versionId}`,
+                    kind: version.actions.some(a => typeof (a as { meta?: string }).meta === 'string' && (a as { meta?: string }).meta!.startsWith('inbox_')) ? 'inbox' : 'organize',
+                })
+                for (const action of version.actions) {
+                    const a = action as { bookmarkId?: string }
+                    if (a.bookmarkId) trackPlacementTruncated(store, a.bookmarkId, 'version_reverted')
+                }
+                trackFeatureUsed(store, 'undo', 'manual')
                 return c.json({
                     reversed: after.undo_restored - before,
                     skipped: [],
@@ -174,8 +305,19 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
             const r = organize.rollback(versionId)
             for (const action of version.actions) {
                 const a = action as { bookmarkId?: string }
-                if (a.bookmarkId) store.revertLearningSignal(a.bookmarkId)
+                if (a.bookmarkId) {
+                    store.revertLearningSignal(a.bookmarkId)
+                    trackPlacementTruncated(store, a.bookmarkId, 'version_reverted')
+                }
             }
+            trackVersionReverted(store, {
+                originalVersionId: versionId,
+                originalCreatedAt: version.created_at,
+                undoVersionId: r.undoVersionId,
+                kind: version.actions.some(a => typeof (a as { meta?: string }).meta === 'string' && (a as { meta?: string }).meta!.startsWith('inbox_')) ? 'inbox' : 'organize',
+            })
+            if (r.removedFolders > 0) trackFolderChanged(store, 'deleted', 'auto', r.removedFolders)
+            trackFeatureUsed(store, 'undo', 'manual')
             return c.json(r)
         } catch (err) {
             if (err instanceof OrganizeTaskError) return c.json({ error: err.code, hint: err.message }, err.status)
@@ -424,7 +566,9 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
     // 应用：无参数——按已落库评估改写方案后重新入槽，走既有提交阶段（不新增写路径）；202 回任务快照
     api.post('/organize/tasks/:id/apply', c => {
         try {
-            return c.json(organizeTasks.applyReview(c.req.param('id')), 202)
+            const result = organizeTasks.applyReview(c.req.param('id'))
+            markFirstOrganizeDone(store)
+            return c.json(result, 202)
         } catch (err) {
             return taskFailure(c, err)
         }

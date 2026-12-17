@@ -72,6 +72,8 @@ export async function ensureBlockProxy(): Promise<void> {
             if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' })
             res.end(JSON.stringify({ error: 'e2e_proxy_upstream_unreachable' }))
         })
+        // 管理台关闭标签后同步断开上游 SSE，避免隔离实例退出时卡在 server.close。
+        res.once('close', () => upstream.destroy())
         req.pipe(upstream)
     }
     blockProxy = http
@@ -142,7 +144,11 @@ export async function startSecondaryServer(): Promise<void> {
     await startFixtureOnPort(SECONDARY_PORT, true)
 }
 
-async function startFixtureOnPort(port: number, auth: boolean): Promise<void> {
+export async function startCloudServer(ops: { url: string; instanceId: string; serviceToken: string }) {
+    await startFixtureOnPort(SECONDARY_PORT, false, ops)
+}
+
+async function startFixtureOnPort(port: number, auth: boolean, ops?: { url: string; instanceId: string; serviceToken: string }): Promise<void> {
     if (servers.has(port)) return
     const base = `http://127.0.0.1:${port}`
     console.log(`[fixture] startServer begin (port ${port}, auth=${auth})`)
@@ -167,6 +173,10 @@ async function startFixtureOnPort(port: number, auth: boolean): Promise<void> {
         cwd: path.resolve(__dirname, '../..'),
         env: {
             ...process.env,
+            MF_DEPLOYMENT: ops ? 'cloud' : 'selfhosted',
+            MF_OPS_BASE_URL: ops?.url,
+            MF_INSTANCE_ID: ops?.instanceId,
+            MF_OPS_SERVICE_TOKEN: ops?.serviceToken,
             DATA_DIR: dataDir,
             PORT: String(port),
             NODE_ENV: 'production',
@@ -401,9 +411,7 @@ export function stopFaultProxy(): void {
     fault.failKind = null
 }
 
-/** D81：把扩展 options 页指向 fixture 服务端（storage 直写 + reload，免 UI 添加服务流程）。
- *  时序要点：options boot IIFE（loadEntries→activate）是一条 read-modify-write 链，
- *  写入落在链中间会被 activate(旧值) 覆写——前后各等 boot 落定，且连 servers 列表一起写。 */
+/** 隔离用例预置服务地址后刷新弹窗。 */
 export async function pointExtensionTo(page: import('@playwright/test').Page, base: string): Promise<void> {
     await page.waitForTimeout(400)
     await page.evaluate(url => {
@@ -450,4 +458,58 @@ export async function seedViaApi(): Promise<{ slug: string }> {
     if (!pub.ok) throw new Error(`seed publish failed: HTTP ${pub.status}`)
     const { slug } = (await pub.json()) as { slug: string }
     return { slug }
+}
+
+/** 引擎用例预置隔离身份。真实网页登录与工具栏确认由 options-ui 覆盖。 */
+export async function attachFixtureAccount(page: import('@playwright/test').Page) {
+    const {serverUrl,token}=await page.evaluate(()=>chrome.storage.local.get(['serverUrl','token']))
+    if (token) return
+    if (![AUTH_BASE,SECONDARY_BASE,PROXY_BASE].includes(serverUrl)) throw new Error('需要隔离测试服务')
+    const res=await fetch(serverUrl+'/auth/login',{
+        method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...FIXTURE_ADMIN,label:'extension'}),
+    })
+    if(!res.ok) throw new Error('测试账号不可用')
+    const data=await res.json()
+    await page.evaluate(async({url,token})=>{
+        await chrome.storage.local.set({token,accountName:'admin',serverTokens:{[url]:token}})
+        const result=await chrome.runtime.sendMessage({type:'setup-inbox'})
+        if(result?.error) throw new Error(result.error)
+    },{url:serverUrl,token:data.token})
+    await page.reload()
+}
+
+/** D218：产品面无系统管理；E2E 仅在 MF_ENV=test 夹具下 POST /admin/users 建号 */
+export async function createAuthUser(
+    username: string,
+    password: string,
+): Promise<{ token: string; userId: string }> {
+    const adminLogin = await fetch(`${AUTH_BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...FIXTURE_ADMIN, label: 'e2e-admin' }),
+        signal: AbortSignal.timeout(5000),
+    })
+    if (!adminLogin.ok) throw new Error(`admin login failed (${adminLogin.status})`)
+    const { token: adminToken } = (await adminLogin.json()) as { token: string }
+    const created = await fetch(`${AUTH_BASE}/api/v1/admin/users`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ username, password }),
+        signal: AbortSignal.timeout(5000),
+    })
+    if (!created.ok) throw new Error(`create user failed (${created.status})`)
+    const login = await fetch(`${AUTH_BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username, password, label: 'e2e-user' }),
+        signal: AbortSignal.timeout(5000),
+    })
+    if (!login.ok) throw new Error(`user login failed (${login.status})`)
+    const { token } = (await login.json()) as { token: string }
+    const me = await fetch(`${AUTH_BASE}/api/v1/auth/me`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000),
+    })
+    const { userId } = (await me.json()) as { userId: string }
+    return { token, userId }
 }

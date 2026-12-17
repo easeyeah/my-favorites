@@ -48,7 +48,7 @@ import { cn } from '@/lib/utils'
 
 type KindFilter = '' | 'article' | 'video' | 'image'
 type MaterialAction = 'export' | 'dismiss' | 'restore' | 'recapture'
-const PAGE_SIZE = 10
+const PAGE_SIZE = 20
 /** D162 已移出弹窗内分页：规范默认每页 10 条。 */
 const DISMISSED_PAGE_SIZE = 10
 

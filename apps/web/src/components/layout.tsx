@@ -1,3 +1,4 @@
+import { BrowserBadge, useBrowserConnection } from './browser-connection'
 /**
  * 应用外壳：小而美的个人工具，不是「页面里套个 app」。
  * 顶部一条轻导航（品牌 + 横向页签 + 状态），下面是居中窄栏、随页面自然滚动——
@@ -12,6 +13,11 @@ import { CommandPalette } from '@/components/command-palette'
 import { isMock, MOCK_KEY } from '@/lib/mock'
 import { startEventStream, stopEventStream, useServerChanges } from '@/lib/events'
 import { loadModules, saveModules, type ModuleId, type ModuleState } from '@/lib/modules'
+import {
+    cachedCapabilitiesHealth,
+    cachedCapabilitiesIdentity,
+    rememberCapabilitiesIdentity,
+} from '@/lib/capabilities'
 import {
     auth,
     fetchers,
@@ -56,6 +62,7 @@ export interface Badges {
 }
 
 interface ShellState {
+    browserState?: ReturnType<typeof useBrowserConnection>
     cfg: AdminConfig
     setCfg: (c: AdminConfig) => void
     serverInfo: HealthInfo | null
@@ -99,9 +106,11 @@ export function Shell({
     setCfg: (c: AdminConfig) => void
     children: ReactNode
 }) {
+    const browserState = useBrowserConnection(cfg)
     const [route, setRoute] = useState<Route>(readRoute)
     const [serverInfo, setServerInfo] = useState<ShellState['serverInfo']>(null)
     const [currentUser, setCurrentUser] = useState<AuthIdentity | null>(null)
+    const [healthChecked,setHealthChecked] = useState(false)
     const [connected, setConnected] = useState(false)
     const [badges, setBadges] = useState<Badges>({ inbox: 0 })
     const [modules, setModulesState] = useState<ModuleState>(loadModules)
@@ -174,16 +183,29 @@ export function Shell({
     }, [cfg])
 
     useEffect(() => {
+        // D214：先取同连接能力缓存，再实时刷新；切换服务/账号时缓存 key 变化不会沿用旧服务
+        const cached = cachedCapabilitiesHealth(cfg.serverUrl)
+        if (cached) {
+            setHealthChecked(true)
+            setServerInfo(cached)
+            setConnected(Boolean(cached.ok))
+        }
         probeHealth(cfg.serverUrl).then(info => {
+            setHealthChecked(true)
             setServerInfo(info)
             setConnected(Boolean(info?.ok))
         })
     }, [cfg.serverUrl])
     useEffect(() => {
         let active = true
+        // 先切到新连接对应的缓存（或空），避免切换账号瞬间沿用旧能力
+        setCurrentUser(cachedCapabilitiesIdentity(cfg))
         auth.me(cfg)
             .then(me => {
-                if (active) setCurrentUser(me)
+                if (active) {
+                    setCurrentUser(me)
+                    rememberCapabilitiesIdentity(cfg, me)
+                }
             })
             .catch(() => {
                 if (active) setCurrentUser(null)
@@ -239,7 +261,7 @@ export function Shell({
     return (
         <RouteContext.Provider value={{ ...route, go }}>
             <ShellContext.Provider
-                value={{ cfg, setCfg, serverInfo, currentUser, connected, badges, refreshBadges, modules, setModules }}
+                value={{ cfg, setCfg, browserState, serverInfo, currentUser, connected, badges, refreshBadges, modules, setModules }}
             >
                 <div className="min-h-screen">
                     {/* 顶部轻导航：logo 在上，导航在下 */}
@@ -258,18 +280,11 @@ export function Shell({
                                         </span>
                                     )}
                                 </div>
-                                <span
-                                    className="text-muted-foreground hidden items-center gap-1.5 text-[11px] sm:flex"
-                                    title={serverInfo ? `v${serverInfo.version}` : undefined}
-                                >
-                                    <span
-                                        className={cn(
-                                            'size-1.5 rounded-full',
-                                            connected ? 'bg-emerald-500' : 'bg-red-400',
-                                        )}
-                                    />
-                                    {connected ? '已连接' : '未连接'}
-                                </span>
+                                <div className="flex items-center gap-2">
+                                    {!connected && healthChecked && <span className="text-xs text-red-600">服务离线</span>}
+                                    {cfg.token && !mock && <BrowserBadge state={browserState}/>}
+                                    {currentUser?.username && <button title="账号与安全" onClick={()=>go('settings',{},'account')} className="hidden max-w-32 truncate text-xs text-muted-foreground sm:block">{currentUser.username}</button>}
+                                </div>
                             </div>
                             {/* V2 复审：页签独立横向滚动，「设置」常驻不被挤出——窄屏不再需要横滚整条导航找设置；
                                 窄屏保留全局搜索图标 */}

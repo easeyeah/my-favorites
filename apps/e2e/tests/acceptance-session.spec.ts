@@ -1,3 +1,4 @@
+import { attachFixtureAccount } from './fixtures'
 /**
  * D70–D72 会话功能验收走查：按真实用户操作路径在真浏览器里全链路自测。
  * 覆盖：统一登录/登出闭环、注册隔离、多实例同一界面、扩展服务卡两态、
@@ -97,16 +98,30 @@ test.describe('A. Web 管理台统一登录/登出闭环', () => {
         await browser.close()
     })
 
-    test('A5 注册新用户 → 数据隔离（0 书签）+ 改密码闭环', async () => {
+    test('A5 自建无公开注册；管理员建号 → 新用户登录数据隔离（0 书签）+ 改密码闭环', async () => {
         const browser = await chromium.launch({ channel: 'msedge', headless: true })
         const p = await browser.newPage({ viewport: { width: 1280, height: 860 } })
+        // D214：自建公开注册取消，由管理员建号
+        const username = `accept-${Date.now() % 100000}`
+        const adminLogin = await fetch(`${SELF}/auth/login`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username: 'admin', password: '123456', label: 'e2e' }),
+        })
+        const { token: adminToken } = (await adminLogin.json()) as { token: string }
+        const created = await fetch(`${SELF}/api/v1/admin/users`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+            body: JSON.stringify({ username, password: 'accept-pass-1' }),
+        })
+        expect(created.status).toBe(201)
         await p.goto(`${SELF}/`)
         await p.waitForTimeout(900)
-        await p.getByText('没有账号？注册一个').click()
-        await p.getByPlaceholder('alice').fill(`accept-${Date.now() % 100000}`)
-        await p.locator('input[type="password"]').nth(0).fill('accept-pass-1')
-        await p.locator('input[type="password"]').nth(1).fill('accept-pass-1')
-        await p.getByRole('button', { name: '注册并登录' }).click()
+        expect(await p.textContent('body')).toContain('自建实例不开放公开注册')
+        expect(await p.getByText('没有账号？注册一个').count()).toBe(0)
+        await p.getByPlaceholder('alice').fill(username)
+        await p.locator('input[type="password"]').fill('accept-pass-1')
+        await p.getByRole('button', { name: '登录', exact: true }).click()
         await p.waitForTimeout(1800)
         const m = (await p.textContent('body')).match(/([\d,]+)\s*条书签/)
         expect(m?.[1]?.replace(/,/g, '')).toBe('0') // 新用户数据隔离：0 条
@@ -134,7 +149,7 @@ test.describe('A. Web 管理台统一登录/登出闭环', () => {
 })
 
 test.describe('B. 第二实例使用完全相同的登录界面（3100）', () => {
-    test('B1 地址 + 用户名密码 + 注册入口与主实例一致，admin 可登录', async () => {
+    test('B1 地址 + 用户名密码 + 自建无公开注册与主实例一致，admin 可登录', async () => {
         const browser = await chromium.launch({ channel: 'msedge', headless: true })
         const p = await browser.newPage({ viewport: { width: 1280, height: 860 } })
         await p.goto(`${SECONDARY}/`)
@@ -142,8 +157,9 @@ test.describe('B. 第二实例使用完全相同的登录界面（3100）', () =
         expect(await p.locator('select').count()).toBe(0)
         await expect(p.locator('#login-server-url')).toBeVisible()
         await expect(p.locator('#login-username')).toBeVisible()
-        expect(await p.textContent('body')).toContain('自建与官方云使用同一套账号')
-        expect(await p.textContent('body')).toContain('没有账号？注册一个')
+        expect(await p.textContent('body')).toContain('各服务的账号和书签相互独立')
+        expect(await p.textContent('body')).toContain('自建实例不开放公开注册')
+        expect(await p.getByText('没有账号？注册一个').count()).toBe(0)
         await p.getByPlaceholder('alice').fill('admin')
         await p.locator('input[type="password"]').fill('123456')
         await p.getByRole('button', { name: '登录', exact: true }).click()
@@ -161,23 +177,19 @@ test.describe('C. 扩展收纳盒全链路（真实浏览器书签树）', () =>
         test.setTimeout(180_000)
         const { ctx, extId } = await launchExt()
         const page = await ctx.newPage()
-        await page.goto(`chrome-extension://${extId}/options.html`)
+        await page.goto(`chrome-extension://${extId}/popup.html`)
         await page.waitForLoadState()
         await pointExtensionTo(page, SELF)
         await page.waitForTimeout(800)
 
         // C1 登录（未登录表单可见）→ 已登录态表单收起
-        await expect(page.locator('#acct-out')).toBeVisible()
-        await page.getByPlaceholder('alice').fill('admin')
-        await page.locator('#cloud-pw').fill('123456')
-        await page.locator('#cloud-login').click()
+        await expect(page.getByText('连接你的书签库')).toBeVisible()
+        await attachFixtureAccount(page)
         await page.waitForTimeout(1500)
-        await expect(page.locator('#acct-in')).toBeVisible()
-        await expect(page.locator('#acct-out')).toBeHidden()
-        expect(await page.textContent('#acct-name')).toContain('admin')
+        await expect(page.getByLabel('管理插件连接')).toBeVisible()
+        await expect(page.getByLabel('管理插件连接')).toContainText('admin')
 
         // 建收纳盒
-        await page.getByRole('button', { name: '创建收纳盒' }).click()
         await page.waitForTimeout(800)
         const inboxId = await page.evaluate(
             () =>
@@ -314,19 +326,13 @@ test.describe('C. 扩展收纳盒全链路（真实浏览器书签树）', () =>
         test.setTimeout(120_000)
         const { ctx, extId } = await launchExt()
         const page = await ctx.newPage()
-        await page.goto(`chrome-extension://${extId}/options.html`)
+        await page.goto(`chrome-extension://${extId}/popup.html`)
         await page.waitForLoadState()
         await pointExtensionTo(page, SELF)
         await page.waitForTimeout(700)
         // 确保登录态（上一用例的持久上下文是独立的，这里重新登录）
-        await page.getByPlaceholder('alice').fill('admin')
-        await page.locator('#cloud-pw').fill('123456')
-        await page.locator('#cloud-login').click()
+        await attachFixtureAccount(page)
         await page.waitForTimeout(1500)
-        await page
-            .getByRole('button', { name: '创建收纳盒' })
-            .click()
-            .catch(() => undefined)
         await page.waitForTimeout(800)
         const inboxId = await page.evaluate(
             () =>
@@ -389,33 +395,28 @@ test.describe('D. 扩展服务卡交互', () => {
         test.setTimeout(120_000)
         const { ctx, extId } = await launchExt()
         const page = await ctx.newPage()
-        await page.goto(`chrome-extension://${extId}/options.html`)
+        await page.goto(`chrome-extension://${extId}/popup.html`)
         await page.waitForLoadState()
         await pointExtensionTo(page, SELF)
         await page.waitForTimeout(700)
-        // 登录（保证干净起点）
-        if (await page.locator('#acct-out').isVisible()) {
-            await page.getByPlaceholder('alice').fill('admin')
-            await page.locator('#cloud-pw').fill('123456')
-            await page.locator('#cloud-login').click()
-            await page.waitForTimeout(1200)
-        }
-        // D1 ＋添加 3100（同形态第二实例，探测连通即添加）
-        await page.locator('#add-toggle').click()
-        await page.locator('#add-url').fill(SECONDARY)
-        await page.locator('#add-label').fill('验收·第二实例')
-        await page.locator('#add-save').click()
-        await page.waitForTimeout(1500)
-        const opts = await page.locator('#server-select option').allTextContents()
-        expect(opts.some(t => t.includes('验收·第二实例'))).toBe(true)
-        // D2 🗑 删除该服务（确认弹窗接受）
-        page.once('dialog', d => d.accept())
-        await page.locator('#server-select').selectOption({ label: '验收·第二实例' })
-        await page.waitForTimeout(400)
-        await page.locator('#server-remove').click()
-        await page.waitForTimeout(600)
-        const opts2 = await page.locator('#server-select option').allTextContents()
-        expect(opts2.every(t => !t.includes('验收·第二实例'))).toBe(true)
+        await attachFixtureAccount(page)
+        await page.evaluate(()=>chrome.storage.local.set({favoritesSync:true}))
+        await page.getByLabel('管理插件连接').click()
+        await page.getByText('切换服务').click()
+        await page.getByLabel('服务地址',{exact:true}).fill(SECONDARY)
+        const next=ctx.waitForEvent('page')
+        await page.getByText('保存并前往管理台').click()
+        await (await next).waitForURL(SECONDARY+'/#settings/browser?pair=1')
+        const menu=await ctx.newPage()
+        await menu.goto(`chrome-extension://${extId}/popup.html`)
+        expect(await menu.evaluate(()=>chrome.storage.local.get(['serverUrl','token','favoritesSync']))).toEqual({
+            serverUrl:SECONDARY,token:'',favoritesSync:false,
+        })
+        await menu.getByText('自建服务地址').click()
+        await menu.getByText('移除地址').click()
+        await menu.getByText('确认移除').click()
+        await expect(menu.getByText('已移除服务地址')).toBeVisible()
+        await expect(menu.getByLabel('已保存的服务').locator('option')).toHaveCount(2)
         await ctx.close()
     })
 })

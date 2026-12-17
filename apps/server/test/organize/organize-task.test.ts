@@ -18,6 +18,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LlmClient } from '@mf/ai/llm-client'
 import { makeEnv, type TestEnv } from '../test-env'
+import { MockOps } from '../deployment/mock-ops'
 import {
     OrganizeTaskService,
     PLAN_LLM_TIMEOUT_MS,
@@ -1937,7 +1938,7 @@ describe('D92 恢复与隔离', () => {
             })
             return ((await res.json()) as { token: string }).token
         }
-        env = makeEnv(null)
+        env = makeEnv(null, false, { deploymentKind: 'cloud', opsClient: new MockOps() })
         const alice = await register('alice-d92')
         const bob = await register('bob-d92')
         const asAlice = { authorization: `Bearer ${alice}` }
@@ -2761,4 +2762,24 @@ describe('D125 整理大类体系（顶层大类 > 子目录）', () => {
         expect(countIn(dbFolder!.id)).toBe(12)
         expect(countIn(acFolder!.id)).toBe(10)
     })
+})
+
+it('D194 整库预览仅复用同规则主题，修改或删除规则后重新判断，不移动书签', async () => {
+    const { client, calls } = scriptedLlm()
+    env = makeEnv(client)
+    expect(await getJson('/settings/prefs?planning=1')).toMatchObject({ planningModelConfigured: true })
+    await ingest([{ url: 'https://course.example.com', title: '[site:编程] 编程课程', folderPath: ['学习'] }])
+    const before = await bookmarks()
+    for (const [i, rules] of [['课程放学习'], ['课程放学习'], ['课程放开发'], []].entries()) {
+        env.store.setOrganizeRules(rules)
+        const response = await post('/organize/tasks', { scope: 'library', preview: true, requestId: 'rules-' + i })
+        expect(response.status).toBe(202)
+        await waitIdle()
+    }
+    const topics = calls.filter(c => c.kind === 'topics')
+    expect(topics).toHaveLength(3)
+    expect(topics[0]!.system).toContain('课程放学习')
+    expect(topics[1]!.system).toContain('课程放开发')
+    expect(topics[2]!.system).not.toContain('课程放')
+    expect(await bookmarks()).toEqual(before)
 })

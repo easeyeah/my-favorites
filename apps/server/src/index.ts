@@ -4,8 +4,13 @@
  */
 import { serve } from '@hono/node-server'
 import path from 'node:path'
+import { existsSync, statSync } from 'node:fs'
 import { buildApp, type LlmFor } from './app'
 import { openDb } from './db/connection'
+import { parseDeploymentConfig, type DeploymentConfig } from './deployment/config'
+import { ensureDeploymentIdentity } from './deployment/identity'
+import { createRuntimeDeployment, type RuntimeDeployment } from './deployment/runtime'
+import { createOfficialAiBilling } from './deployment/ai-billing'
 import { Store } from './db/store'
 import { Registry } from './db/registry'
 import { UserDbManager, currentUserId, runAsUser } from './db/tenancy'
@@ -28,39 +33,80 @@ import {
     startLearningJob,
     startFolderSynonymPatrol,
     startSnapshotTextIndex,
+    startAnalyticsJob,
 } from './jobs/scheduler'
 import { LinkCheckTaskService } from './services/maintenance/links-task'
 import { backfillMaterials, sweepOrphanCovers, makeCoverExistsAnywhere } from './services/materials/materials'
 import { LlmClient, llmFromEnv, type LlmPurpose } from '@mf/ai/llm-client'
 import { EmbedProtoService, createEmbedFn, embedConfigFromEnv } from './services/embedding/embed-proto'
 import { initAiPricing } from './services/ai-pricing'
-import { recordLlmUsageEvent } from './services/ai-usage'
+import { recordLlmAttemptEvent } from './services/ai-usage'
 
 const dataDir = process.env.DATA_DIR ?? path.join(process.cwd(), 'data')
 initAiPricing(dataDir)
 
+// D214：部署配置在启动时解析；未知值或官方云配置缺失一律拒绝启动
+let deploymentConfig: DeploymentConfig
+try {
+    deploymentConfig = parseDeploymentConfig(process.env)
+} catch (err) {
+    console.error(`[deployment] ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(1)
+}
+
 // D68 统一装配：一切部署同一套——用户名登录 + 多用户隔离（owner 'self' 恒主库，
-// 其余用户各自 SQLite 文件）；DEPLOY_MODE 分叉退役（env 仍被接受但不再改变行为）。
+// 其余用户各自 SQLite 文件）；DEPLOY_MODE 分叉退役。D214 以数据卷固化部署身份。
+const dbFile = path.join(dataDir, 'my-favorites.db')
+const existingDataVolume = existsSync(dbFile) && statSync(dbFile).size > 0
 const mainDb = openDb(dataDir)
 const userDbs = new UserDbManager(dataDir, mainDb)
 const store = new Store(() => userDbs.dbFor(currentUserId()))
 const registry = new Registry(mainDb)
-registry.ensureOwnerAccount(process.env.ADMIN_PASSWORD)
+let runtimeDeployment: RuntimeDeployment
+try {
+    const identity = ensureDeploymentIdentity(registry, deploymentConfig, { existingDataVolume })
+    runtimeDeployment = createRuntimeDeployment(deploymentConfig, identity, registry)
+} catch (err) {
+    console.error(`[deployment] ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(1)
+}
+if (runtimeDeployment.kind === 'selfhosted') registry.ensureOwnerAccount(process.env.ADMIN_PASSWORD)
+console.log(
+    `[deployment] kind=${runtimeDeployment.kind} instance=${runtimeDeployment.instanceId}`,
+)
 // D151：不能等首次 HTTP 才释放遗留 committing；必须早于任何服务恢复、后台写者和一次性资料回灌。
 recoverBrowserReimportsAtStartup(store, registry, dataDir)
 userDbs.startReaper() // D67：闲置用户库连接回收（打开句柄数 ≈ 活跃用户数，非注册用户数）
+if (runtimeDeployment.kind === 'cloud') {
+    // D214：启动时对账遗留的官方 AI 预留（结果不明 → 对账收敛）
+    const reconcile = () => void runtimeDeployment.entitlements.reconcilePending().catch(err => {
+        console.error('[deployment] AI 预留对账失败', err)
+    })
+    reconcile()
+    const t = setInterval(reconcile, 10 * 60_000)
+    if (typeof t.unref === 'function') t.unref()
+}
 
 // LLM 解析顺序（技术方案 §6.1）：供应商配置（BYOK）→ 环境变量 → null。
 // enabledProviderConfigs 经请求上下文解析——云端取当前用户的 BYOK，自建主库不变。
 const envLlm = llmFromEnv()
-/** D192：带用量回调的客户端（purpose 写入报表） */
-const clientFor = (purpose: LlmPurpose, baseUrl: string, apiKey: string | null, model: string) =>
+/** D192：带用量回调的客户端（purpose 写入报表）；D214 官方模型路径挂载预留/结算钩子 */
+const clientFor = (
+    purpose: LlmPurpose,
+    baseUrl: string,
+    apiKey: string | null,
+    model: string,
+    official = false,
+) =>
     new LlmClient({
         baseUrl,
         apiKey,
         model,
         purpose,
-        onUsage: e => recordLlmUsageEvent(store, e),
+        onAttempt: e => recordLlmAttemptEvent(store, e),
+        ...(official && runtimeDeployment.kind === 'cloud'
+            ? { billing: createOfficialAiBilling(runtimeDeployment.entitlements, purpose) }
+            : {}),
     })
 
 const llmFor: LlmFor = purpose => {
@@ -70,16 +116,17 @@ const llmFor: LlmFor = purpose => {
     for (const c of store.enabledProviderConfigs()) {
         const model = c.purpose_models[purpose]
         if (model) {
+            // 个人自备模型（BYOK）不消耗官方点数
             return clientFor(purpose, c.base_url, c.api_key, model)
         }
     }
     if (purpose === 'embedding') {
         const model = process.env.LLM_EMBEDDING_MODEL
         if (!model || !envLlm) return null
-        return clientFor('embedding', envLlm.baseUrl, process.env.LLM_API_KEY ?? null, model)
+        return clientFor('embedding', envLlm.baseUrl, process.env.LLM_API_KEY ?? null, model, true)
     }
     if (!envLlm) return null
-    return clientFor(purpose, envLlm.baseUrl, process.env.LLM_API_KEY ?? null, envLlm.model)
+    return clientFor(purpose, envLlm.baseUrl, process.env.LLM_API_KEY ?? null, envLlm.model, true)
 }
 
 const embedCfg = embedConfigFromEnv() // D97：独立 EMBED_BASE_URL/MODEL/KEY；未配置整层静默跳过
@@ -87,16 +134,15 @@ const embedProto = new EmbedProtoService(
     store,
     embedCfg
         ? createEmbedFn(embedCfg, {
-              onUsage: e =>
-                  recordLlmUsageEvent(store, {
+              onAttempt: e =>
+                  recordLlmAttemptEvent(store, {
                       model: e.model,
                       kind: 'embeddings',
                       purpose: 'embedding',
-                      promptTokens: e.promptTokens,
-                      completionTokens: e.completionTokens,
-                      totalTokens: e.totalTokens,
-                      usageMissing: e.usageMissing,
                       baseUrl: embedCfg.baseUrl,
+                      outcome: e.outcome,
+                      durationMs: e.durationMs,
+                      ...(e.usage ? { usage: e.usage } : {}),
                   }),
           })
         : null,
@@ -129,6 +175,7 @@ const app = buildApp({
     adminPassword: process.env.ADMIN_PASSWORD,
     registry,
     userDbs,
+    deployment: runtimeDeployment,
 })
 
 // D92：启动即恢复中断的整理任务/撤销（任务真相在库里，进程重启不丢），之后每分钟巡检失联 worker
@@ -157,6 +204,11 @@ startEmbeddingProtoSweep(embedProto, registry) // D97：嵌入补扫+原型重�
 startLearningJob(store, registry) // D129：逐用户夜间私有分类训练与候选发现
 startFolderSynonymPatrol(store, registry) // D156：目录同义体检涓流（零出站，建议由用户拍板合并）
 startSnapshotTextIndex(store, registry) // D175：快照正文索引涓流（查询不读文件）
+startAnalyticsJob(store, registry, {
+    ops: runtimeDeployment.ops,
+    instanceId: runtimeDeployment.instanceId,
+    dataDir,
+}) // D213/D217：日汇总；云端再推运营聚合
 // D127：每日全实例备份（VACUUM INTO + gzip + integrity_check + 7 天轮转），启动补跑
 startBackupJob({ dataDir, userIds: () => registry.listUserIds(), dbFor: uid => userDbs.dbFor(uid) })
 

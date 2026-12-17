@@ -5,8 +5,10 @@ export default defineConfig({
     modules: ['@wxt-dev/module-react'],
     vite: () => ({ plugins: [tailwindcss()] }),
     manifest: {
+        // 自建服务地址由用户指定。admin-link 复核当前 origin、根页、顶层标签与单次授权。
+        externally_connectable: { matches: ['http://*/*', 'https://*/*'] },
         name: 'my-favorites',
-        description: 'AI 整理书签，生成你的个人导航主页',
+        description: '收藏、整理、搜索和同步书签，支持 AI 辅助分类',
         // 品牌图标：透明底 + 图形撑满（母版 assets/brand/svg/icon-extension-transparent.svg，2026-11-20 用户反馈改造：白底方块不融合、图形小一圈）
         icons: {
             '16': '/icon/16.png',

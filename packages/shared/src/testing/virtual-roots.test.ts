@@ -11,7 +11,9 @@ describe('D55 书签树虚拟顶层（浏览器平台差异回归锁）', () => 
             '其他书签',
             '其他收藏夹',
             'Bookmarks Bar',
+            'Bookmarks bar', // Chrome 英文小写 b
             'Favorites Bar',
+            'Favorites bar', // Edge 英文实测大小写
             'Favorites',
             'Links',
             'Other bookmarks',
@@ -20,6 +22,12 @@ describe('D55 书签树虚拟顶层（浏览器平台差异回归锁）', () => 
         ]) {
             expect(isVirtualBookmarkRootTitle(t, 0)).toBe(true)
         }
+    })
+
+    it('标准根 id 优先于标题：classifyBookmarkRoot 不依赖大小写', () => {
+        expect(classifyBookmarkRoot({ id: '1', title: 'Favorites bar' })).toBe('bar')
+        expect(classifyBookmarkRoot({ title: 'Favorites bar' })).toBe('bar')
+        expect(classifyBookmarkRoot({ title: 'bookmarks bar' })).toBe('bar')
     })
 
     it('仅第一层按标题判定：真实层级允许同名文件夹（「开发」「未整理」等是合法业务目录）', () => {

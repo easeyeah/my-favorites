@@ -5,6 +5,7 @@ import { matchCategoryFolderGlobally } from '@mf/shared'
 import { enqueueMirrorMoves } from '../organize/organize'
 import { bookmarkGate } from '../sensitive/sensitive'
 import type { Pipeline } from '../pipeline'
+import { runWithAiCall, runWithAiTask } from '../ai-usage'
 
 /** D77：分类自检移动阈值——比归位更保守，只移入现有目录永不新建 */
 const REVIEW_MOVE_CONFIDENCE = 0.85
@@ -34,7 +35,12 @@ export const reviewMethods = {
         const revBefore = bm.content_revision ?? 1
         let out: { category?: string; confidence?: number; purpose?: unknown }
         try {
-            out = await llm.chatJson<{ category?: string; confidence?: number; purpose?: unknown }>([
+            out = await runWithAiTask(
+                this.store,
+                { taskKey: `review_${bookmarkId}`, purpose: 'review', itemKeys: [bookmarkId], firstOrganize: false },
+                () =>
+                    runWithAiCall(() =>
+                        llm.chatJson<{ category?: string; confidence?: number; purpose?: unknown }>([
                 {
                     role: 'system',
                     content:
@@ -54,7 +60,9 @@ export const reviewMethods = {
                         tags: tags || undefined,
                     }),
                 },
-            ])
+            ]),
+                    ),
+            )
         } catch (err) {
             console.warn('[placement-review] llm failed:', String(err).slice(0, 120))
             return 'failed'

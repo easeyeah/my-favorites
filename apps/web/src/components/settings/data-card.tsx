@@ -1,6 +1,15 @@
+import { BrowserCard } from './browser-card'
 import { useState } from 'react'
 import { Download, FileUp, Upload } from 'lucide-react'
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+    Dialog,
+    DialogClose,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog'
 import { Btn, downloadBlob, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
 import { SectionTitle } from '@/components/settings/section-title'
@@ -102,7 +111,29 @@ export function DataCard() {
     return (
         <div className="text-sm">
             <StorageCard />
-            <div aria-hidden className="border-border/50 my-7 border-t" />
+            <BrowserCard
+                fileImport={
+                    <Btn onClick={() => setImportOpen(true)}>
+                        <Upload /> 导入 JSON 或 HTML…
+                    </Btn>
+                }
+                restore={
+                    <label className="focus-within:ring-2 focus-within:ring-primary hover:bg-accent/40 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors">
+                        <FileUp className="size-4" /> 从备份恢复（清空后重建）
+                        <input
+                            type="file"
+                            accept=".json,application/json"
+                            className="sr-only"
+                            onChange={e => {
+                                const f = e.target.files?.[0]
+                                e.target.value = ''
+                                if (f) void restoreFromBackup(f)
+                            }}
+                        />
+                    </label>
+                }
+            />
+            <div aria-hidden className="bg-muted my-6 h-px" />
             <div>
                 <SectionTitle>导出</SectionTitle>
                 <div className="flex flex-wrap gap-2">
@@ -116,31 +147,6 @@ export function DataCard() {
                 <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
                     JSON 导出当前账号的结构化内容（含私密，不含凭据与快照/封面二进制附件）；Netscape HTML
                     可直接导入任何浏览器。
-                </p>
-            </div>
-            <div aria-hidden className="border-border/50 my-7 border-t" />
-            <div>
-                <SectionTitle>导入</SectionTitle>
-                <div className="flex flex-wrap gap-2">
-                    <Btn onClick={() => setImportOpen(true)}>
-                        <Upload /> 导入书签…
-                    </Btn>
-                    <label className="hover:bg-accent/40 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors">
-                        <FileUp className="size-4" /> 从备份恢复（清空后重建）
-                        <input
-                            type="file"
-                            accept=".json,application/json"
-                            className="hidden"
-                            onChange={e => {
-                                const f = e.target.files?.[0]
-                                e.target.value = ''
-                                if (f) void restoreFromBackup(f)
-                            }}
-                        />
-                    </label>
-                </div>
-                <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
-                    「导入」按 URL 去重、直接并入现有库（不进收纳盒）；「从备份恢复」先清空再按 JSON 备份整体重建——用于纠正误操作 / 重复数据。破坏性操作，请先关闭双向同步。
                 </p>
             </div>
             <ImportDialog open={importOpen} onOpenChange={setImportOpen} onJson={importJson} onHtml={importHtml} />
@@ -241,4 +247,3 @@ function ImportDialog({
 }
 
 // ---------- 操作日志（D58：审计只读视图，服务端保留最近 1000 条） ----------
-

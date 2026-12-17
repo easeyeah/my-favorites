@@ -1,45 +1,26 @@
 /**
- * 返工 F1/F2：新标签页账号切换与改词回车竞态（隔离扩展 + 拦截响应复现）。
+ * 返工 F1/F2：新标签页账号切换与改词回车竞态（隔离网页 + 拦截响应复现）。
  */
 import { expect, test, chromium } from '@playwright/test'
-import { BASE, EXTENSION_PATH, startServer, stopServer, withStrayBlock } from './fixtures'
+import { BASE, startServer, stopServer, withStrayBlock } from './fixtures'
 
 test.beforeAll(async () => {
     await startServer()
 })
 test.afterAll(() => stopServer())
 
-async function launchExt() {
-    const ctx = await chromium.launchPersistentContext(
-        '',
-        withStrayBlock({
-            channel: 'msedge',
-            headless: true,
-            args: [`--disable-extensions-except=${EXTENSION_PATH}`, `--load-extension=${EXTENSION_PATH}`],
-        }),
-    )
-    const sw =
-        ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker', { timeout: 20_000 }).catch(() => null))
-    let extId = sw?.url().match(/chrome-extension:\/\/([^/]+)/)?.[1] ?? ''
-    if (!extId) {
-        for (const w of ctx.serviceWorkers()) {
-            const m = w.url().match(/chrome-extension:\/\/([^/]+)/)
-            if (m) extId = m[1]!
-        }
-    }
-    expect(extId).toBeTruthy()
+async function launchStart() {
+    const ctx = await chromium.launchPersistentContext('', withStrayBlock({ channel: 'msedge', headless: true }))
     const page = await ctx.newPage()
-    await page.goto(`chrome-extension://${extId}/newtab.html`)
-    await page.evaluate(async base => {
-        await chrome.storage.local.set({ serverUrl: base, token: '' })
-    }, BASE)
-    await page.reload()
-    return { ctx, page, extId }
+    await page.goto(BASE + '/newtab.html')
+    const account = await ctx.newPage()
+    await account.goto(BASE + '/brand/mark-color.svg')
+    return { ctx, page, account }
 }
 
 test('F1：挂起甲的 top 后切乙，甲晚到响应不得覆盖乙', async () => {
     test.setTimeout(60_000)
-    const { ctx, page } = await launchExt()
+    const { ctx, page, account } = await launchStart()
 
     let releaseAlpha: (() => void) | null = null
     const alphaGate = new Promise<void>(r => {
@@ -87,15 +68,11 @@ test('F1：挂起甲的 top 后切乙，甲晚到响应不得覆盖乙', async (
         })
     })
 
-    await page.evaluate(async () => {
-        await chrome.storage.local.set({ token: 'token-alpha' })
-    })
+    await account.evaluate(() => localStorage.setItem('mf-admin-token', 'token-alpha'))
     await page.reload()
     await page.waitForTimeout(300)
 
-    await page.evaluate(async () => {
-        await chrome.storage.local.set({ token: 'token-beta' })
-    })
+    await account.evaluate(() => localStorage.setItem('mf-admin-token', 'token-beta'))
     await page.waitForTimeout(400)
     releaseAlpha?.()
     await page.waitForTimeout(500)
@@ -108,7 +85,7 @@ test('F1：挂起甲的 top 后切乙，甲晚到响应不得覆盖乙', async (
 
 test('F2：搜 Old 后立刻改 New 回车，不得请求 Old 的 bookmark 复核', async () => {
     test.setTimeout(60_000)
-    const { ctx, page } = await launchExt()
+    const { ctx, page } = await launchStart()
 
     await page.route('**/api/v1/search/unified**', async route => {
         const u = new URL(route.request().url())
@@ -167,7 +144,7 @@ test('F2：搜 Old 后立刻改 New 回车，不得请求 Old 的 bookmark 复�
 
 for (const scenario of ['switch', 'change', 'double'] as const) {
     test('打开前复核 ' + scenario, async () => {
-        const { ctx, page } = await launchExt()
+        const { ctx, page, account } = await launchStart()
         let release!: () => void
         const gate = new Promise<void>(r => (release = r))
         try {
@@ -207,7 +184,7 @@ for (const scenario of ['switch', 'change', 'double'] as const) {
             await input.press('Enter')
             await expect.poll(() => resolves).toBe(1)
             if (scenario === 'switch') {
-                await page.evaluate(() => chrome.storage.local.set({ token: 'synthetic-b' }))
+                await account.evaluate(() => localStorage.setItem('mf-admin-token', 'synthetic-b'))
                 await expect(input).toHaveValue('')
             }
             if (scenario === 'double') await input.press('Enter')
@@ -230,7 +207,7 @@ for (const scenario of ['switch', 'change', 'double'] as const) {
 }
 
 test('新标签页按身份直达同名目录、资料和指定版本快照', async ({ request }) => {
-    const { ctx, page } = await launchExt()
+    const { ctx, page } = await launchStart()
     try {
         const post = async (path: string, data: unknown) => {
             const response = await request.post(BASE + '/api/v1/' + path, { data })
@@ -280,8 +257,10 @@ test('新标签页按身份直达同名目录、资料和指定版本快照', as
         }
         await expect.poll(async () => (await search('EarlierVersion'))?.primary.type).toBe('snapshot')
         const snap = (await search('EarlierVersion')).primary
+        const view = page.waitForResponse('**/snapshots/' + snap.id + '/view')
         const viewer = await open('EarlierVersion')
-        await expect(viewer).toHaveURL(new RegExp('snapshotId=' + snap.id))
+        expect((await view).ok()).toBeTruthy()
+        await expect(viewer.locator('iframe')).toHaveAttribute('sandbox', '')
         await expect(viewer.frameLocator('iframe').locator('body')).toContainText('EarlierVersion')
     } finally {
         await ctx.close()

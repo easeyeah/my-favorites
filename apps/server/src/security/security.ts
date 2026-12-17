@@ -162,7 +162,15 @@ export function registrationUserCap(): number {
 /**
  * A4-1 挂载（D68 统一）：env 密码/生产语义 → 令牌门槛；dev 开放模式 → 有令牌建上下文、无令牌匿名（self 主库）。
  */
-export function mountSecurity(app: Hono, registry: Registry, adminPassword: string | undefined): void {
+export function mountSecurity(
+    app: Hono,
+    registry: Registry,
+    adminPassword: string | undefined,
+    deployment?: { kind: 'selfhosted' | 'cloud' },
+): void {
+    // D214：官方云没有首启提权面/dev 匿名放行——一律严格令牌门槛（仅根级登录注册公开）
+    if (deployment?.kind === 'cloud') return mountTokenAuth(app, registry)
+
     // 场景一：环境变量密码（开发/既有部署兼容）→ 严格令牌门槛
     if (authEnabled(adminPassword)) return mountTokenAuth(app, registry)
 

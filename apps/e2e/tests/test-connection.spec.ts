@@ -35,7 +35,7 @@ test.afterAll(async () => {
     } catch {}
 })
 
-test('options 测试连接：localhost 失败时自动回退 127.0.0.1 并成功', async () => {
+test('弹窗测试连接：localhost 失败时自动回退 127.0.0.1 并成功', async () => {
     const ctx = await chromium.launchPersistentContext(
         '',
         withStrayBlock({
@@ -51,12 +51,24 @@ test('options 测试连接：localhost 失败时自动回退 127.0.0.1 并成功
     }
     const extId = new URL(sw!.url()).host
     const page = await ctx.newPage()
-    await page.goto(`chrome-extension://${extId}/options.html`)
+    await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
-    // 填 localhost:3007（E2E 演示端口）→ 添加服务端（探测含同一套 localhost→127.0.0.1 回退）
-    await page.locator('#add-toggle').click()
-    await page.locator('#add-url').fill('http://localhost:3007')
-    await page.locator('#add-save').click()
-    await expect(page.locator('#msg-add')).toContainText('已添加', { timeout: 15_000 })
+    const input = page.getByLabel('服务地址', { exact: true })
+    await expect(input).toHaveValue('')
+    await expect(page.locator('input[type=password]')).toHaveCount(0)
+    await input.fill(BASE + '/private')
+    await page.getByText('测试连接').click()
+    await expect(page.getByRole('alert')).toContainText('路径')
+    await input.fill('http://localhost:3007')
+    await page.getByText('测试连接').click()
+    await expect(page.getByRole('status')).toContainText('服务可用', { timeout: 15_000 })
+    const selected = () => page.evaluate(async () => (await chrome.storage.local.get('activeServer')).activeServer)
+    expect(await selected()).toBeUndefined()
+    await input.fill(BASE)
+    const admin = ctx.waitForEvent('page')
+    await page.getByText('保存并前往管理台').click()
+    await (await admin).waitForURL(url => url.origin === BASE &&
+        (url.hash === '#settings/browser?pair=1' || url.hash.includes('route=pair&challenge=')))
+    expect(await sw!.evaluate(async () => (await chrome.storage.local.get('activeServer')).activeServer)).toBe(BASE)
     await ctx.close()
 }, 90_000)

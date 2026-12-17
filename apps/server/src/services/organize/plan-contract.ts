@@ -10,7 +10,7 @@ import { planWithAi } from './plan-ai'
  */
 export const PLAN_BATCH = 60
 /** D121 主题结论缓存版本：归纳提示词/主题语义变化时 +1，旧缓存自然失效 */
-export const TOPIC_CACHE_VERSION = 2
+export const TOPIC_CACHE_VERSION = 3
 /** D125 整理大类体系：顶层大类数量（用户可在预览里调；prefs 存默认 8） */
 export const ORGANIZE_CATEGORY_COUNT_DEFAULT = 8
 export const ORGANIZE_CATEGORY_COUNT_MIN = 5
@@ -51,9 +51,9 @@ export const MAX_CATEGORIES = 64
 export const MAX_NEW_FOLDERS_LIBRARY = 128
 export const MAX_CATEGORIES_LIBRARY = 256
 export const TOPIC_NAME_MAX = 12
-/** D121 主题结论指纹：缓存版本 | 模型 | 标题 | 规范 URL——标题/网址相同的条目主题结论必然一致 */
-export const topicFingerprintOf = (title: string, url: string, model: string): string =>
-    sha256Text([`v${TOPIC_CACHE_VERSION}`, model, title.trim(), url].join('\n'))
+/** D194 同标题、网址、模型下，只有相同规则才能复用主题判断。旧缓存未记录规则，统一失效。 */
+export const topicFingerprintOf = (title: string, url: string, model: string, rulesHash: string): string =>
+    sha256Text(JSON.stringify([TOPIC_CACHE_VERSION, model, rulesHash, title.trim(), url]))
 export const CATEGORY_LEVEL_MAX = 20
 export const MAX_TOPIC_SAMPLE = 4
 /** 映射时附带的现有目录上限（顶级目录与来源子树优先，其后按书签数降序；其余目录走确定性同名匹配兜底） */

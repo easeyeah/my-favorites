@@ -18,6 +18,7 @@ import {
 import { buildApp } from '../../src/app'
 import type { BookmarkRow, FolderRow } from '../../src/db/store/rows'
 import { fixtureDummyApiKey, fixturePassword, makeEnv, type TestEnv } from '../test-env'
+import { hashPasswordSync } from '../../src/security/password'
 
 const ROOT = '/bookmarks/reimport'
 const DEV = 'device-reimport-0001'
@@ -626,11 +627,11 @@ describe('D151 写入互斥、身份与真实备份', () => {
         })
         const users: Array<{ token: string; id: string; name: string }> = [{ token: auth, id: 'self', name: 'admin' }]
         for (const username of ['reimport-alice', 'reimport-bob']) {
-            const reg = await ok<{ token: string }>(await request('/auth/register', 'POST', {
-                username, password: fixturePassword('second'), label: `d151-${username}`,
-            }, null), 201)
-            const me = await ok<{ userId: string }>(await request('/auth/me', 'GET', undefined, reg.token))
-            users.push({ token: reg.token, id: me.userId, name: username })
+            // D214：自建实例取消公开注册；测试直接从注册表建立两个租户（与管理员建号同结果）
+            const created = env!.registry.createUser(username, hashPasswordSync(fixturePassword('second')), null, 'user')
+            env!.userDbs.dbFor(created.id)
+            const reg = env!.registry.createToken(created.id, `d151-${username}`)
+            users.push({ token: reg.token, id: created.id, name: username })
         }
         const owner = await start(1, {}, users[0]!.token)
         await error(await request(`${ROOT}/tasks/${owner.task.id}/backup`), 404, 'backup_not_ready')

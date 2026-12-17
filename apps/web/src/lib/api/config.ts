@@ -1,10 +1,13 @@
 import type { AdminConfig } from './types'
+import { clearCapabilityCache } from '../capabilities'
 
 const CONFIG_KEY = 'mf-admin-config'
 const TOKEN_KEY = 'mf-admin-token'
 const SERVERS_KEY = 'mf-servers'
 const TOKENS_KEY = 'mf-tokens'
 const PRIVATE_VISIBLE_STORAGE_KEY = 'mf-show-private'
+
+export const SESSION_KEYS = [CONFIG_KEY, TOKEN_KEY, TOKENS_KEY, PRIVATE_VISIBLE_STORAGE_KEY]
 
 export const OFFICIAL_CLOUD_URL = 'https://cloud.my-favorites.app'
 
@@ -30,6 +33,7 @@ export function loadConfig(): AdminConfig {
 }
 
 export function saveServerUrl(serverUrl: string): void {
+    clearCapabilityCache()
     localStorage.setItem(CONFIG_KEY, JSON.stringify({ serverUrl }))
 }
 
@@ -68,6 +72,8 @@ export function rememberTokenFor(serverUrl: string, token: string): void {
 }
 
 export function storeToken(token: string, remember: boolean, serverUrl?: string): void {
+    // D214：实例或账号切换时清空旧能力缓存，避免旧服务特权被新连接复用
+    clearCapabilityCache()
     sessionStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(TOKEN_KEY)
     if (serverUrl) rememberTokenFor(serverUrl, token)

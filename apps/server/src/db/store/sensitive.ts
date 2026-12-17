@@ -2,7 +2,7 @@ import { newId, now } from '../connection'
 import type { Store } from '../store'
 
 export const sensitiveMethods = {
-    /** D121 主题结论缓存：按指纹批量取（指纹 = TOPIC_CACHE_VERSION+标题+URL+模型 的 sha256） */
+    /** D121 主题结论缓存：按指纹批量取（指纹 = TOPIC_CACHE_VERSION+标题+URL+模型+规则 的 sha256） */
     getTopicVerdictCache(this: Store, 
         fingerprints: string[],
         model: string,

@@ -1,3 +1,4 @@
+import { BrowserGuide } from '@/components/browser-connection'
 /**
  * 今天（首页）：不是工作台，是「产品已经替你做了什么」的安静回执。
  * 哲学：产品了解用户、自动处理（D27 收纳盒默认全自动 + 直接生效可撤销）；
@@ -9,6 +10,7 @@ import { CircleCheck, ShieldCheck, RotateCcw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton, greeting, PageScroll, SiteIcon, tidyNotify, timeAgo, todayLabel, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
+import { trackWebEvent } from '@/lib/analytics'
 import { OrganizeVersionDetailDialog, VersionFeedPreview } from '@/components/organize-version-detail'
 import { useServerChanges } from '@/lib/events'
 import {
@@ -88,7 +90,7 @@ export function Overview() {
 }
 
 function OverviewContent() {
-    const { cfg, refreshBadges, currentUser } = useShell()
+    const { cfg, refreshBadges, currentUser, browserState } = useShell()
     const { go } = useRoute()
     const [stats, setStats] = useState<Stats | null>(null)
     const [health, setHealth] = useState<HealthReport | null>(null)
@@ -116,19 +118,35 @@ function OverviewContent() {
                 if (!signal.aborted) receive(value)
             }
         }
-        void fetchers.stats(cfg).then(apply(setStats)).catch(apply(() => setStats(null)))
-        void fetchers.healthReport(cfg).then(apply(setHealth)).catch(apply(() => setHealth(null)))
-        void fetchers.linkReport(cfg).then(apply(setReport)).catch(apply(() => setReport(null)))
-        void fetchers.versions(cfg, { limit: 20, signal })
-            .then(apply(({ versions }: { versions: VersionRow[] }) => setVersions(versions)))
-            .catch(apply(() => setVersions([])))
-        void fetchers.bookmarks(cfg, { limit: 50 })
-            .then(apply((list: Bookmark[]) =>
-                setRecent([...list].sort((a, b) => b.added_at.localeCompare(a.added_at)).slice(0, 6))))
-            .catch(apply(() => setRecent([])))
-        void fetchers.navSites(cfg)
-            .then(list => { if (!signal.aborted) setNavPublished(list.some(s => s.published === 1)) })
-            .catch(apply(() => setNavPublished(false)))
+        const startedAt = performance.now()
+        const jobs = [
+            fetchers.stats(cfg).then(apply(setStats)).catch(apply(() => setStats(null))),
+            fetchers.healthReport(cfg).then(apply(setHealth)).catch(apply(() => setHealth(null))),
+            fetchers.linkReport(cfg).then(apply(setReport)).catch(apply(() => setReport(null))),
+            fetchers.versions(cfg, { limit: 20, signal })
+                .then(apply(({ versions }: { versions: VersionRow[] }) => setVersions(versions)))
+                .catch(apply(() => setVersions([]))),
+            fetchers.bookmarks(cfg, { limit: 50 })
+                .then(apply((list: Bookmark[]) =>
+                    setRecent([...list].sort((a, b) => b.added_at.localeCompare(a.added_at)).slice(0, 6))))
+                .catch(apply(() => setRecent([]))),
+            fetchers.navSites(cfg)
+                .then(list => { if (!signal.aborted) setNavPublished(list.some(s => s.published === 1)) })
+                .catch(apply(() => setNavPublished(false))),
+        ]
+        void Promise.allSettled(jobs).then(results => {
+            if (signal.aborted) return
+            trackWebEvent(
+                cfg,
+                'operation_finished',
+                {
+                    kind: 'home_load',
+                    ok: results.some(r => r.status === 'fulfilled'),
+                    durationMs: Math.min(600_000, Math.round(performance.now() - startedAt)),
+                },
+                'web',
+            )
+        })
     }, [cfg])
     useEffect(() => {
         load()
@@ -212,6 +230,7 @@ function OverviewContent() {
                 </p>
             </header>
 
+            {cfg.token && browserState === 'missing' && currentUser?.userId && <BrowserGuide key={currentUser.userId} userId={currentUser.userId}/>}
             {/* 空库首启：主路径=添加第一条（规则模式，无需扩展/模型）；整理/发布/主页为可选 */}
             {stats && stats.total === 0 && !guideDismissed && (
                 <section className="bg-muted/40 mb-8 rounded-xl px-4 py-3.5" data-testid="empty-guide">

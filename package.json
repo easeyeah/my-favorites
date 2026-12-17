@@ -1,31 +1,32 @@
 {
-  "name": "my-favorites",
-  "private": true,
-  "packageManager": "pnpm@12.18.0",
-  "engines": {
-    "node": ">=22.13"
-  },
-  "scripts": {
-    "dev": "turbo run dev",
-    "build": "turbo run build",
-    "test": "turbo run test --filter=!@mf/e2e",
-    "lint": "node scripts/lint.mjs",
-    "typecheck": "turbo run typecheck",
-    "changeset": "changeset",
-    "changeset:status": "changeset status --since=origin/main",
-    "check:changeset": "node scripts/check-changeset.mjs",
-    "version": "changeset version",
-    "seed": "pnpm --filter @mf/shared seed",
-    "prepare": "husky || true",
-    "test:e2e": "pnpm --filter @mf/extension build && pnpm --filter @mf/server build && pnpm --filter @mf/web build && pnpm --filter @mf/e2e test",
-    "eval": "pnpm --filter @mf/server exec tsx ../../scripts/eval-ai.ts"
-  },
-  "devDependencies": {
-    "@changesets/cli": "^2.29.0",
-    "@commitlint/cli": "^19.8.0",
-    "@commitlint/config-conventional": "^19.8.0",
-    "husky": "^9.1.0",
-    "turbo": "^2.5.0",
-    "typescript": "^5.8.0"
-  }
+    "name": "my-favorites",
+    "private": true,
+    "packageManager": "pnpm@12.18.0",
+    "engines": {
+        "node": ">=22.13"
+    },
+    "scripts": {
+        "dev": "turbo run dev",
+        "build": "turbo run build",
+        "test": "turbo run test --filter=!@mf/e2e",
+        "lint": "node scripts/lint.mjs",
+        "typecheck": "turbo run typecheck",
+        "changeset": "changeset",
+        "changeset:status": "changeset status --since=origin/main",
+        "check:changeset": "node scripts/check-changeset.mjs",
+        "version": "changeset version",
+        "seed": "pnpm --filter @mf/shared seed",
+        "prepare": "husky || true",
+        "test:e2e": "pnpm --filter @mf/extension build && pnpm --filter @mf/server build && pnpm --filter @mf/web build && pnpm --filter @mf/e2e test",
+        "eval": "pnpm --filter @mf/server exec tsx ../../scripts/eval-ai.ts",
+        "ops:mock": "node scripts/ops-mock.mjs"
+    },
+    "devDependencies": {
+        "@changesets/cli": "^2.29.0",
+        "@commitlint/cli": "^19.8.0",
+        "@commitlint/config-conventional": "^19.8.0",
+        "husky": "^9.1.0",
+        "turbo": "^2.5.0",
+        "typescript": "^5.8.0"
+    }
 }

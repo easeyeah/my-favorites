@@ -1,3 +1,4 @@
+import { tokenDigest } from './token-digest'
 /** D151：重导只读本机期间的持久写入闸。状态属于 storage.local，不属于易失的 SW。
  * leaseId = 客户端本轮 clientKey；同轮可续租，旧页面不能释放新一轮或其他身份的暂停。
  */
@@ -47,11 +48,6 @@ function validateRequest(expected: ConnectionIdentity, leaseId: string): void {
     if (!expected || typeof expected.serverUrl !== 'string' || !expected.serverUrl ||
         typeof expected.token !== 'string' || !expected.token || typeof leaseId !== 'string' || !leaseId)
         throw new Error('reimport_identity_or_lease_required')
-}
-
-async function tokenDigest(token: string): Promise<string> {
-    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
-    return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
 }
 
 async function readStoredPause(): Promise<BrowserWritePause | null> {

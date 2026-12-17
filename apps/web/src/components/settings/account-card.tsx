@@ -1,3 +1,4 @@
+import { LOGOUT_NOTICE, logoutBrowser } from '@/lib/browser-link'
 import { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { KeyRound, Loader2 } from 'lucide-react'
@@ -8,18 +9,37 @@ import { Btn, EmptyHint, NumberedPagination, timeAgo, toast } from '@/components
 import { useShell } from '@/components/layout'
 import { isMock } from '@/lib/mock'
 import { SectionTitle } from '@/components/settings/section-title'
-import { ApiError, apiCall, auth, fetchers, storeToken, type TokenRow } from '@/lib/api'
+import {
+    ApiError,
+    apiCall,
+    auth,
+    fetchers,
+    storeToken,
+    type AdminConfig,
+    type EntitlementView,
+    type TokenRow,
+} from '@/lib/api'
+import { deriveAuthCapabilities, deploymentOf } from '@/lib/capabilities'
+import { AuditCard } from '@/components/settings/audit-card'
+import { clearAnalyticsClientState, invalidateAnalyticsConsent } from '@/lib/analytics'
+import {
+    ANALYTICS_CATEGORY_LABELS,
+    type AnalyticsConsentCategory,
+    type AnalyticsPersonalSettings,
+} from '@mf/shared'
 
 // ---------- 连接与令牌 ----------
 
 /**
  * D67 账号与安全：修改密码 / 令牌管理（补 §10⑥ UI）/ 退出登录。
- * 连接类配置（服务形态/地址/账号登录）已收敛到插件 options「服务」分区——
- * 管理台是服务端托管页面，只管"当前会话的身份与凭据"。
+ * 用户退出时先联动当前浏览器中同账号的插件，其他设备保持登录。
  */
 export function AccountCard() {
     const { cfg, setCfg, serverInfo, refreshBadges, connected, currentUser } = useShell()
     const me = currentUser
+    const caps = deriveAuthCapabilities(me)
+    const [subscription, setSubscription] = useState<EntitlementView | null>(null)
+    const [subscriptionError, setSubscriptionError] = useState(false)
     const [oldPw, setOldPw] = useState('')
     const [newPw, setNewPw] = useState('')
     const [confirmPw, setConfirmPw] = useState('')
@@ -58,6 +78,25 @@ export function AccountCard() {
         void refreshTokens()
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
+
+    useEffect(() => {
+        setSubscription(null)
+        if (!caps.viewSubscription || isMock()) return
+        let active = true
+        setSubscriptionError(false)
+        fetchers
+            .entitlement(cfg)
+            .then(view => {
+                if (active) setSubscription(view)
+            })
+            .catch(() => {
+                if (active) setSubscriptionError(true)
+            })
+        return () => {
+            active = false
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [cfg, caps.viewSubscription])
 
     const refreshTokens = async () => {
         try {
@@ -130,20 +169,27 @@ export function AccountCard() {
         }
     }
 
+    const [loggingOut, setLoggingOut] = useState(false)
     const logout = async () => {
+        if (loggingOut) return
+        setLoggingOut(true)
+        const notices = [await logoutBrowser(cfg)]
         try {
-            await apiCall(cfg, '/auth/logout', { method: 'POST' })
+            await apiCall(cfg, '/auth/logout', { method: 'POST', redirect: 'error' }, 5000)
         } catch {
-            /* 离线也照常清除本地 */
+            notices.push('本机已清除网页登录信息，服务端未确认退出，请恢复网络后检查会话。')
         }
         // D68 修复「退出不干净」：退出=本设备忘记全部已记忆凭据。mf-tokens 里可能存在
         // 历史变体键（localhost/带斜杠等——指向同一物理服务器的不同 URL 字符串），精确清
         // cfg.serverUrl 命中不了它们，之后切地址/reload 会经 loadConfig 的 tokenFor 兜底链
         // 免登录复活会话。语义取舍：全量清除 > 切换免重登的便利（信任优先）。
         localStorage.removeItem('mf-tokens')
+        clearAnalyticsClientState()
         storeToken('', true)
         sessionStorage.clear()
-        toast.ok('已退出登录')
+        const notice = notices.filter(Boolean).join(' ')
+        if (notice) sessionStorage.setItem(LOGOUT_NOTICE, notice)
+        else toast.ok('已退出登录')
         setTimeout(() => {
             window.location.replace('/')
         }, 400)
@@ -155,13 +201,115 @@ export function AccountCard() {
             <div className="bg-muted/40 flex flex-wrap items-center gap-2 rounded-xl p-4">
                 <span className={cn('size-1.5 rounded-full', connected ? 'bg-emerald-500' : 'bg-red-400')} />
                 <span className="font-medium">{me?.username ?? '本机管理员'}</span>
-                <Badge variant="secondary">{me ? (me.isAdmin ? '系统管理员' : '普通用户') : '当前会话'}</Badge>
+                <Badge variant="secondary">
+                    {me
+                        ? deploymentOf(me, serverInfo) === 'cloud'
+                            ? '云端账号'
+                            : '本机账号'
+                        : '当前会话'}
+                </Badge>
                 <span className="text-muted-foreground text-xs">{cfg.serverUrl}</span>
                 {serverInfo && <span className="text-muted-foreground text-xs">v{serverInfo.version}</span>}
-                <button className="text-destructive ml-auto text-xs hover:underline" onClick={() => void logout()}>
-                    退出登录
+                <button className="text-destructive ml-auto text-xs hover:underline" disabled={loggingOut} onClick={() => void logout()}>
+                    {loggingOut ? '正在退出…' : '退出登录'}
                 </button>
             </div>
+
+            {/* D217：云端产品分析同意（无七视图；自建不显示） */}
+            {deploymentOf(me, serverInfo) === 'cloud' && <CloudAnalyticsConsent cfg={cfg} />}
+
+            {/* D214：云端订阅/余额/到期状态（自建不显示） */}
+            {caps.viewSubscription && (
+                <div>
+                    <SectionTitle>订阅与余额</SectionTitle>
+                    {subscriptionError ? (
+                        <p className="text-muted-foreground text-xs">
+                            订阅信息暂不可用；查看、导出与已有数据不受影响。
+                        </p>
+                    ) : !subscription ? (
+                        <EmptyHint>正在读取订阅状态…</EmptyHint>
+                    ) : !subscription.subscription ? (
+                        <EmptyHint>暂无订阅信息</EmptyHint>
+                    ) : (
+                        <div className="space-y-2 rounded-xl bg-muted/40 p-4 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Badge variant="secondary">
+                                    {subscription.subscription.plan === 'pro' ? '云 Pro' : '云 Free'}
+                                </Badge>
+                                {subscription.subscription.pro && <Badge variant="outline">永久资格</Badge>}
+                                <Badge
+                                    variant={
+                                        subscription.subscription.readOnly
+                                            ? 'destructive'
+                                            : subscription.subscription.hostingState === 'trial'
+                                              ? 'warning'
+                                              : 'success'
+                                    }
+                                >
+                                    {subscription.subscription.readOnly
+                                        ? '已到期 · 只读'
+                                        : subscription.subscription.hostingState === 'trial'
+                                          ? '体验中'
+                                          : '托管中'}
+                                </Badge>
+                                {subscription.source === 'cached' && (
+                                    <span className="text-muted-foreground">缓存数据，变更后请稍候刷新</span>
+                                )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="break-all">账号 ID　<code className="select-all">{subscription.subscription.userId}</code></span>
+                                <Button size="xs" variant="ghost" onClick={async () => {
+                                    try {
+                                        await navigator.clipboard.writeText(subscription.subscription!.userId)
+                                        toast.ok('已复制账号 ID')
+                                    } catch {
+                                        toast.err('请选中账号 ID 手动复制')
+                                    }
+                                }}>复制账号 ID</Button>
+                            </div>
+                            {subscription.subscription.firstImportUnlimited && <p>首次导入可导入全部书签，体验结束后恢复套餐上限。</p>}
+                            {subscription.subscription.trialEndsAt && <p>全量整理体验至 {new Date(subscription.subscription.trialEndsAt).toLocaleString('zh-CN', { hour12: false })}</p>}
+                            <div className="text-muted-foreground grid gap-1 sm:grid-cols-2">
+                                <span>
+                                    托管到期：
+                                    {subscription.subscription.hostingExpiresAt
+                                        ? new Date(subscription.subscription.hostingExpiresAt).toLocaleString('zh-CN', {
+                                              hour12: false,
+                                          })
+                                        : '长期有效'}
+                                </span>
+                                <span>官方 AI 点数：{subscription.subscription.aiPoints}</span>
+                                <span>
+                                    书签上限：
+                                    {subscription.subscription.bookmarkLimit === null
+                                        ? '不限'
+                                        : `${subscription.subscription.bookmarkLimit} 条`}
+                                </span>
+                                <span>
+                                    快照总量：
+                                    {subscription.subscription.snapshotLimitBytes === null
+                                        ? '不限'
+                                        : `${Math.round(subscription.subscription.snapshotLimitBytes / 1_000_000)} MB`}
+                                </span>
+                                <span>
+                                    公开导航站：
+                                    {subscription.subscription.navSiteLimit === null
+                                        ? '不限'
+                                        : `${subscription.subscription.navSiteLimit} 个`}
+                                </span>
+                            </div>
+                            {subscription.subscription.readOnly && (
+                                <p role="alert" className="text-destructive">
+                                    托管已到期，当前为只读：可查看、完整导出或迁移到自建，续费后恢复写入；已有数据不会被自动删除。
+                                </p>
+                            )}
+                            <p className="text-muted-foreground">
+                                个人自备模型（BYOK）不消耗官方点数；书签与快照到期超量只暂停新增，不自动删除。
+                            </p>
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* 修改密码 */}
             <div>
@@ -300,6 +448,163 @@ export function AccountCard() {
                             onPageChange={setTokenPage}
                         />
                     </div>
+                )}
+            </div>
+
+            {/* D214：个人安全记录归入账号与安全（旧记录/匿名失败仅受限审计） */}
+            <AuditCard scope="personal" pageSize={10} title="个人安全记录 · 只读" />
+        </div>
+    )
+}
+
+/** D217：云端极简同意——总开关 + 成本容量单独明示；无产品分析仪表盘 */
+function CloudAnalyticsConsent({ cfg }: { cfg: AdminConfig }) {
+    const [settings, setSettings] = useState<AnalyticsPersonalSettings | null>(null)
+    const [busy, setBusy] = useState(false)
+
+    const load = async () => {
+        try {
+            setSettings(await fetchers.analyticsSettings(cfg))
+        } catch {
+            setSettings(null)
+        }
+    }
+
+    useEffect(() => {
+        if (isMock()) {
+            setSettings({
+                enabled: false,
+                updatedAt: null,
+                categories: { product_usage: true, reliability: true, cost_capacity: false },
+                officialSharing: false,
+                officialSharingNote: '演示：云端同意分层',
+                reportTimezone: 'UTC',
+                rawRetentionDays: 90,
+                dailyRetentionMonths: 13,
+                minGroupAccounts: 10,
+                searchIdleMs: 300_000,
+                dataSummary: {
+                    events: 0,
+                    placements: 0,
+                    searchSessions: 0,
+                    bookmarkOpens: 0,
+                    anonymousClicks: 0,
+                    dailyRollups: 0,
+                    oldest: null,
+                    newest: null,
+                    note: '',
+                },
+                failures: {},
+                pending: { queued: 0, note: '' },
+            })
+            return
+        }
+        void load()
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [cfg.serverUrl, cfg.token])
+
+    const save = async (patch: {
+        enabled?: boolean
+        categories?: Partial<{ product_usage: boolean; reliability: boolean; cost_capacity: boolean }>
+    }) => {
+        setBusy(true)
+        try {
+            if (isMock()) {
+                setSettings(s =>
+                    s
+                        ? {
+                              ...s,
+                              enabled: patch.enabled ?? s.enabled,
+                              categories: { ...s.categories!, ...patch.categories },
+                              updatedAt: new Date().toISOString(),
+                          }
+                        : s,
+                )
+                invalidateAnalyticsConsent()
+                toast.ok('已保存（演示）')
+                return
+            }
+            const r = await fetchers.saveAnalyticsSettings(cfg, patch)
+            invalidateAnalyticsConsent()
+            setSettings(s =>
+                s
+                    ? {
+                          ...s,
+                          enabled: r.enabled,
+                          updatedAt: r.updatedAt ?? s.updatedAt,
+                          categories: r.categories ?? s.categories,
+                      }
+                    : s,
+            )
+            toast.ok(r.enabled ? '已开启分析授权' : '已关闭分析授权')
+        } catch (e) {
+            toast.err(e instanceof ApiError ? e.message : String(e))
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    if (!settings) {
+        return (
+            <div>
+                <SectionTitle>产品分析授权</SectionTitle>
+                <EmptyHint>正在读取授权状态…</EmptyHint>
+            </div>
+        )
+    }
+
+    const cats = settings.categories ?? { product_usage: true, reliability: true, cost_capacity: false }
+
+    return (
+        <div>
+            <SectionTitle>产品分析授权</SectionTitle>
+            <div className="space-y-3 rounded-xl bg-muted/40 p-4 text-xs">
+                <p className="text-muted-foreground">
+                    官方云在征得同意后采集聚合计数（不含网址/标题/正文等），供改进产品；管理台不提供分析仪表盘。关闭后立即停止采集。
+                </p>
+                <label className="flex items-center gap-2">
+                    <input
+                        type="checkbox"
+                        checked={settings.enabled}
+                        disabled={busy}
+                        onChange={e => void save({ enabled: e.target.checked })}
+                    />
+                    <span className="font-medium">同意采集产品使用与可靠性聚合数据</span>
+                </label>
+                {settings.enabled && (
+                    <label className="flex items-start gap-2 pl-6">
+                        <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={cats.cost_capacity}
+                            disabled={busy}
+                            onChange={e =>
+                                void save({
+                                    categories: { cost_capacity: e.target.checked },
+                                })
+                            }
+                        />
+                        <span>
+                            <span className="font-medium">
+                                {ANALYTICS_CATEGORY_LABELS.cost_capacity as string}
+                            </span>
+                            <span className="text-muted-foreground block">
+                                单独明示；未勾选不上报 AI/存储等容量成本类指标。
+                            </span>
+                        </span>
+                    </label>
+                )}
+                {settings.enabled && (
+                    <ul className="text-muted-foreground list-inside list-disc pl-1">
+                        {(Object.keys(ANALYTICS_CATEGORY_LABELS) as AnalyticsConsentCategory[])
+                            .filter(k => k !== 'cost_capacity')
+                            .map(k => (
+                                <li key={k}>{ANALYTICS_CATEGORY_LABELS[k]}（同意后默认开启）</li>
+                            ))}
+                    </ul>
+                )}
+                {settings.updatedAt && (
+                    <p className="text-muted-foreground">最近更新：{new Date(settings.updatedAt).toLocaleString('zh-CN')}</p>
                 )}
             </div>
         </div>

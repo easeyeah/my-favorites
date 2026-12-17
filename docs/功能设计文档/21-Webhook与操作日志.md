@@ -118,6 +118,8 @@
 
 **主库 / 用户库分布（D67）**：认证类（`token.revoked` / `password.changed` 显式走 `registry.audit`；`auth.*` / `user.registered` / `setup.done` 发生在未鉴权上下文 = 主库）落**主库**——跨用户共享面；数据类（导航站/偏好/供应商/Webhook/导出/归档清空）走 `store.audit` 随**当前用户库**。**出入（18 篇已登记）**：`admin.ts` 四类系统管理事件（registration_changed/user.created/user.updated/user.exported）落**发起管理员自己的库**而非主库——其他管理员不可见。
 
+**D214 归属与分权（v43）**：`audit_log` 新增 `scope`（personal/instance/restricted，存量默认 restricted）、`actor_user_id`、`subject_user_id`、`instance_id`。`store.audit` 缺省写当前请求用户 personal（actor/subject=本人、instance=部署实例）；根级认证事件按结果写 personal（已知账号）或 restricted（匿名失败/未知用户名/旧密码模式失败）；自建管理员操作写主库 instance（actor=管理员、subject=目标用户）；旧记录缺省 restricted。查询先授权过滤再 SQL 统计分页：`GET /audit` 默认 personal 仅本人；`scope=instance|restricted` 仅自建实例管理员（instance 含 restricted）；`GET /audit/:eventId` 同口径；运营员工走根级 `/internal/v1/audit`（服务身份 HMAC、仅 instance/restricted、禁止导出/个人）。个人安全记录归入账号与安全，整理撤销仍走版本历史。
+
 **保留**：`store.pruneRetention()` 删 `audit_log WHERE id <= MAX(id)-1000`（每库保最近 1000 条），由 `startRetentionPrune` 启动 + 每日逐用户执行（22 篇）。
 
 ### 2.6 `GET /audit` 合并分页语义（D83）
@@ -125,7 +127,7 @@
 | 规则 | 实现（`routes/audit.ts`） |
 |---|---|
 | 参数 | `positiveInt`：`limit` 缺省 25、上限 500；`page` 缺省 1；非法/非正整数回默认 |
-| 读取 | `registry.listAudit(2000)`（每库最多 2000 条——保留窗口 1000 + 每日裁剪前短暂增量的余量）；**同库只读一次**（`store.db === registry.db` 时不重复读用户库），异库合并两份 |
+| 读取 | 按权限过滤并统计。同库直接按偏移取页，异库二分定位两侧起点，各取至多一页后合并 |
 | 标识 | `eventId = "registry:<id>"` / `"user:<id>"`——同一物理 id 不混淆 |
 | 排序 | `created_at DESC` → `id DESC` → `eventId` 字典序（稳定排序，同秒事件不抖动） |
 | 去重 | **不按内容去重**（D83 推翻 D68）——「重复失败也是有效审计」 |
@@ -161,7 +163,9 @@
 | DELETE | `/api/v1/settings/webhooks/:id` | 删除；审计 `webhook.removed`；404 | `routes/settings.ts` |
 | POST | `/api/v1/settings/webhooks/:id/test` | 发测试事件（同步等待投递结果，HTTP 200 + `{ok}`） | `routes/settings.ts` |
 | PATCH | `/api/v1/settings/webhooks/:id` | **不存在**（web UI 误调 → 404，§6） | — |
-| GET | `/api/v1/audit?page=&limit=` | 审计合并分页（§2.6） | `routes/audit.ts`（`app.ts` `mountAudit`） |
+| GET | `/api/v1/audit?scope=&page=&limit=` | D214：personal 仅本人 / instance·restricted 仅自建管理员；先过滤后统计分页 | `routes/audit.ts`（`app.ts` `mountAudit`） |
+| GET | `/api/v1/audit/:eventId` | 审计详情（同授权口径） | 同上 |
+| GET | `/internal/v1/audit?scope=&page=&limit=` | 运营员工只读实例/受限审计（服务身份签名） | `routes/internal-ops.ts` |
 
 ### 4.2 数据模型
 
@@ -178,7 +182,7 @@
 
 **整理任务触发 Hook**：任务应用阶段提交完成 → `OrganizeTaskService.onApplied` 回调（`routes/context.ts` 装配）→ `dispatchWebhooks(store,'bookmark.organized',{applied: moved+converted})`。回调运行在任务所属用户上下文内（store 解析到该用户库）。
 
-**审计查询**：AuditCard 挂载/翻页/刷新 → `GET /audit?page=N&limit=25` → registry（主库）+ 用户库（异库时）各读 ≤2000 条 → 合并排序 → 服务端切片 → 徽章/摘要/来源/时间渲染。
+**审计查询**：AuditCard 挂载/翻页/刷新 → `GET /audit?page=N&limit=25` → registry（主库）+ 用户库（异库时）分别定位页起点 → 合并排序 → 服务端切片 → 徽章/摘要/来源/时间渲染。
 
 ### 4.4 关键常数
 
@@ -188,7 +192,7 @@
 | 重试间隔 | 1000ms、4000ms（`(attempt+1)²×1000`，第 3 次失败后不再等待） | `services/hooks.ts` | 指数退避；文件头注释「1s/4s/9s」与实现不符（§6） |
 | 单次投递超时 | 10,000 ms（`AbortSignal.timeout`） | `services/hooks.ts` | D62④ 单次预算 |
 | 审计 detail 截断 | 300 字符；source 100 字符 | `db/store.ts` `audit` | 一行摘要契约 |
-| `/audit` limit | 默认 25、上限 500；每库读取上限 2000 条 | `routes/audit.ts` | 覆盖 1000 条保留窗口 + 裁剪前增量（D83） |
+| `/audit` limit | 默认 25、上限 500 | `routes/audit.ts` | 每库至多一页参与合并，裁剪前也能翻到末页 |
 | 审计保留 | 每库最近 1000 条（`id <= MAX(id)-1000` 删除） | `db/store.ts` `pruneRetention` | NAS SQLite 增长治理（D58） |
 | 登录限速（审计来源） | 内存滑窗 5 次/60s/key | `security/security.ts` | D24；落 `auth.rate_limited` |
 
@@ -198,7 +202,7 @@
 - **红线②（隐私永不外发）**：`buildPayload` 出口用与隐私引擎同源的 `store.privacyPatterns()` 判定（`isPrivacyDomain`），命中返回 null 不投递；出站前再过 `guardFetchTarget` SSRF 预检（与 crawl/favicon/死链共用 `fetchGuardConfigFromEnv`）。私密书签不在拦截条件里——私密位是可见性概念，Hook 订阅者本就是用户自配端点；隐私域才是「不外发」红线面。
 - **红线④**：payload 不含快照内容；full 粒度只到摘要/标签。
 - **审计红线**：`detail` 绝不落密码/token 原值或摘要/apiKey（`provider.saved` 只落 providerId、`settings.changed` 只落变更项名、登录失败只落用户名+类别）。
-- **性能**：审计查询每库上限 2000 行内存排序，保留 1000 条 + 每日裁剪保证规模有界；Hook 逐 Hook 串行投递（无并发洪水）。
+- **性能**：审计查询按页合并，最多 1000 行参与内存排序，保留 1000 条 + 每日裁剪保证规模有界；Hook 逐 Hook 串行投递（无并发洪水）。
 
 ## 6. 已知差异与限制
 

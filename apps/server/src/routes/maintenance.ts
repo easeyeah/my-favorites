@@ -5,6 +5,7 @@
  */
 import type { Hono } from 'hono'
 import type { RouteContext } from './context'
+import { trackFeatureUsed } from '../services/analytics'
 
 /** 已退役的报告类型：旧快照行还躺在存量库里，再被当作现状读取就是缺陷——明确拒绝并指向替代端点 */
 const RETIRED_REPORT_TYPES: Record<string, string> = {

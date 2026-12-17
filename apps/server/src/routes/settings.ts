@@ -23,6 +23,7 @@ import {
     usdToCny,
 } from '../services/ai-pricing'
 import { recordLlmUsageEvent } from '../services/ai-usage'
+import { trackFeatureUsed } from '../services/analytics'
 
 /** D134：生产未配 MF_SECRET_KEY 的保存失败 → 统一可解释响应（Provider Key 与 hook secret 共用） */
 function secretKeyErrorBody(err: unknown): { error: string; hint: string } | null {
@@ -177,6 +178,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
         const storedCount = Number(store.getPref('organize_category_count'))
         return c.json({
             topCategories: store.topCategories(),
+            ...(c.req.query('planning') === '1' ? { planningModelConfigured: !!ctx.organizeTasks.planningModel() } : {}),
             adoption: store.getPref('category_adoption') ?? {},
             // D28 通知方式（管理台侧）：toast 轻提示（默认）/ silent 静默仅版本记录。
             // D107 砍档：card 通知卡从未实现（等同 toast），存量偏好降级返回 toast
@@ -354,6 +356,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
             throw err
         }
         store.audit('webhook.saved', `保存 Webhook「${label}」（${events.join('/')}）`, clientKeyOf(c))
+        trackFeatureUsed(store, 'webhook_config', 'manual')
         return c.json({ ok: true, id }, body.id ? 200 : 201)
     })
 

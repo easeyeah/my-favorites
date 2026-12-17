@@ -1,6 +1,8 @@
 /** D151：HTTP 写入准入；SQLite trigger 仍兜底后台任务及未来入口。 */
 import type { ErrorHandler, MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
+import { EntitlementDenied } from '../deployment/entitlements'
+import { entitlementJson } from '../deployment/guards'
 import type { Store } from '../db/store'
 import {
     assertLibraryWriteAllowed,
@@ -25,6 +27,7 @@ export function libraryWriteGuard(store: Store, recover: () => void): Middleware
 }
 
 export const libraryWriteError: ErrorHandler = (error, c) => {
+    if (error instanceof EntitlementDenied) return entitlementJson(c, error.failure)
     if (error instanceof BrowserReimportError) {
         return c.json({ error: error.code, hint: error.hint }, error.status)
     }

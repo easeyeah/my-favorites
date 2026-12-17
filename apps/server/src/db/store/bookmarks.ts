@@ -122,7 +122,10 @@ export const bookmarksMethods = {
         isPrivate?: boolean | 0 | 1
         /** 查重键规则版本（DEV-13；与 @mf/shared URL_KEY_RULES_VERSION 一致） */
         urlKeyVersion?: number
+        /** 仅批量操作在同一同步调用栈内已校验整批配额时提供。 */
+        batchCapacityChecked?: true
     }): BookmarkRow {
+        if (!input.batchCapacityChecked) this.assertBookmarkCapacity?.(1)
         const row: BookmarkRow = {
             id: newId(),
             folder_id: input.folderId,
@@ -347,18 +350,25 @@ export const bookmarksMethods = {
 
     /**
      * D127：手工批量移动 = 一次事务 + 一条可整批撤销的 organize_version。
-     * 逐条 no-op/不存在跳过；目标目录必须存在且非系统收纳盒。
+     * 逐条 no-op/不存在跳过；目标目录必须存在。移入收纳盒 = 重新分类意图（D78），同事务标 pending。
      */
-    batchMoveBookmarks(this: Store, ids: string[], toFolderId: string): { moved: number; versionId: string | null } {
+    batchMoveBookmarks(
+        this: Store,
+        ids: string[],
+        toFolderId: string,
+    ): { moved: number; versionId: string | null; movedIds: string[] } {
         const target = this.getFolder(toFolderId)
-        if (!target || target.is_system_inbox === 1) throw new Error('invalid_target_folder')
+        if (!target) throw new Error('invalid_target_folder')
         const actions: unknown[] = []
+        const movedIds: string[] = []
         this.db.exec('SAVEPOINT mf_batch_move')
         try {
             for (const id of [...new Set(ids)]) {
                 const before = this.getBookmark(id)
                 if (!before || before.folder_id === toFolderId || before.archived_into) continue
                 this.storeMoveWithinBatch(id, toFolderId)
+                if (target.is_system_inbox === 1) this.markInboxReentry(id)
+                movedIds.push(id)
                 actions.push({
                     type: 'move',
                     bookmarkId: id,
@@ -370,7 +380,7 @@ export const bookmarksMethods = {
             const versionId =
                 actions.length > 0 ? this.saveVersion(null, actions, { label: `批量移动 ${actions.length} 条` }) : null
             this.db.exec('RELEASE mf_batch_move')
-            return { moved: actions.length, versionId }
+            return { moved: actions.length, versionId, movedIds }
         } catch (err) {
             this.db.exec('ROLLBACK TO mf_batch_move')
             this.db.exec('RELEASE mf_batch_move')

@@ -6,6 +6,7 @@ import { currentUserId, runAsUser } from '../../db/tenancy'
 import type { MaterialConversionCandidate } from '../../db/store'
 import type { Pipeline } from '../pipeline'
 import { pipelineQueues } from './queues'
+import { recordAiCacheHit, runWithAiCall, runWithAiTask } from '../ai-usage'
 
 export const scanMethods = {
     enqueueInboxScan(this: Pipeline, jobs: Array<{ id: string; kind?: 'materialize' | 'crawl' }>): void {
@@ -150,8 +151,22 @@ export const scanMethods = {
             const cachedVerdict =
                 text.length >= MATERIAL_ARTICLE_MIN_TEXT ? this.store.getPageVerdict(id, sha256Text(text)) : null
             if (cachedVerdict === 'entry') {
+                recordAiCacheHit(this.store, {
+                    purpose: 'judge',
+                    taskKey: `material_${id}`,
+                    itemKeys: [id],
+                    firstOrganize: false,
+                })
                 this.setCandidateState(cand, 'done', 'not_content_page')
                 return
+            }
+            if (cachedVerdict === 'content') {
+                recordAiCacheHit(this.store, {
+                    purpose: 'judge',
+                    taskKey: `material_${id}`,
+                    itemKeys: [id],
+                    firstOrganize: false,
+                })
             }
             if (cachedVerdict !== 'content') {
                 const llm = this.llmFor('summarize')
@@ -195,7 +210,14 @@ export const scanMethods = {
                 }
                 const fingerprint = sha256Text(text)
                 // D100：判定走 material-judge 内核（无结论 = 未判定 → retry，不落缓存下轮重问）
-                const [verdict] = await judgeContentPages(llm, [{ id, title: bm.title, url: bm.url_canonical, text }])
+                const [verdict] = await runWithAiTask(
+                    this.store,
+                    { taskKey: `material_${id}`, purpose: 'judge', itemKeys: [id], firstOrganize: false },
+                    () =>
+                        runWithAiCall(() =>
+                            judgeContentPages(llm, [{ id, title: bm.title, url: bm.url_canonical, text }]),
+                        ),
+                )
                 if (!this.store.materialCandidateMatches(cand)) {
                     this.setCandidateState(cand, 'cancelled', 'stale_url_revision_or_policy')
                     return

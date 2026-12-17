@@ -1,46 +1,49 @@
+import { BrowserCard } from '@/components/settings/browser-card'
 /**
  * 设置：一级入口列表 + 二级页面（#settings/<sub>）。
- * D67：连接类配置收敛到插件 options「服务」分区——管理台是服务端托管的页面，
- * 天然"已在服务端"，只保留账号安全（改密码/令牌/退出）与运行时偏好。
- * D191：原「高级」组（功能模块 / AI / MCP / Webhook）迁到顶栏「能力」独立入口；
- * 本组只留常用 / 内容与隐私 / 管理。旧高级深链在此 replace 到 #capabilities/<sub>。
+ * D191：原「高级」组迁到顶栏「能力」。
+ * D217/D218：撤出产品分析与系统管理/实例审计；仅常用 + 内容与隐私。
  */
 import { Fragment, useEffect, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import {
     Bell,
+    Monitor,
     Download,
     KeyRound,
     Library,
-    ScrollText,
     Settings as SettingsIcon,
     Share2,
     ShieldAlert,
     ShieldCheck,
     Sparkles,
-    UsersRound,
 } from 'lucide-react'
 import { PageScroll } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
-import { SystemAdminCard } from '@/pages/system-admin'
 import { OrganizeRulesCard } from '@/components/settings/organize-rules-card'
 import { NotifyCard } from '@/components/settings/notify-card'
 import { AccountCard } from '@/components/settings/account-card'
 import { PrivacyCard } from '@/components/settings/privacy-card'
 import { SensitiveCard } from '@/components/settings/sensitive-card'
 import { DataCard } from '@/components/settings/data-card'
-import { AuditCard } from '@/components/settings/audit-card'
 import { MaterialPolicyCard } from '@/components/settings/material-policy-card'
 import { CaptureCard } from '@/components/settings/capture-card'
 import { CAPABILITY_SUBS } from '@/pages/capabilities'
 
-type SectionGroup = '常用' | '内容与隐私' | '管理'
+type SectionGroup = '常用' | '内容与隐私'
+
+/** D217 / D218：已拆除入口的旧深链 → 账号与安全 */
+const REMOVED_TO_ACCOUNT_SUBS = [
+    'analytics',
+    'product-analytics',
+    'system',
+    'audit',
+] as const
 
 /** 组顺序即导航顺序；组内条目按此清单排列 */
 const SECTION_GROUPS: Array<{ label: SectionGroup; subs: string[] }> = [
-    { label: '常用', subs: ['account', 'notify', 'organize-rules', 'data'] },
+    { label: '常用', subs: ['account', 'browser', 'notify', 'organize-rules', 'data'] },
     { label: '内容与隐私', subs: ['materials', 'capture', 'privacy', 'sensitive'] },
-    { label: '管理', subs: ['system', 'audit'] },
 ]
 
 const SECTIONS: Array<{
@@ -49,24 +52,22 @@ const SECTIONS: Array<{
     title: string
     desc: string
     content: () => ReactNode
-    adminOnly?: boolean
     group: SectionGroup
 }> = [
-    {
-        sub: 'system',
-        icon: <UsersRound className="size-4" />,
-        title: '系统管理',
-        desc: '开放注册 / 用户与权限 / 按用户导出',
-        content: () => <SystemAdminCard />,
-        adminOnly: true,
-        group: '管理',
-    },
     {
         sub: 'account',
         icon: <KeyRound className="size-4" />,
         title: '账号与安全',
         desc: '修改密码 / 令牌管理 / 退出登录（D67）',
         content: () => <AccountCard />,
+        group: '常用',
+    },
+    {
+        sub: 'browser',
+        icon: <Monitor className="size-4" />,
+        title: '浏览器与同步',
+        desc: '管理当前浏览器的收藏夹同步与收纳盒投递位置',
+        content: () => <BrowserCard />,
         group: '常用',
     },
     {
@@ -81,15 +82,15 @@ const SECTIONS: Array<{
         sub: 'organize-rules',
         icon: <Sparkles className="size-4" />,
         title: '整理偏好',
-        desc: 'AI 记住的整理规则，可查看 / 删除（原型 12）',
+        desc: '选择目录整理方式，写下分类习惯，预览书签去向',
         content: () => <OrganizeRulesCard />,
         group: '常用',
     },
     {
         sub: 'data',
         icon: <Download className="size-4" />,
-        title: '数据',
-        desc: 'JSON / HTML 导入导出，随时带走',
+        title: '数据管理',
+        desc: '从浏览器或文件导入、导出与恢复备份',
         content: () => <DataCard />,
         group: '常用',
     },
@@ -125,28 +126,27 @@ const SECTIONS: Array<{
         content: () => <SensitiveCard />,
         group: '内容与隐私',
     },
-    {
-        sub: 'audit',
-        icon: <ScrollText className="size-4" />,
-        title: '操作日志',
-        desc: '账号安全、配置、发布与系统管理记录',
-        content: () => <AuditCard />,
-        group: '管理',
-    },
 ]
 
 export function Settings() {
     const { sub, go } = useRoute()
-    const { cfg, serverInfo, currentUser } = useShell()
+    const { cfg, serverInfo } = useShell()
 
-    // D191：旧「高级」深链迁到能力页（书签/文档/E2E 存量 URL 不失效）
+    // D191：旧「高级」深链迁到能力页
     useEffect(() => {
         if (sub && (CAPABILITY_SUBS as readonly string[]).includes(sub)) {
             location.replace(`#capabilities/${sub}`)
         }
     }, [sub])
 
-    const sections = SECTIONS.filter(s => (!s.adminOnly || currentUser?.isAdmin) && s.group !== undefined)
+    // D217/D218：旧产品分析 / 系统管理 / 实例审计 → 账号与安全
+    useEffect(() => {
+        if (sub && (REMOVED_TO_ACCOUNT_SUBS as readonly string[]).includes(sub as (typeof REMOVED_TO_ACCOUNT_SUBS)[number])) {
+            location.replace('#settings/account')
+        }
+    }, [sub])
+
+    const sections = SECTIONS.filter(s => s.group !== undefined)
     const active = sections.some(s => s.sub === sub) ? (sub as string) : sections[0]!.sub
     const activeDef = sections.find(s => s.sub === active)!
 
@@ -173,11 +173,17 @@ export function Settings() {
         </button>
     )
 
-    // 迁移中的旧深链：先别闪设置首分区，等 replace 完成
     if (sub && (CAPABILITY_SUBS as readonly string[]).includes(sub)) {
         return (
             <PageScroll>
                 <p className="text-muted-foreground text-sm">正在前往能力…</p>
+            </PageScroll>
+        )
+    }
+    if (sub && (REMOVED_TO_ACCOUNT_SUBS as readonly string[]).includes(sub as (typeof REMOVED_TO_ACCOUNT_SUBS)[number])) {
+        return (
+            <PageScroll>
+                <p className="text-muted-foreground text-sm">正在前往账号与安全…</p>
             </PageScroll>
         )
     }
