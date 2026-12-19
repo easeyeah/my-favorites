@@ -13,6 +13,10 @@ export const BROWSER_ACTIONS = [
     'retry',
     'missing',
     'replace',
+    'import-preview',
+    'import-start',
+    'import-status',
+    'onboarding-done',
 ] as const
 
 export type BrowserAction = (typeof BROWSER_ACTIONS)[number]
@@ -44,4 +48,19 @@ export interface BrowserStatus {
         conflicts?: number
         rejectedCount?: number
     }
+}
+export interface FirstImportPreview {
+    count: number
+}
+export interface FirstImportStatus {
+    phase: 'idle' | 'reading' | 'uploading' | 'organizing' | 'done' | 'error'
+    total: number
+    imported: number
+    skipped: number
+    invalid: number
+    batch: number
+    batches: number
+    applied?: number
+    error?: string
+    organizeError?: string
 }

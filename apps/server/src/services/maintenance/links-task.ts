@@ -291,7 +291,6 @@ export class LinkCheckTaskService {
                 skipped: task.skipped,
                 deadWithSnapshot: results.filter(r => r.verdict === 'dead' && r.hasSnapshot).length,
                 results,
-                archiveCandidates: this.archiveCandidates(),
                 ...(status === 'stopped' ? { aborted: true } : {}),
                 ...(error ? { error } : {}),
             })
@@ -305,15 +304,5 @@ export class LinkCheckTaskService {
                 `[link-check] task ${taskId} ${status}: ${task.checked}/${task.total} checked (dead ${task.dead}, suspect ${task.suspect})`,
             )
         })
-    }
-
-    private archiveCandidates(): ReturnType<Store['archiveCandidates']> {
-        try {
-            return this.store.archiveCandidates()
-        } catch (err) {
-            // D135（D62③）：查询坏了不能呈现为「没有归档候选」——留日志可排障
-            console.warn('[link-check] archiveCandidates query failed:', String(err).slice(0, 200))
-            return []
-        }
     }
 }

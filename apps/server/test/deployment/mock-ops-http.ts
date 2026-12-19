@@ -94,6 +94,10 @@ export async function startMockOpsServer(
                 send(res, 200, await ops.pushAnalyticsRollup(JSON.parse(body || '{}')))
                 return
             }
+            if (method === 'POST' && url.pathname === OPS_ENDPOINTS.baseUrlObserve) {
+                send(res, 200, await ops.observeBaseUrl(JSON.parse(body || '{}')))
+                return
+            }
             send(res, 404, { error: 'not_found', message: `unknown ops endpoint ${method} ${url.pathname}` })
         } catch (err) {
             if (err instanceof OpsError) {

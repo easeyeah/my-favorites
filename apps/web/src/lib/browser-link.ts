@@ -50,6 +50,7 @@ export async function acceptLaunch() {
     const challenge = params.get('challenge')
     if (route === 'pair' && challenge && /^[a-f0-9]{64}$/.test(challenge)) {
         launchPair = { extensionId: id, challenge }
+        sessionStorage.setItem('mf-after-pair', 'overview')
         history.replaceState(null, '', PAIR_HASH)
         return
     }
@@ -58,6 +59,7 @@ export async function acceptLaunch() {
         '',
         '#' + (['overview', 'bookmarks', 'bookmarks?add=1', 'settings/browser'].includes(route) ? route : 'overview'),
     )
+    if (route === 'overview') sessionStorage.setItem('mf-after-pair', 'overview')
     const cfg = loadConfig()
     if (cfg.serverUrl.replace(/\/$/, '') !== location.origin) return
     localStorage.setItem(KEY, id)
@@ -102,7 +104,8 @@ export async function browserAction(cfg: AdminConfig, action: BrowserAction): Pr
     if (isMock()) {
         if (action === 'enable' || action === 'disable') demo.on = action === 'enable'
         if (action === 'bar' || action === 'other') demo.parent = action === 'bar' ? '1' : '2'
-        if (['missing', 'replace'].includes(action)) throw new Error('演示模式不会打开本机插件，请在真实服务中操作。')
+        if (['missing', 'replace', 'import-preview', 'import-start', 'import-status', 'onboarding-done'].includes(action))
+            throw new Error('演示模式不会打开本机插件，请在真实服务中操作。')
         return { ...demo }
     }
     const id = localStorage.getItem(KEY)

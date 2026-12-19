@@ -1,7 +1,37 @@
-import { useEffect, useState } from 'react'
+import { DEPLOYMENT_KINDS, deploymentLabel, type DeploymentKind } from '@mf/shared'
+import { useEffect, useRef, useState } from 'react'
 import { browser } from 'wxt/browser'
 import { getConfig, trackEvent, type ExtensionConfig } from '../../src/lib/api'
-import { disconnectService, probeService, selectService } from '../../src/lib/service-connection'
+import { continueOnboarding, isOnboardingComplete } from '../../src/lib/onboarding'
+import { DEFAULT_SELFHOSTED_ORIGIN, discoverLocalSelfhosted, disconnectService, officialCloudOrigin, probeService, selectService } from '../../src/lib/service-connection'
+
+export function OnboardingHint() {
+    const [pending, setPending] = useState(false)
+    useEffect(() => {
+        const refresh = () => void isOnboardingComplete().then(done => setPending(!done)).catch(() => setPending(true))
+        refresh()
+        const onChange = (changes: Record<string, unknown>) => {
+            if (changes.onboardingComplete || changes.token) refresh()
+        }
+        browser.storage.onChanged.addListener(onChange)
+        return () => browser.storage.onChanged.removeListener(onChange)
+    }, [])
+    if (!pending) return null
+    return (
+        <div className="rounded-xl bg-[var(--tint)] p-3">
+            <p className="text-[13px] font-medium leading-6">请完成初始化</p>
+            <p className="muted mt-1 text-xs leading-5">连接服务并走完安装引导后，就可以开始收藏和整理。</p>
+            <button
+                className="accent mt-2 text-xs font-medium"
+                onClick={() => {
+                    void browser.runtime.sendMessage({ type: 'open-welcome' }).catch(() => continueOnboarding())
+                }}
+            >
+                继续完成初始化
+            </button>
+        </div>
+    )
+}
 
 export function Pending() {
     const [pending, setPending] = useState('')
@@ -55,6 +85,48 @@ export function Connection({
     const [confirm, setConfirm] = useState<'disconnect' | 'remove'>()
     const known = cfg.servers ?? []
     const linked = !!cfg.token
+    const [expected, setExpected] = useState<DeploymentKind>()
+    const expectedRef = useRef(expected)
+    expectedRef.current = expected
+    const [foundLocal, setFoundLocal] = useState('')
+    const activeKind = cfg.deployment ?? known.find(s => s.url === savedAddress)?.deployment
+    const cloudOrigin = officialCloudOrigin()
+    const knownOf = (kind: DeploymentKind) =>
+        known.find(s => (s.deployment ?? (s.mode === 'self' ? 'selfhosted' : s.mode)) === kind)?.url ?? ''
+    const groups = [
+        ...DEPLOYMENT_KINDS.map(kind => ({
+            label: deploymentLabel(kind),
+            items: known.filter(s => (s.deployment ?? (s.mode === 'self' ? 'selfhosted' : s.mode)) === kind),
+        })),
+        { label: '旧版连接', items: known.filter(s => !s.deployment && !s.mode) },
+    ]
+    const fillSelfhosted = (detected = foundLocal) => knownOf('selfhosted') || detected || DEFAULT_SELFHOSTED_ORIGIN
+    const fillCloud = () => cloudOrigin || knownOf('cloud')
+    const choose = (kind: DeploymentKind) => {
+        reset()
+        setExpected(kind)
+        setAddress(kind === 'cloud' ? fillCloud() : fillSelfhosted())
+        if (kind === 'selfhosted') {
+            void discoverLocalSelfhosted().then(url => {
+                if (!url || expectedRef.current !== 'selfhosted') return
+                setFoundLocal(url)
+                setAddress(current => (!current || current === DEFAULT_SELFHOSTED_ORIGIN ? url : current))
+            })
+        }
+    }
+    useEffect(() => {
+        if (savedAddress) return
+        let cancelled = false
+        void discoverLocalSelfhosted().then(url => {
+            if (cancelled || !url || expectedRef.current === 'cloud') return
+            setFoundLocal(url)
+            setExpected(current => current ?? 'selfhosted')
+            setAddress(current => current || url)
+        })
+        return () => {
+            cancelled = true
+        }
+    }, [savedAddress])
     function reset() {
         setConfirm(undefined)
         setError('')
@@ -68,8 +140,8 @@ export function Connection({
             if (action === 'test') {
                 const startedAt = Date.now()
                 try {
-                    const service = await probeService(address)
-                    setNote('服务可用 · ' + service.url)
+                    const service = await probeService(address, expected)
+                    setNote(`服务可用 · ${deploymentLabel(service.deployment)} · ${service.url}`)
                     void trackEvent('connection_result', { ok: true, method: 'popup' }, 'popup')
                     void trackEvent(
                         'operation_finished',
@@ -95,7 +167,7 @@ export function Connection({
                     throw probeErr
                 }
             } else if (action === 'open') {
-                await selectService(cfg, address)
+                await selectService(cfg, address, expected)
                 const result = await browser.runtime.sendMessage({ type: 'open-admin' })
                 if (!result?.ok) throw new Error('管理台打开失败，请重新打开插件。')
                 window.close()
@@ -106,6 +178,7 @@ export function Connection({
                 setCfg(next)
                 setAddress(next.activeServer ?? '')
                 setEditing(!next.activeServer)
+                setExpected(undefined)
                 if (!revoked)
                     setError('已清除本机对应凭据，服务端未确认撤销。恢复网络后请在管理台「账号与安全」撤销插件会话。')
                 else setNote(removed ? '已移除服务地址' : '已断开，管理台仍可使用。')
@@ -129,9 +202,10 @@ export function Connection({
                     </button>
                 )}
             </header>
+            <OnboardingHint />
             {!linked && (
                 <p className="muted text-[13px] leading-relaxed">
-                    前往管理台登录或注册后，插件会自动连接。
+                    先选官方云或自部署。选好后会自动填入常用地址，一般不用自己填写。登录完成后，插件会自动连接。
                 </p>
             )}
             {linked && expired && (
@@ -149,13 +223,32 @@ export function Connection({
                         reset()
                         setEditing(!editing)
                         setAddress(savedAddress)
+                        setExpected(undefined)
                     }}
                 >
-                    {linked ? '切换服务' : '自建服务地址'}
+                    {linked ? '切换服务' : '服务连接'}
                     <span aria-hidden="true">{editing ? '▴' : '▾'}</span>
                 </button>
                 {editing ? (
                     <div className="mt-2">
+                        <div className="mb-2 flex flex-wrap gap-2 text-xs">
+                            {(['cloud', 'selfhosted'] as const).map(kind => (
+                                <button type="button" key={kind} aria-pressed={expected === kind} disabled={busy}
+                                    className={`rounded-md px-2 py-1.5 ${expected === kind ? 'accent bg-[var(--tint)] font-semibold' : 'muted hover:bg-[var(--hover)]'}`}
+                                    onClick={() => choose(kind)}>连接{deploymentLabel(kind)}</button>
+                            ))}
+                        </div>
+                        {expected && (
+                            <p className="muted mb-2 text-xs">
+                                {expected === 'selfhosted'
+                                    ? foundLocal
+                                        ? `已找到本机书签服务 ${foundLocal}。如果服务装在 NAS 或其他电脑，再改成那台设备的地址。`
+                                        : `已填入本机默认地址 ${DEFAULT_SELFHOSTED_ORIGIN}。如果服务装在 NAS 或其他电脑，再改成那台设备的地址。`
+                                    : fillCloud()
+                                      ? '已填入官方云地址。确认后即可前往管理台登录。'
+                                      : '这份扩展还没有官方云地址。本机或自己的服务器请改选「连接自部署」。如果有人发给你预览地址，再填到下面。'}
+                            </p>
+                        )}
                         {known.length > 0 && (
                             <select
                                 className="field"
@@ -165,13 +258,16 @@ export function Connection({
                                 onChange={e => {
                                     reset()
                                     setAddress(e.target.value)
+                                    setExpected(undefined)
                                 }}
                             >
                                 <option value="">使用新地址</option>
-                                {known.map(s => (
-                                    <option key={s.url} value={s.url}>
-                                        {s.label} · {s.url}
-                                    </option>
+                                {groups.filter(group => group.items.length).map(group => (
+                                    <optgroup key={group.label} label={group.label}>
+                                        {group.items.map(s => (
+                                            <option key={s.url} value={s.url}>{s.label} · {s.url}</option>
+                                        ))}
+                                    </optgroup>
                                 ))}
                             </select>
                         )}
@@ -179,7 +275,7 @@ export function Connection({
                             type="url"
                             className="field"
                             aria-label="服务地址"
-                            placeholder="http://192.168.1.10:3000"
+                            placeholder={expected === 'cloud' ? 'https:// 开头的官方云地址' : DEFAULT_SELFHOSTED_ORIGIN}
                             autoComplete="off"
                             spellCheck={false}
                             disabled={busy}
@@ -194,7 +290,7 @@ export function Connection({
                         )}
                     </div>
                 ) : (
-                    <p className="muted mt-1 break-all text-xs">{address || '请填写自建服务地址'}</p>
+                    <p className="muted mt-1 break-all text-xs">{address ? `${deploymentLabel(activeKind)} · ${address}` : '请先选择官方云或自部署'}</p>
                 )}
                 <div className="mt-2 flex justify-between text-xs">
                     <button className="accent py-1" disabled={busy || !address.trim()} onClick={() => void run('test')}>

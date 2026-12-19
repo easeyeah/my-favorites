@@ -1,3 +1,4 @@
+import { MATERIAL_CATEGORY_GUIDANCE } from '../materials/category-policy'
 import { PURPOSE_EVIDENCE_MAX } from '../pipeline/purpose'
 import { CLASSIFY_PRINCIPLE, PURPOSE_MAPPING } from '../pipeline/classify-prompt'
 import { JUDGE_CRITERIA } from '../materials/material-judge'
@@ -111,7 +112,7 @@ export function judgeSystem(): string {
         '你是资料整理助手。判断每个网页是否属于「资料」：有独立完整内容、值得保存下来阅读、检索或引用的文章、教程、具体文档内容页、报告等。\n' +
         // D100：判定判据单一来源（material-judge JUDGE_CRITERIA），与收纳盒/目录扫描同一口径
         JUDGE_CRITERIA +
-        `\n对属于资料的条目给出内容分类路径 category：最多两级，每级不超过 ${CATEGORY_LEVEL_MAX} 个字，概括内容主题（如 ["技术开发","容器部署"]），不要用「文章」「资料」「其他」这类无意义名称。existingCategories 是用户已有的资料分类，语义一致时优先原样复用其中一项。\n` +
+        `\n${MATERIAL_CATEGORY_GUIDANCE} 一批中多条共享的细分主题可提议二级。对属于资料的条目给出内容分类路径 category：最多两级，每级不超过 ${CATEGORY_LEVEL_MAX} 个字，概括内容主题（如 ["技术开发","容器部署"]），不要用「文章」「资料」「其他」这类无意义名称。existingCategories 是用户已有的资料分类，语义一致时优先原样复用其中一项。\n` +
         'knownMaterial 为 true 的条目已确认是资料（网址形态或既有判定），只需给出分类，material 固定为 true。\n' +
         'confidence 表示对 material 与分类判断的把握（0 到 1）；把握不足就给低分，宁可保守。\n' +
         '只返回 JSON：{"results":[{"index":0,"material":true,"confidence":0.9,"category":["一级","二级"]}]}，必须覆盖每一个 index。'

@@ -187,7 +187,7 @@ export function NavFolderPicker({
                                     >
                                         {checked && <Check className="size-3" />}
                                     </span>
-                                    <span className="min-w-0 flex-1 truncate">{q ? row.path : row.name}</span>
+                                    <span className="list-title min-w-0 flex-1 truncate" data-current={checked}>{q ? row.path : row.name}</span>
                                     {locked && <span className="text-muted-foreground shrink-0 text-xs">固定不公开</span>}
                                     {covered !== null && (
                                         <span className="text-muted-foreground shrink-0 text-xs">

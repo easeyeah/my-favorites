@@ -9,8 +9,6 @@ const PRIVATE_VISIBLE_STORAGE_KEY = 'mf-show-private'
 
 export const SESSION_KEYS = [CONFIG_KEY, TOKEN_KEY, TOKENS_KEY, PRIVATE_VISIBLE_STORAGE_KEY]
 
-export const OFFICIAL_CLOUD_URL = 'https://cloud.my-favorites.app'
-
 export function defaultServerUrl(): string {
     if (typeof location === 'undefined') return 'http://127.0.0.1:3000'
     if (location.protocol.startsWith('http')) return location.origin

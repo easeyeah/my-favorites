@@ -76,7 +76,7 @@ describe('D43 敏感内容旁路功能点', () => {
         const ops = env.store.db
             .prepare("SELECT * FROM pending_browser_ops WHERE browser_bookmark_id = 'bb-s1' AND status = 'pending'")
             .all() as Array<{ target_browser_parent_id: string }>
-        expect(ops.some(o => o.target_browser_parent_id === 'mf-folder:私人收藏')).toBe(true)
+        expect(ops.some(o => o.target_browser_parent_id === `app-folder:${privateFolder.id}`)).toBe(true)
 
         // 幂等：再跑一次零增量、不产生新版本
         const again = (await (await env.app.request('/api/v1/tidy/sensitive', { method: 'POST' })).json()) as {
@@ -105,8 +105,8 @@ describe('D43 敏感内容旁路功能点', () => {
             .prepare("SELECT * FROM pending_browser_ops WHERE browser_bookmark_id = 'bb-s1' AND status = 'pending'")
             .all() as Array<{ target_browser_parent_id: string }>
         // 旧「移入私人收藏」镜像已取消，只剩回原目录的反向镜像
-        expect(opsAfter.every(o => o.target_browser_parent_id !== 'mf-folder:私人收藏')).toBe(true)
-        expect(opsAfter.some(o => o.target_browser_parent_id.startsWith('mf-folder:'))).toBe(true)
+        expect(opsAfter.every(o => o.target_browser_parent_id !== `app-folder:${privateFolder.id}`)).toBe(true)
+        expect(opsAfter.some(o => o.target_browser_parent_id.startsWith('app-folder:'))).toBe(true)
     })
 
     it('事前旁路：词表命中项绝不进 LLM 批次', async () => {

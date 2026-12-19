@@ -1,7 +1,7 @@
 import { filterItemsByRootScope, parseNetscapeBookmarks } from '@mf/shared'
 import type { Bookmark } from '../../api'
 import { type DemoBookmark, cacheFail, g, db, nid, now, type MockCtx } from '../db'
-import { buildLinkReport, suggestFolder, privateVisibleIn } from '../helpers'
+import { buildLinkReport, suggestFolder, privateVisibleIn, subtreeIds } from '../helpers'
 
 export function handleBookmarks(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
 interface BookmarkDetailLike {
@@ -19,18 +19,23 @@ interface BookmarkDetailLike {
         list = list.filter(b => !(b as DemoBookmark).materialized)
         // D43 边界与服务端一致：默认过滤私密，X-MF-Private 为已鉴权管理面的显式显示开关
         if (!privateVisibleIn(ctx)) list = list.filter(b => b.is_private !== 1)
-        // G：folderId = 直属书签（与服务端 listBookmarks `folder_id = ?` 同口径）——
-        // 树行 totalCount 是子树聚合、列表是直属，演示态此前用子树恰好掩盖了这两个范围的差异
-        if (folderId) list = list.filter(b => b.folder_id === folderId)
+        const invalidScope = status === 'invalid' || status === 'suspect'
+        const suspectRow = (b: Bookmark) =>
+            b.status === 'suspect' || (b.status === 'normal' && Boolean(cacheFail(b)?.startsWith('403')))
+        // G：普通列表 folderId = 直属书签。D246：失效 / 疑似与检测同为子树。
+        if (folderId) {
+            if (invalidScope) {
+                const ids = subtreeIds(folderId)
+                list = list.filter(b => ids.has(b.folder_id))
+            } else {
+                list = list.filter(b => b.folder_id === folderId)
+            }
+        }
         if (status === 'invalid') {
             // D108：「失效」页合并视图——确认失效在前、疑似在后（与服务端 status=invalid 同序，可翻页）
-            list = [
-                ...list.filter(b => b.status === 'dead'),
-                ...list.filter(b => b.status === 'normal' && cacheFail(b)?.startsWith('403')),
-            ]
+            list = [...list.filter(b => b.status === 'dead'), ...list.filter(suspectRow)]
         } else if (status === 'suspect') {
-            // 疑似失效：未被确认失效、抓取被 403 反爬拦截（保守规则仅标注）
-            list = list.filter(b => b.status === 'normal' && cacheFail(b)?.startsWith('403'))
+            list = list.filter(suspectRow)
         } else if (status) {
             list = list.filter(b => b.status === status)
         }
@@ -227,6 +232,35 @@ interface BookmarkDetailLike {
     }
 
     // ---------- 书签写操作 ----------
+    if (method === 'POST' && path === '/bookmarks/batch-move') {
+        const body = (ctx.body ?? {}) as { ids?: string[]; folderId?: string }
+        if (!Array.isArray(body.ids) || body.ids.length === 0 || !body.folderId) {
+            return { error: 'invalid_request', hint: '需要 ids 与 folderId' }
+        }
+        if (!db.folders.some(f => f.id === body.folderId)) {
+            return { error: 'invalid_target_folder', hint: '目标目录不存在或不可作为移动目标' }
+        }
+        const moves: Array<{ id: string; from: string; to?: string }> = []
+        for (const id of body.ids) {
+            const b = db.bookmarks.find(x => x.id === id)
+            if (!b || b.folder_id === body.folderId) continue
+            moves.push({ id, from: b.folder_id, to: body.folderId })
+            b.folder_id = body.folderId
+        }
+        if (moves.length === 0) return { moved: 0, versionId: null, movedIds: [], requested: body.ids.length }
+        const versionId = nid('ver')
+        db.versions.unshift({
+            id: versionId,
+            session_id: null,
+            kind: `批量移动 ${moves.length} 条`,
+            reverted: 0,
+            created_at: now(),
+            actionCount: moves.length,
+            moves,
+        })
+        return { moved: moves.length, versionId, movedIds: moves.map(m => m.id), requested: body.ids.length }
+    }
+
     if (method === 'PATCH' && seg[0] === 'bookmarks' && seg.length === 2) {
         const b = db.bookmarks.find(x => x.id === seg[1])
         if (!b) return undefined
@@ -296,12 +330,13 @@ interface BookmarkDetailLike {
 
     if (method === 'POST' && /^\/bookmarks\/[\w-]+\/click$/.test(path)) return { ok: true }
 
-    // D108：一键归档范围内全部确认失效书签（演示态）——范围 = 直属书签（与服务端 archiveDead `folder_id = ?` 同口径）
+    // D108 / D246：一键归档范围内全部确认失效书签——folderId = 目录子树，与检测同口径
     if (method === 'POST' && path === '/bookmarks/archive-dead') {
         const fid = (ctx.body as { folderId?: string | null } | undefined)?.folderId ?? null
+        const ids = fid ? subtreeIds(fid) : null
         let archived = 0
         for (const b of db.bookmarks) {
-            if (b.status === 'dead' && (fid === null || b.folder_id === fid)) {
+            if (b.status === 'dead' && (ids === null || ids.has(b.folder_id))) {
                 b.status = 'archived'
                 archived++
             }

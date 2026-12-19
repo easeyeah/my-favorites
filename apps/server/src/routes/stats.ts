@@ -4,6 +4,7 @@
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Hono } from 'hono'
+import type { StorageStats } from '@mf/shared'
 import type { RouteContext } from './context'
 
 /** 递归目录大小（MB，1 位小数）；目录不存在返回 0。 */
@@ -70,18 +71,27 @@ export function mountStats(api: Hono, ctx: RouteContext): void {
         })
     })
 
-    // D127：设置页存储卡此前只有 mock。真实口径 = 实例级目录大小（多用户共享一个 DATA_DIR）。
     api.get('/stats/storage', c => {
+        if (ctx.policy.isCloud) {
+            const snapshotBytes = store.snapshotUsageBytes()
+            const snapshotsMb = Math.round((snapshotBytes / 1_000_000) * 10) / 10
+            const stats: StorageStats = {
+                scope: 'account', snapshotBytes, snapshotsMb, sqliteMb: 0, iconsMb: 0, backupsMb: 0, totalMb: snapshotsMb,
+            }
+            return c.json(stats)
+        }
+        // 自部署沿用 D127 实例磁盘口径。
         const sqlite = dbMb()
         const snapshotsMb = dirMb(join(dataDir, 'snapshots'))
         const iconsMb = Math.round((dirMb(join(dataDir, 'favicons')) + dirMb(join(dataDir, 'icons'))) * 10) / 10
         const backupsMb = dirMb(join(dataDir, 'backups'))
         return c.json({
+            scope: 'instance',
             sqliteMb: sqlite,
             snapshotsMb,
             iconsMb,
             backupsMb,
             totalMb: Math.round((sqlite + snapshotsMb + iconsMb + backupsMb) * 10) / 10,
-        })
+        } satisfies StorageStats)
     })
 }

@@ -1,5 +1,6 @@
 import { zipChunks, type ZipEntryInput } from '@mf/shared'
 import type { Bookmark } from '../api'
+import { mockServerInfo } from '../mock-mode'
 import { d, db, now, type MockMaterial } from './db'
 
 /** 免登录根路由（登录 / 首启设置）——演示模式任意密码可进 */
@@ -10,7 +11,7 @@ export function mockRootPost(path: string, body: unknown): unknown {
         return { token: 'mock-token-demo', tokenId: 'tok-demo' }
     }
     if (path === '/auth/register') {
-        if (!db.registrationOpen) return { error: 'register_closed' }
+        if (!mockServerInfo().registrationOpen) return { error: 'register_closed' }
         const b = (body as { username?: string; password?: string }) ?? {}
         if (!b.username || !b.password) return { error: '用户名与密码必填' }
         if (b.password.length < 8) return { error: 'password_too_short_min_8' }
@@ -217,6 +218,3 @@ function demoMaterialMd(m?: MockMaterial, b?: Bookmark): string {
         '',
     ].join('\n')
 }
-
-/** 供连接状态展示（D139：常量收口 mock-mode，本出口保留兼容） */
-export { MOCK_SERVER_INFO } from '../mock-mode'

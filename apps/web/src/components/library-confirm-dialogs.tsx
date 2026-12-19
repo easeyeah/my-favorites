@@ -16,8 +16,8 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { Bookmark } from '@/lib/api'
+import { FolderPickList } from '@/components/folder-pick-list'
+import type { Bookmark, FolderTreeNode } from '@/lib/api'
 
 export interface LibraryDialogsCtx {
     pendingDelete: Bookmark | null
@@ -34,7 +34,7 @@ export interface LibraryDialogsCtx {
     checked: Set<string>
     batchTarget: string
     setBatchTarget: Dispatch<SetStateAction<string>>
-    flatFolders: Array<{ id: string; path: string }>
+    tree: FolderTreeNode[]
     batchPatch: (body: Record<string, unknown>, okText: (n: number) => string) => Promise<void>
     batchDelete: () => Promise<void>
 }
@@ -44,7 +44,7 @@ export function LibraryConfirmDialogs({ ctx }: { ctx: LibraryDialogsCtx }) {
         pendingDelete, setPendingDelete, remove,
         purgeArchivedOpen, setPurgeArchivedOpen, purgingArchived, purgeArchived,
         batchMoveOpen, setBatchMoveOpen, batchDeleteOpen, setBatchDeleteOpen,
-        checked, batchTarget, setBatchTarget, flatFolders, batchPatch, batchDelete,
+        checked, batchTarget, setBatchTarget, tree, batchPatch, batchDelete,
     } = ctx
     return (
         <>
@@ -106,23 +106,12 @@ export function LibraryConfirmDialogs({ ctx }: { ctx: LibraryDialogsCtx }) {
 
 {/* 批量移动（框选 / 复选后） */}
 <Dialog open={batchMoveOpen} onOpenChange={setBatchMoveOpen}>
-    <DialogContent className="sm:max-w-sm">
+    <DialogContent className="sm:max-w-md">
         <DialogHeader>
             <DialogTitle>移动 {checked.size} 条到…</DialogTitle>
             <DialogDescription>移动直接生效，并记入整理版本历史（可回滚）。</DialogDescription>
         </DialogHeader>
-        <Select value={batchTarget} onValueChange={setBatchTarget}>
-            <SelectTrigger className="w-full">
-                <SelectValue placeholder="选择目标目录" />
-            </SelectTrigger>
-            <SelectContent className="max-h-72">
-                {flatFolders.map(f => (
-                    <SelectItem key={f.id} value={f.id}>
-                        {f.path}
-                    </SelectItem>
-                ))}
-            </SelectContent>
-        </Select>
+        <FolderPickList tree={tree} value={batchTarget} onChange={setBatchTarget} />
         <DialogFooter>
             <DialogClose asChild>
                 <Btn>取消</Btn>

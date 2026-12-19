@@ -72,7 +72,7 @@ describe('Capabilities 导航（D191）', () => {
 
     it('深链激活对应分区', () => {
         const { aside } = renderCapabilities('mcp')
-        expect(aside().getByRole('button', { name: /MCP 接入/ }).className).toContain('bg-accent')
+        expect(aside().getByRole('button', { name: /MCP 接入/ })).toHaveAttribute('aria-current', 'page')
         expect(screen.getByRole('heading', { name: 'MCP 接入' })).toBeInTheDocument()
     })
 

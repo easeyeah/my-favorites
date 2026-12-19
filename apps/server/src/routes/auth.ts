@@ -8,6 +8,7 @@ import { mountBrowserLink } from './browser-link'
  */
 import type { Hono } from 'hono'
 import type { AuditScope } from '@mf/shared'
+import { MCP_TOKEN_LABEL } from '../db/registry'
 import { currentUserId, SELF_USER_ID } from '../db/tenancy'
 import { login, authEnabled } from '../security/auth'
 import { hashPassword, verifyPasswordHash, passwordWithinLimit } from '../security/password'
@@ -47,6 +48,60 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
         return c.json({
             tokens: registry.listTokens(currentUserId()).map(t => ({ ...t, current: t.token_id === current?.tokenId })),
         })
+    })
+
+    const currentResolved = (c: { req: { header: (n: string) => string | undefined } }) => {
+        const raw = (c.req.header('authorization') ?? '').replace(/^Bearer /, '')
+        return raw ? registry.resolveToken(raw) : undefined
+    }
+
+    const rejectMcpTokenIssuer = (c: {
+        json: (body: { error: string; hint?: string }, status: 401 | 403) => Response
+        req: { header: (n: string) => string | undefined }
+    }) => {
+        const current = currentResolved(c)
+        if (!current || current.userId !== currentUserId()) return c.json({ error: 'unauthorized' }, 401)
+        if (current.label === MCP_TOKEN_LABEL) {
+            return c.json({ error: 'mcp_token_scope', hint: 'MCP 令牌不能签发或管理接入令牌' }, 403)
+        }
+        return null
+    }
+
+    api.get('/auth/mcp-token', c => {
+        const denied = rejectMcpTokenIssuer(c)
+        if (denied) return denied
+        const active = registry.activeMcpToken(currentUserId())
+        return c.json({
+            active: !!active,
+            token_id: active?.token_id ?? null,
+            created_at: active?.created_at ?? null,
+            last_used_at: active?.last_used_at ?? null,
+        })
+    })
+
+    api.post('/auth/mcp-token', c => {
+        const denied = rejectMcpTokenIssuer(c)
+        if (denied) return denied
+        const uid = currentUserId()
+        registry.revokeMcpTokens(uid)
+        const created = registry.createToken(uid, MCP_TOKEN_LABEL, null)
+        registry.audit(
+            'token.mcp_issued',
+            '签发 MCP 接入令牌',
+            clientKeyOf(c),
+            meta('personal', uid, uid),
+        )
+        return c.json({ token: created.token, tokenId: created.tokenId, expires_at: null })
+    })
+
+    api.delete('/auth/mcp-token', c => {
+        const denied = rejectMcpTokenIssuer(c)
+        if (denied) return denied
+        const uid = currentUserId()
+        const revoked = registry.revokeMcpTokens(uid)
+        if (revoked)
+            registry.audit('token.revoked', '撤销 MCP 接入令牌', clientKeyOf(c), meta('personal', uid, uid))
+        return c.json({ revoked: revoked > 0 })
     })
 
     api.post('/auth/tokens/revoke-others', c => {

@@ -11,10 +11,11 @@ import { Readable } from 'node:stream'
 import { currentUserId, runAsUser } from '../db/tenancy'
 import type { MaterialFilter } from '../db/store/rows'
 import { buildMaterialMarkdown, removeCoverFile } from '../services/materials/materials'
-import { buildMaterialCleaningPage, buildMaterialViewHtml, kbZipChunks } from '../services/materials/kb-export'
+import { buildMaterialCleaningPage, buildMaterialViewHtml, materialReadingSnapshot, kbZipChunks } from '../services/materials/kb-export'
 import { MATERIAL_VIEW_COOKIE, materialViewErrorHtml, readViewCookie, signMaterialView, verifyMaterialView } from '../security/material-view'
 import { entitlementJson } from '../deployment/guards'
-import { handleMcpRequest } from '../services/materials/mcp'
+import { handleMcpGet, handleMcpRequest } from '../services/materials/mcp'
+import { confirmPendingDelete, dismissPendingDelete, listPendingDeletes } from '../services/materials/mcp-library'
 import { privateVisible, type RouteContext } from './context'
 import { contentEligible, recordServerEvent, trackFeatureUsed } from '../services/analytics'
 
@@ -211,6 +212,26 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
         return c.json({ url: `/materials/${encodeURIComponent(String(m.id))}/view`, expiresAt: token.expiresAt })
     })
 
+    api.on(['GET', 'POST'], '/materials/:id/reformat', c => {
+        c.header('Cache-Control', 'private, no-store')
+        const owner = c.req.header('X-MF-Preview-Owner')
+        if (owner && owner !== currentUserId()) return c.json({ error: 'account_changed', hint: '当前登录账号与预览资料的账号不同，请切回原账号。' }, 403)
+        const m = store.getMaterial(c.req.param('id'))
+        if (!m || (m.is_private === 1 && !privateVisible(c))) return c.json({ error: 'not_found' }, 404)
+        if (m.type !== 'article' || !String(m.l2_text ?? '').trim()) {
+            return c.json({ error: 'missing_body', hint: '缺少可整理的正文，请先重新提取正文' }, 422)
+        }
+        const id = String(m.bookmark_id)
+        if (c.req.method === 'GET') {
+            const result = pipeline.contentCleanState(id)
+            return c.json(result.state === 'clean' ? { ...result, ...materialReadingSnapshot(m) } : result)
+        }
+        pipeline.startContentClean(id, true)
+        const result = pipeline.contentCleanState(id)
+        if (result.state === 'failed') return c.json({ error: 'clean_failed', hint: result.reason }, 422)
+        return c.json(result, 202)
+    })
+
     // D168 重新提取正文（用户显式单条动作）：已转资料的书签走 crawlOne 重抓通道
     // （allowMaterialized），新正文落库时旧 AI 提纯版同语句作废（store.upsertCache）——
     // 下一面查看自动触发重提纯（等待页）。存量旧提取（pre-D166 无链接）靠此补齐。
@@ -284,6 +305,23 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
     })
 
     // ---------- D64 MCP 端点：书签库与资料库的 AI 一等消费面（D143 扩展为书签读写；鉴权随 /api/v1 中间件） ----------
+    // D240：待确认删除只给登录会话；MCP 令牌范围闸会拒绝这些路径。
+    api.get('/mcp/pending-deletes', c => {
+        const items = listPendingDeletes(store)
+        return c.json({ items, total: items.length })
+    })
+    api.post('/mcp/pending-deletes/:id/confirm', c => {
+        const out = confirmPendingDelete(store, c.req.param('id'))
+        if (!out.ok) return c.json({ error: out.error, hint: out.hint }, out.error === 'not_found' ? 404 : 400)
+        return c.json({ ok: true, deleted: out.deleted })
+    })
+    api.post('/mcp/pending-deletes/:id/dismiss', c => {
+        if (!dismissPendingDelete(store, c.req.param('id'))) {
+            return c.json({ error: 'not_found', hint: '待确认删除不存在或已处理。' }, 404)
+        }
+        return c.json({ ok: true })
+    })
+    api.get('/mcp', () => handleMcpGet())
     api.post('/mcp', async c => {
         const res = await handleMcpRequest(store, pipeline, c, async () => {
             const decision = await ctx.entitlements.checkWrite(currentUserId(), 'mcp.bookmarks_add')
@@ -319,7 +357,7 @@ export function mountMaterialView(root: Hono, ctx: RouteContext): void {
     // D162 提纯状态机（D167 重构时曾误删——查看即触发 AI 提纯的入口必须在此）：
     // 无提纯版且有全文 → 触发后台清洗 + 等待页（meta refresh 自动重开，完成后即干净版）；
     // 清洗失败 → 渲染原文 + 人话提示；成功/无需清洗 → 干净文档（含「已 AI 提纯」标识）。
-    root.get('/materials/:id/view', c => {
+    root.get('/materials/:id/view', async c => {
         const uidOr = resolveUid(c)
         if (uidOr instanceof Response) return uidOr
         const m = runAsUser(uidOr, () => store.getMaterial(c.req.param('id')))
@@ -333,16 +371,22 @@ export function mountMaterialView(root: Hono, ctx: RouteContext): void {
 
         const hasClean = typeof m.l2_clean_text === 'string' && m.l2_clean_text.trim() !== ''
         const hasRaw = typeof m.l2_text === 'string' && m.l2_text.trim() !== ''
-        if (!hasClean && hasRaw) {
-            const state = pipeline.contentCleanState(String(m.bookmark_id))
-            if (state.state === 'raw') pipeline.startContentClean(String(m.bookmark_id))
-            // 启动后重读：同步失败（无模型/隐私拒绝）首轮即给原文+人话提示，不进无意义的等待页
-            const after = pipeline.contentCleanState(String(m.bookmark_id))
+        const state = runAsUser(uidOr, () => pipeline.contentCleanState(String(m.bookmark_id)))
+        if (hasRaw && (!hasClean || state.state === 'failed')) {
+            let after = state
+            if (state.state === 'raw') {
+                const access = ctx.entitlements.kind === 'cloud' ? await ctx.entitlements.checkWrite(uidOr, 'material_clean') : null
+                if (access && !access.allowed) after = { state: 'failed', reason: access.failure?.hint ?? '云端暂不可整理' }
+                else after = runAsUser(uidOr, () => {
+                    pipeline.startContentClean(String(m.bookmark_id))
+                    return pipeline.contentCleanState(String(m.bookmark_id))
+                })
+            }
             if (after.state === 'failed') {
                 const reason = after.reason.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-                const html = buildMaterialViewHtml(m, mdHref).replace(
+                const html = buildMaterialViewHtml(m, mdHref, uidOr, state.state === 'inflight').replace(
                     '<div class="kb-body">',
-                    `<p class="kb-note">AI 提纯不可用：${reason}——以下为原始提取内容。</p>\n<div class="kb-body">`,
+                    `<p class="kb-note">AI 提纯不可用：${reason}——${hasClean ? '以下保留上次阅读版' : '以下为原始提取内容'}。</p>\n<div class="kb-body">`,
                 )
                 return new Response(html, {
                     headers: {
@@ -361,7 +405,7 @@ export function mountMaterialView(root: Hono, ctx: RouteContext): void {
                 },
             })
         }
-        return new Response(buildMaterialViewHtml(m, mdHref), {
+        return new Response(buildMaterialViewHtml(m, mdHref, uidOr, state.state === 'inflight'), {
             headers: {
                 'content-type': 'text/html; charset=utf-8',
                 'cache-control': 'private, no-store',

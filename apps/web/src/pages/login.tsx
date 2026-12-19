@@ -2,8 +2,9 @@
  * D214 统一登录：账号属于当前服务，部署能力决定注册和首启入口。
  * 留空用户名仍可使用旧单管理员密码登录；旧服务兼容 registrationOpen。
  */
+import { reportedDeployment } from '@mf/shared'
 import { useEffect, useRef, useState } from 'react'
-import { MonitorPlay, AlertCircle, KeyRound, ShieldCheck, UserRound } from 'lucide-react'
+import { CircleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
     Dialog,
@@ -14,22 +15,33 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { ApiError, auth, probeHealth, storeToken, type AdminConfig } from '@/lib/api'
+import { ApiError, auth, probeHealth, storeToken, type AdminConfig, type HealthInfo } from '@/lib/api'
 import { clearAnalyticsClientState, invalidateAnalyticsConsent } from '@/lib/analytics'
-import { LOGOUT_NOTICE, resumeBrowser } from '@/lib/browser-link'
-import { isMock, MOCK_KEY } from '@/lib/mock'
+import { LOGOUT_NOTICE, PAIR_HASH, resumeBrowser } from '@/lib/browser-link'
 import { clearCapabilityCache, derivePreLoginCapabilities } from '@/lib/capabilities'
+
+function LoginFeedback({ message, notice }: { message: string; notice?: boolean }) {
+    return (
+        <p role="alert" className={'flex items-start gap-2 text-xs leading-relaxed ' + (
+            notice ? 'text-amber-800 dark:text-amber-200' : 'text-red-700 dark:text-red-300'
+        )}>
+            <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+            <span>{message}</span>
+        </p>
+    )
+}
 
 export function LoginPage({
     cfg,
+    initialHealth,
     onSaveConfig,
     onAuthed,
 }: {
     cfg: AdminConfig
+    initialHealth: HealthInfo | null
     onSaveConfig: (c: AdminConfig) => void
     onAuthed: () => void
 }) {
-    const mock = isMock()
     const [logoutNotice] = useState(() => sessionStorage.getItem(LOGOUT_NOTICE))
     useEffect(() => { sessionStorage.removeItem(LOGOUT_NOTICE) }, [])
     const [serverUrl, setServerUrl] = useState(cfg.serverUrl || window.location.origin)
@@ -40,12 +52,21 @@ export function LoginPage({
     const [busy, setBusy] = useState(false)
     const [registerMode, setRegisterMode] = useState(false)
     const [confirm, setConfirm] = useState('')
-    const [registerAvailable, setRegisterAvailable] = useState(false)
+    const [health, setHealth] = useState(initialHealth)
+    const [checking, setChecking] = useState(false)
+    const [probeFailed, setProbeFailed] = useState(false)
     const probeId = useRef(0)
-    const [deployment, setDeployment] = useState<'selfhosted' | 'cloud'>('selfhosted')
-    const [legacyService, setLegacyService] = useState(true)
-    // D134/D214：自建首启初始化需引导凭据；官方云无首启提权面
-    const [setupRequired, setSetupRequired] = useState(false)
+    const serverInput = useRef<HTMLInputElement>(null)
+    const { register: registerAvailable, setup: setupRequired, legacy: legacyService } = derivePreLoginCapabilities(health)
+    const deployment = reportedDeployment(health)
+    const isCloud = deployment === 'cloud'
+    const showAddress = !isCloud || serverUrl.trim().replace(/\/$/, '') !== window.location.origin
+    const needsSetup = setupRequired && !isCloud && !legacyService
+    const showLegacyHint = Boolean(health && legacyService && !registerMode && !isCloud)
+    const pairing = location.hash === PAIR_HASH
+    const title = !health ? '连接书签服务' : needsSetup ? '初始化自部署实例'
+        : isCloud ? (registerMode ? '注册官方云账号' : '登录官方云')
+        : registerMode ? '注册账号' : deployment === 'selfhosted' ? '登录自部署实例' : '登录书签服务'
     const [registerToken, setRegisterToken] = useState('')
     const [setupOpen, setSetupOpen] = useState(false)
     const [setupPassword, setSetupPassword] = useState('')
@@ -53,29 +74,40 @@ export function LoginPage({
     const [setupErr, setSetupErr] = useState('')
 
     const refreshRegistrationPolicy = async (target: string) => {
-        if (mock) return
         const id = ++probeId.current
-        const info = await probeHealth(target)
+        setChecking(true)
+        setProbeFailed(false)
+        const info = await probeHealth(target.trim())
         if (probeId.current !== id) return
-        if (info?.ok) {
-            const view = derivePreLoginCapabilities(info)
-            setDeployment(view.deployment)
-            setLegacyService(view.legacy)
-            setRegisterAvailable(view.register)
-            setSetupRequired(view.setup)
-        }
+        setHealth(info)
+        setChecking(false)
+        setProbeFailed(!info)
+        if (!derivePreLoginCapabilities(info).register) setRegisterMode(false)
     }
-    const isCloud = deployment === 'cloud'
-    const showAddress = !isCloud || serverUrl.replace(/\/$/, '') !== window.location.origin
 
     useEffect(() => {
-        void refreshRegistrationPolicy(cfg.serverUrl)
+        if (!initialHealth) void refreshRegistrationPolicy(cfg.serverUrl || window.location.origin)
+        return () => { probeId.current++ }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 
-    useEffect(() => {
-        if (!registerAvailable) setRegisterMode(false)
-    }, [registerAvailable])
+    const changeAddress = (target: string) => {
+        probeId.current++
+        setServerUrl(target)
+        setHealth(null)
+        setChecking(false)
+        setProbeFailed(false)
+        setRegisterMode(false)
+        setUsername('')
+        setPassword('')
+        setConfirm('')
+        setRegisterToken('')
+        setSetupOpen(false)
+        setSetupPassword('')
+        setSetupToken('')
+        setSetupErr('')
+        setErr('')
+    }
 
     const authed = async (token: string, next: AdminConfig, rememberToken: boolean) => {
         // D213：身份/实例变更时清理旧账号分析待发队列与授权缓存
@@ -91,15 +123,14 @@ export function LoginPage({
     }
 
     const submit = async () => {
-        if (!password || busy) return
+        if (!password || busy || !health || (isCloud && !username.trim())) return
         if (registerMode && password !== confirm) {
             setErr('两次输入的密码不一致')
             return
         }
         setBusy(true)
         setErr('')
-        const next = { ...cfg, serverUrl: serverUrl.replace(/\/$/, '') }
-        onSaveConfig(next)
+        const next = { serverUrl: serverUrl.trim().replace(/\/$/, ''), token: '' }
         try {
             if (registerMode) {
                 const res = await auth.register(
@@ -124,38 +155,30 @@ export function LoginPage({
             const status = e instanceof ApiError ? e.status : 0
             const msg = e instanceof ApiError ? e.message : String(e)
             if (msg === 'auth_disabled') {
-                if (!isCloud) setSetupOpen(true)
-                setErr(
-                    isCloud
-                        ? '请使用用户名和密码登录'
-                        : '服务端还没有设置管理员密码（首次启动）。完成一次初始化即可。',
-                )
+                if (!isCloud && (setupRequired || legacyService)) setSetupOpen(true)
+                else setErr('无法登录。请确认当前服务和账号。')
             } else if (msg === 'username_taken') {
-                setErr('这个用户名已被注册，换一个试试')
+                setErr('用户名已被使用，请换一个。')
             } else if (msg === 'invalid_username') {
                 setErr('用户名需 3-32 位字母、数字、- 或 _')
             } else if (msg === 'password_too_short_min_8') {
                 setErr('密码至少 8 位')
             } else if (msg === 'register_closed') {
-                setRegisterAvailable(false)
-                setErr(
-                    isCloud
-                        ? '该服务端已关闭注册，请稍后再试或联系官方支持'
-                        : '自建实例为单用户，不开放注册；请使用首启时创建的账号登录',
-                )
+                setRegisterMode(false)
+                void refreshRegistrationPolicy(serverUrl)
+                setErr('注册暂未开放。已有账号可直接登录。')
             } else if (msg === 'setup_token_required') {
-                setSetupRequired(true)
-                setErr('全新实例的第一个账号需要部署引导凭据（服务器 data/bootstrap-token.txt 或 MF_SETUP_TOKEN）')
+                setErr('请填写部署引导凭据后再注册。')
             } else if (msg === 'user_limit_reached') {
                 setErr('该实例用户数已达上限，请联系管理员')
             } else if (msg === 'account_disabled') {
                 setErr(isCloud ? '该账号已被停用，请联系官方支持' : '该账号已被停用')
             } else if (status === 429) {
-                setErr('尝试过于频繁，已被限速，请稍后再试')
+                setErr('尝试次数过多，请稍后再试。')
             } else if (status === 401) {
-                setErr(username || registerMode ? '用户名或密码不对，再想想？' : '密码不对，再想想？')
+                setErr(username || registerMode ? '用户名或密码不正确。' : '密码不正确。')
             } else {
-                setErr(`登录失败：${msg}`)
+                setErr(registerMode ? '暂时无法注册，请稍后重试。' : '暂时无法登录，请稍后重试。')
             }
         } finally {
             setBusy(false)
@@ -163,239 +186,202 @@ export function LoginPage({
     }
 
     const submitSetup = async () => {
+        if (busy || !health || isCloud) return
         if (!setupPassword || setupPassword.length < 8) {
             setSetupErr('管理员密码至少 8 位')
             return
         }
+        setBusy(true)
         try {
             setSetupErr('')
-            const target = { ...cfg, serverUrl: serverUrl.replace(/\/$/, '') }
+            const target = { serverUrl: serverUrl.trim().replace(/\/$/, ''), token: '' }
             await auth.setup(target, setupPassword, setupToken)
             const res = await auth.login(target, setupPassword, 'web-admin')
             await authed(res.token, target, true)
             setSetupOpen(false)
         } catch (e) {
-            setSetupErr(e instanceof ApiError ? e.message : String(e))
+            const reason = e instanceof ApiError ? e.message : String(e)
+            setSetupErr(reason === 'setup_token_invalid' || reason === 'setup_token_required'
+                ? '请核对部署引导凭据。'
+                : reason === 'password_too_short_min_8' ? '密码至少 8 位。' : '暂时无法初始化，请检查服务后重试。')
+        } finally {
+            setBusy(false)
         }
     }
 
     return (
-        <div className="bg-muted/40 flex min-h-screen items-center justify-center p-6 text-foreground">
-            <div className="w-full max-w-sm">
-                <div className="bg-card rounded-2xl p-8 shadow-sm">
-                    <div className="mb-7 text-center">
-                        <img src="/brand/mark-color.svg" alt="my-favorites" className="mx-auto size-12" />
-                        <div className="mt-3 text-[17px] font-bold tracking-tight">my-favorites</div>
-                        <div className="text-muted-foreground mt-1 text-xs">收藏、整理和查找书签，支持 AI 辅助分类</div>
-                    </div>
+        <main className="bg-muted/40 flex min-h-screen items-center justify-center px-4 py-8 text-foreground">
+            <div className="bg-card w-full max-w-sm rounded-2xl p-6 shadow-sm sm:p-8">
+                <header className="mb-6 text-center">
+                    <img src="/brand/mark-color.svg" alt="my-favorites" className="mx-auto size-10" />
+                    <h1 className="mt-3 text-xl font-semibold tracking-tight">{title}</h1>
+                    {pairing && health && !registerMode && !needsSetup && (
+                        <p className="text-muted-foreground mt-2 text-xs">登录后连接当前浏览器，同步保持关闭。</p>
+                    )}
+                </header>
 
-                    {logoutNotice && !mock && <p role="alert" className="mb-4 text-sm text-amber-700">{logoutNotice}</p>}
+                {showAddress && (
+                    <div className="mb-4">
+                        <label htmlFor="login-server-url" className="mb-1.5 block text-xs font-medium">服务端地址</label>
+                        <Input
+                            id="login-server-url"
+                            ref={serverInput}
+                            type="url"
+                            className="font-mono text-xs"
+                            value={serverUrl}
+                            disabled={busy}
+                            onChange={event => changeAddress(event.target.value)}
+                            onBlur={event => {
+                                if (!health && !checking && event.currentTarget.value.trim() && event.currentTarget.validity.valid)
+                                    void refreshRegistrationPolicy(event.currentTarget.value)
+                            }}
+                            placeholder="http://nas-home.local:3000"
+                            autoComplete="url"
+                            required
+                            aria-describedby={!health ? 'login-server-status' : undefined}
+                            aria-invalid={probeFailed || undefined}
+                        />
+                        {!health && (
+                            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                                <p id="login-server-status" role={probeFailed ? 'alert' : 'status'}
+                                    className={probeFailed ? 'text-xs text-red-700 dark:text-red-300' : 'text-muted-foreground text-xs'}>
+                                    {checking ? '正在检查…' : probeFailed ? '连接失败，请核对地址。' : '检查地址后继续。'}
+                                </p>
+                                <Button type="button" size="sm" variant="outline" disabled={checking || !serverUrl.trim()}
+                                    onClick={() => {
+                                        if (serverInput.current?.reportValidity()) void refreshRegistrationPolicy(serverUrl)
+                                    }}>
+                                    检查连接
+                                </Button>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {health && (needsSetup ? (
+                    <div className="space-y-3">
+                        <p className="text-muted-foreground text-sm">首次使用，请先设置管理员密码。</p>
+                        <Button type="button" className="w-full" size="lg" disabled={busy} onClick={() => setSetupOpen(true)}>
+                            初始化自部署实例
+                        </Button>
+                    </div>
+                ) : (
                     <form
                         onSubmit={event => {
                             event.preventDefault()
                             void submit()
                         }}
+                        className="space-y-4"
                     >
-                        {showAddress && (
-                            <>
-                                <label htmlFor="login-server-url" className="text-muted-foreground mb-1 block text-xs">
-                                    服务端地址
-                                </label>
-                                <Input
-                                    id="login-server-url"
-                                    type="url"
-                                    className="mb-4 font-mono text-xs"
-                                    value={serverUrl}
-                                    onChange={event => {
-                                        probeId.current++
-                                        setServerUrl(event.target.value)
-                                        setDeployment('selfhosted')
-                                        setRegisterAvailable(false)
-                                        setSetupRequired(false)
-                                        setRegisterToken('')
-                                    }}
-                                    onBlur={() => void refreshRegistrationPolicy(serverUrl)}
-                                    placeholder="http://nas-home.local:3000"
-                                    autoComplete="url"
-                                    required
-                                />
-                            </>
-                        )}
-
-                        <label htmlFor="login-username" className="text-muted-foreground mb-1 block text-xs">
-                            {registerMode ? '用户名（3-32 位字母/数字/-/_）' : '用户名'}
-                        </label>
-                        <Input
-                            id="login-username"
-                            value={username}
-                            onChange={event => setUsername(event.target.value)}
-                            autoComplete="username"
-                            autoCapitalize="none"
-                            placeholder="alice"
-                            required={registerMode}
-                            aria-describedby={!registerMode ? 'login-username-hint' : undefined}
-                        />
-                        {!registerMode && (
-                            <p id="login-username-hint" className="text-muted-foreground mb-3 mt-1 text-[11px]">
-                                {isCloud
-                                    ? '使用注册邮箱/用户名对应的账号登录'
-                                    : '自建为单用户：使用首启账号登录；旧版本可留空用户名，仅输入密码。'}
-                            </p>
-                        )}
-
-                        <label htmlFor="login-password" className="text-muted-foreground mb-1 mt-3 block text-xs">
-                            {registerMode ? '设置密码（≥8 位）' : '密码'}
-                        </label>
-                        <Input
-                            id="login-password"
-                            type="password"
-                            value={password}
-                            onChange={event => setPassword(event.target.value)}
-                            autoComplete={registerMode ? 'new-password' : 'current-password'}
-                            minLength={registerMode ? 8 : undefined}
-                            placeholder="••••••••••"
-                            required
-                        />
+                        <div>
+                            <label htmlFor="login-username" className="mb-1.5 block text-xs font-medium">用户名</label>
+                            <Input
+                                id="login-username"
+                                value={username}
+                                onChange={event => { setUsername(event.target.value); setErr('') }}
+                                autoComplete="username"
+                                autoCapitalize="none"
+                                placeholder={deployment === 'selfhosted' && !registerMode ? 'admin' : undefined}
+                                required={registerMode || isCloud}
+                                aria-describedby={registerMode || showLegacyHint ? 'login-username-hint' : undefined}
+                            />
+                            {(registerMode || showLegacyHint) && (
+                                <p id="login-username-hint" className="text-muted-foreground mt-1.5 text-xs">
+                                    {registerMode ? '3–32 位字母、数字、短横线或下划线。' : '旧版管理员可留空。'}
+                                </p>
+                            )}
+                        </div>
+                        <div>
+                            <label htmlFor="login-password" className="mb-1.5 block text-xs font-medium">密码</label>
+                            <Input
+                                id="login-password"
+                                type="password"
+                                value={password}
+                                onChange={event => { setPassword(event.target.value); setErr('') }}
+                                autoComplete={registerMode ? 'new-password' : 'current-password'}
+                                minLength={registerMode ? 8 : undefined}
+                                placeholder={registerMode ? '至少 8 位' : undefined}
+                                required
+                            />
+                        </div>
                         {registerMode && (
-                            <>
-                                <label
-                                    htmlFor="login-confirm-password"
-                                    className="text-muted-foreground mb-1 mt-3 block text-xs"
-                                >
-                                    确认密码
-                                </label>
+                            <div>
+                                <label htmlFor="login-confirm-password" className="mb-1.5 block text-xs font-medium">确认密码</label>
                                 <Input
                                     id="login-confirm-password"
                                     type="password"
                                     value={confirm}
-                                    onChange={event => setConfirm(event.target.value)}
+                                    onChange={event => { setConfirm(event.target.value); setErr('') }}
                                     autoComplete="new-password"
                                     minLength={8}
-                                    placeholder="••••••••••"
                                     required
                                 />
-                            </>
+                            </div>
                         )}
-
                         {registerMode && legacyService && setupRequired && (
-                            <>
-                                <label
-                                    htmlFor="login-register-token"
-                                    className="text-muted-foreground mb-1 mt-3 block text-xs"
-                                >
-                                    部署引导凭据（旧版本服务端首个账号注册需要）
-                                </label>
+                            <div>
+                                <label htmlFor="login-register-token" className="mb-1.5 block text-xs font-medium">部署引导凭据</label>
                                 <Input
                                     id="login-register-token"
                                     type="password"
                                     value={registerToken}
-                                    onChange={event => setRegisterToken(event.target.value)}
+                                    onChange={event => { setRegisterToken(event.target.value); setErr('') }}
                                     autoComplete="off"
-                                    placeholder="bootstrap-token.txt 内容或 MF_SETUP_TOKEN"
+                                    placeholder="Setup Token"
                                     required
                                 />
-                            </>
+                            </div>
                         )}
-
-                        {/* D149：演示模式显式开关——开关即切换并重新加载页面，
-                            不再依赖 ?mock/?nomock 地址栏暗号（曾有用户被粘住的演示态困了一天） */}
-                        <label
-                            htmlFor="login-demo"
-                            className="mt-3 flex cursor-pointer items-center gap-2 rounded-lg bg-muted px-3 py-2 text-xs"
-                        >
-                            <input
-                                id="login-demo"
-                                type="checkbox"
-                                checked={mock}
-                                onChange={event => {
-                                    if (event.target.checked) localStorage.setItem(MOCK_KEY, '1')
-                                    else localStorage.removeItem(MOCK_KEY)
-                                    const u = new URL(location.href)
-                                    u.searchParams.delete('mock')
-                                    u.searchParams.delete('nomock')
-                                    location.replace(u.toString())
-                                }}
-                                className="accent-[var(--primary)]"
-                            />
-                            <span className="text-muted-foreground">
-                                <MonitorPlay aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 演示模式：浏览虚构样例数据，不连服务端、不动真实库
-                            </span>
-                        </label>
-
-                        <label
-                            htmlFor="login-remember"
-                            className="text-muted-foreground mt-3 flex cursor-pointer items-center gap-2 text-xs"
-                        >
+                        <label htmlFor="login-remember" className="text-muted-foreground flex w-fit cursor-pointer items-center gap-2 text-xs">
                             <input
                                 id="login-remember"
                                 type="checkbox"
                                 checked={remember}
                                 onChange={event => setRemember(event.target.checked)}
-                                className="accent-[var(--primary)]"
+                                className="accent-primary"
                             />
-                            记住此设备（生成本机长期令牌）
+                            记住此设备
                         </label>
-
+                        {(err || logoutNotice) && <LoginFeedback message={err || logoutNotice || ''} notice={!err} />}
                         <Button
-                            className="mt-5 w-full rounded-lg"
+                            className="w-full"
+                            size="lg"
                             type="submit"
-                            disabled={busy || !password || (registerMode && !username)}
+                            disabled={busy || !password || ((registerMode || isCloud) && !username.trim())}
                         >
-                            {busy ? <KeyRound className="animate-spin" /> : <ShieldCheck />}
-                            {mock ? '进入演示模式' : registerMode ? '注册并登录' : '登录'}
+                            {busy ? (registerMode ? '正在注册…' : '正在登录…') : registerMode ? '注册并登录' : '登录'}
                         </Button>
-                        {!mock && <p className="text-center text-xs text-muted-foreground">{location.hash === '#settings/browser?pair=1' ? '登录后将连接当前浏览器，双向同步默认关闭。' : '登录后即可管理书签。要使用插件，可在首页连接浏览器，无需再次输入密码。'}</p>}
                     </form>
-
-                    {registerAvailable ? (
-                        <button
-                            type="button"
-                            className="text-muted-foreground mt-3 w-full text-center text-xs hover:underline"
+                ))}
+                {(!health || needsSetup) && logoutNotice && (
+                    <div className="mt-4"><LoginFeedback message={logoutNotice} notice /></div>
+                )}
+                <footer className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+                    {health && registerAvailable && !needsSetup && (
+                        <Button type="button" variant="link" size="sm" className="px-1 text-xs"
+                            disabled={busy}
                             onClick={() => {
                                 setRegisterMode(value => !value)
+                                setPassword('')
+                                setConfirm('')
+                                setRegisterToken('')
                                 setErr('')
-                            }}
-                        >
-                            {registerMode ? '已有账号？返回登录' : '没有账号？注册一个'}
-                        </button>
-                    ) : (
-                        <p className="text-muted-foreground mt-3 text-center text-xs">
-                            {isCloud
-                                ? '当前实例未开放注册，请稍后再试或联系官方支持。'
-                                : '自建实例为单用户，不开放注册。'}
-                        </p>
+                            }}>
+                            {registerMode ? '返回登录' : '注册账号'}
+                        </Button>
                     )}
-
-                    {mock && (
-                        <p className="text-muted-foreground mt-3 rounded-lg bg-muted px-3 py-2 text-center text-[11px]">
-                            <MonitorPlay aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 演示模式：任意密码即可进入，数据仅存于浏览器内存
-                        </p>
-                    )}
-
-                    {err && (
-                        <p role="alert" className="mt-3 flex items-start gap-1.5 text-sm text-red-500">
-                            <AlertCircle className="mt-0.5 size-4 shrink-0" />
-                            <span>{err}</span>
-                        </p>
-                    )}
-
-                    {!mock && (
-                        <p className="text-muted-foreground mt-4 flex items-center justify-center gap-1 text-center text-[11px]">
-                            <UserRound className="size-3" />{' '}
-                            {isCloud
-                                ? '官方云账号仅管理本账号与设备；书签数据可随时完整导出'
-                                : '各服务的账号和书签相互独立，请使用当前服务的账号登录'}
-                        </p>
-                    )}
-                </div>
+                    <Button asChild variant="ghost" size="sm" className="px-2 text-xs text-muted-foreground">
+                        <a href="?mock">体验演示</a>
+                    </Button>
+                </footer>
             </div>
 
             <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
                 <DialogContent className="sm:max-w-md">
                     <DialogHeader>
-                        <DialogTitle>首次启动 · 创建本机账号</DialogTitle>
+                        <DialogTitle>初始化自部署实例</DialogTitle>
                         <DialogDescription>
-                            该自建服务端尚未初始化。请使用部署引导凭据创建唯一本机账号；自建不支持多用户，完成后即可登录使用。
+                            使用服务器的部署引导凭据，为此实例的 admin 账号设置密码。
                         </DialogDescription>
                     </DialogHeader>
                     <form
@@ -408,7 +394,7 @@ export function LoginPage({
                     >
                         <div>
                             <label htmlFor="setup-password" className="text-muted-foreground mb-1 block text-xs">
-                                管理员密码（≥8 位）
+                                管理员密码
                             </label>
                             <Input
                                 id="setup-password"
@@ -416,42 +402,41 @@ export function LoginPage({
                                 autoComplete="new-password"
                                 minLength={8}
                                 value={setupPassword}
-                                onChange={event => setSetupPassword(event.target.value)}
+                                placeholder="至少 8 位"
+                                onChange={event => { setSetupPassword(event.target.value); setSetupErr('') }}
                                 required
                             />
                         </div>
                         <div>
                             <label htmlFor="setup-token" className="text-muted-foreground mb-1 block text-xs">
-                                引导凭据 Setup Token
+                                部署引导凭据
                             </label>
                             <Input
                                 id="setup-token"
+                                type="password"
                                 className="font-mono text-xs"
                                 value={setupToken}
-                                onChange={event => setSetupToken(event.target.value)}
-                                placeholder="本机开发模式可留空"
+                                onChange={event => { setSetupToken(event.target.value); setSetupErr('') }}
+                                placeholder="Setup Token"
+                                autoComplete="off"
                                 aria-describedby="setup-token-hint"
                             />
                             <p id="setup-token-hint" className="text-muted-foreground mt-1 text-[11px]">
-                                生产部署由 MF_SETUP_TOKEN 或 dataDir 引导文件提供。
+                                从服务器的 MF_SETUP_TOKEN 或 bootstrap-token.txt 获取。
                             </p>
                         </div>
-                        {setupErr && (
-                            <p role="alert" className="text-sm text-red-500">
-                                {setupErr}
-                            </p>
-                        )}
+                        {setupErr && <LoginFeedback message={setupErr} />}
                     </form>
                     <DialogFooter>
-                        <Button type="button" variant="outline" size="sm" onClick={() => setSetupOpen(false)}>
-                            稍后再说
+                        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setSetupOpen(false)}>
+                            取消
                         </Button>
-                        <Button type="submit" form="initial-admin-setup" size="sm" disabled={setupPassword.length < 8}>
-                            完成初始化并登录
+                        <Button type="submit" form="initial-admin-setup" size="sm" disabled={busy || setupPassword.length < 8}>
+                            {busy ? '正在初始化…' : '完成初始化并登录'}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
-        </div>
+        </main>
     )
 }

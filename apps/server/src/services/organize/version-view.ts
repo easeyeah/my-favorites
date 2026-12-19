@@ -213,6 +213,10 @@ function opLabel(type: string, raw: VersionActionRaw, versionKind: string): stri
             return '回收空目录'
         case 'restoreBookmark':
             return '从资料库恢复'
+        case 'updateBookmark':
+            return '编辑书签'
+        case 'moveFolder':
+            return '移动目录'
         default:
             return '系统处理'
     }
@@ -250,6 +254,15 @@ function resolvePaths(
             from: display.fromPath ?? null,
             to: display.toPath ?? null,
             pathSource: 'recorded',
+        }
+    }
+    if (type === 'moveFolder') {
+        const from = folderPathOf(ctx, asId((raw as { fromParentId?: unknown }).fromParentId))
+        const to = folderPathOf(ctx, asId((raw as { toParentId?: unknown }).toParentId))
+        return {
+            from,
+            to,
+            pathSource: from || to ? 'current' : 'unavailable',
         }
     }
     const fromId = asId(raw.fromFolderId)
@@ -306,6 +319,13 @@ function projectOne(
             const to = asString(raw.toName) ?? asString(raw.name)
             if (from && to) title = `${from} → ${to}`
             else title = to ?? from ?? title
+        }
+        if (type === 'moveFolder') {
+            const folderId = asId(raw.folderId)
+            title = (folderId ? ctx.folders.get(folderId)?.name ?? null : null) ?? title
+        }
+        if (type === 'updateBookmark' && !title) {
+            title = asString(raw.toTitle) ?? asString(raw.fromTitle)
         }
     }
 
@@ -374,6 +394,9 @@ function headlineFor(
     if (sample?.type === 'convertToMaterial') return `转入资料库，${visibleCount} 项`
     if (sample?.type === 'restoreBookmark') return `从资料库恢复，${visibleCount} 项`
     if (sample?.type === 'createFolder') return `新建目录，${visibleCount} 项变更`
+    if (sample?.type === 'rename') return `重命名目录，${visibleCount} 项变更`
+    if (sample?.type === 'moveFolder') return `移动目录，${visibleCount} 项变更`
+    if (sample?.type === 'updateBookmark') return `编辑书签，${visibleCount} 项变更`
     return `自动整理，${visibleCount} 项变更`
 }
 

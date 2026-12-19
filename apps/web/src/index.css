@@ -9,12 +9,56 @@
 
 /* 所有数据表/行式数据列表复用；表头与顶部工具栏不放进 data-row。 */
 @layer components {
-    .data-row {
-        @apply rounded-lg transition-colors hover:bg-muted/60 focus-within:bg-muted/60;
+    .settings-layout {
+        @apply grid gap-6 md:grid-cols-[184px_minmax(0,1fr)] md:gap-8;
     }
+    .settings-nav {
+        @apply flex flex-wrap gap-1 md:sticky md:top-24 md:flex-col;
+    }
+    .settings-nav-item {
+        @apply inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] leading-5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring md:w-full md:py-2;
+    }
+    .settings-nav-item[aria-current='page'] {
+        @apply font-semibold text-foreground;
+    }
+    .settings-page-title {
+        @apply mb-4 text-base font-semibold leading-6;
+    }
+    .settings-section-title {
+        @apply text-xs font-semibold;
+    }
+    .settings-panel .settings-section-title {
+        @apply text-sm leading-5 font-semibold;
+    }
+    .settings-disclosure > summary {
+        @apply w-fit cursor-pointer rounded-sm text-sm font-medium marker:text-muted-foreground hover:text-primary focus-visible:outline-2 focus-visible:outline-ring;
+    }
+    .settings-help {
+        @apply text-[13px] leading-5 text-muted-foreground;
+    }
+    .settings-stack {
+        @apply space-y-6;
+    }
+    .list-title {
+        @apply text-sm leading-6 font-medium;
+    }
+    .list-title[data-current='true'] {
+        @apply font-semibold;
+    }
+    .data-row {
+        @apply rounded-lg;
+    }
+    .data-row,
     tbody > tr,
     [role='rowgroup'] > [role='row'] {
+        @apply hover:font-medium focus-within:font-medium;
+    }
+    .library-row {
         @apply transition-colors hover:bg-muted/60 focus-within:bg-muted/60;
+    }
+    .data-row:focus-visible,
+    .data-row:has(:focus-visible) {
+        @apply outline-2 -outline-offset-2 outline-ring;
     }
 }
 

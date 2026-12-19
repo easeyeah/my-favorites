@@ -120,7 +120,7 @@ export function handleOrganize(method: string, path: string, seg: string[], ctx:
         return {
             sessionId: id,
             status: 'answered',
-            answer: '演示态支持：合并重复、归档建议与撤销说明。整理请用目录右键「整理此目录」或目录树底部的「整理全部书签」。',
+            answer: '演示态支持：合并重复与撤销说明。整理请用目录右键「整理此目录」或目录树底部的「整理全部书签」。',
             actions: null,
         }
     }

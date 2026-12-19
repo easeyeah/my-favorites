@@ -10,7 +10,7 @@
  * - 保留 addedAt（浏览器 dateAdded）与 browserId（D44 身份映射）
  * - D152：默认保留浏览器根归属与真实目录 ID 链；路径截断/剔空时逐级对齐，不按目录名猜身份
  */
-import { classifyBookmarkRoot, isVirtualBookmarkRootTitle, type BookmarkRootScope } from '@mf/shared'
+import { classifyBookmarkRoot, isBrowserPermanentFolderId, isVirtualBookmarkRootTitle, type BookmarkRootScope } from '@mf/shared'
 
 /** D145 导入范围：all = 完整书签树（默认）；bar/other = 只收对应第一层容器的子树 */
 export type ImportScope = 'all' | BookmarkRootScope
@@ -66,7 +66,7 @@ function clampPath(path: string[], browserFolderIds?: string[]): Pick<BookmarkIm
         if (!Array.isArray(browserFolderIds) || browserFolderIds.length !== path.length)
             throw new BookmarkImportMetadataError('目录 ID 链必须与 folderPath 逐级对齐')
         for (const id of browserFolderIds) {
-            if (typeof id !== 'string' || !id || id.trim() !== id || id.length > MAX_BROWSER_FOLDER_ID || ['0', '1', '2', '3'].includes(id))
+            if (typeof id !== 'string' || !id || id.trim() !== id || id.length > MAX_BROWSER_FOLDER_ID || isBrowserPermanentFolderId(id))
                 throw new BookmarkImportMetadataError('目录 ID 无效或包含平台根容器')
         }
     }

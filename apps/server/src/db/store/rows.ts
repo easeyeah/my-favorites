@@ -148,10 +148,11 @@ export type OrganizeTaskStatus =
     | 'discarded'
 
 /**
- * D110 整理范围：folder = 所选目录及全部后代（D92）；library = 全库有效书签。
- * 整库任务没有来源目录——folder_id 为空串，范围与落点以 scope 为准，不得把空串当目录 ID 用。
+ * D110 / D229 整理范围：folder = 所选目录及全部后代（D92）；library = 全库有效书签；
+ * selection = 用户点名的书签。整库与所选任务没有来源目录——folder_id 为空串，
+ * 范围与落点以 scope 为准，不得把空串当目录 ID 用。
  */
-export type OrganizeTaskScope = 'folder' | 'library'
+export type OrganizeTaskScope = 'folder' | 'library' | 'selection'
 
 export interface OrganizeTaskRow {
     id: string

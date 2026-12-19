@@ -1,27 +1,48 @@
+import type { StorageStats } from '@mf/shared'
 import { useEffect, useState } from 'react'
 import { apiCall } from '@/lib/api'
 import { useShell } from '@/components/layout'
 import { SectionTitle } from './section-title'
 
-export interface StorageInfo {
-    sqliteMb: number
-    snapshotsMb: number
-    iconsMb: number
-    backupsMb: number
-    totalMb: number
+function storageSize(bytes: number): string {
+    return new Intl.NumberFormat('zh-CN', { style: 'unit', unit: bytes >= 1_000_000_000 ? 'gigabyte' : 'megabyte',
+        maximumFractionDigits: 2 }).format(bytes / (bytes >= 1_000_000_000 ? 1_000_000_000 : 1_000_000))
 }
 
 export function StorageCard() {
-    const { cfg } = useShell()
-    const [info, setInfo] = useState<StorageInfo | null>(null)
+    const { cfg, deployment, subscription } = useShell()
+    const [result, setResult] = useState<{ cfg: typeof cfg; info: StorageStats | null }>()
     const [active, setActive] = useState<number | null>(null)
 
     useEffect(() => {
-        apiCall<StorageInfo>(cfg, '/stats/storage')
-            .then(setInfo)
-            .catch(() => setInfo(null))
+        let current = true
+        apiCall<StorageStats>(cfg, '/stats/storage', undefined, 5000)
+            .then(info => { if (current) setResult({ cfg, info }) })
+            .catch(() => { if (current) setResult({ cfg, info: null }) })
+        return () => { current = false }
     }, [cfg])
 
+    const storage = result?.cfg === cfg ? result : undefined
+    const info = storage?.info
+    if (deployment === 'cloud' || info?.scope === 'account') {
+        const limit = subscription?.view?.subscription?.snapshotLimitBytes
+        const used = info?.scope === 'account' ? info.snapshotBytes : undefined
+        return (
+            <section className="text-sm">
+                <SectionTitle>快照存储</SectionTitle>
+                <p className="settings-help">官方云按账号计量快照。达到套餐上限后暂停新增快照。</p>
+                <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2 rounded-xl bg-muted/40 p-3 text-xs">
+                    <div><dt className="text-muted-foreground">已用</dt><dd className="mt-1 font-medium">
+                        {used !== undefined ? storageSize(used) : storage ? '暂不可用' : '正在读取…'}
+                    </dd></div>
+                    <div><dt className="text-muted-foreground">套餐额度</dt><dd className="mt-1 font-medium">
+                        {limit === null ? '不限' : limit !== undefined ? storageSize(limit) : '暂不可用'}
+                    </dd></div>
+                </dl>
+                <a className="mt-2 inline-block text-xs text-primary hover:underline" href="#settings/account">查看订阅与余额</a>
+            </section>
+        )
+    }
     if (!info) return null
     const rows: Array<{ label: string; mb: number }> = [
         { label: 'SQLite 数据库', mb: info.sqliteMb },
@@ -65,7 +86,6 @@ export function StorageCard() {
     const cur = active !== null ? segs[active] : null
     return (
         <div className="text-sm">
-            <div aria-hidden className="border-border/50 my-7 border-t" />
             <SectionTitle>存储用量</SectionTitle>
             <div className="flex flex-col items-center gap-6 sm:flex-row">
                 <div className="relative size-36 shrink-0 animate-in fade-in zoom-in-95 duration-300">
@@ -99,41 +119,46 @@ export function StorageCard() {
                         {cur ? (
                             <div key={cur.label} className="animate-in fade-in duration-150">
                                 <span className="text-sm font-semibold tabular">{cur.mb.toFixed(1)} MB</span>
-                                <span className="text-muted-foreground mt-0.5 block text-[10px] leading-snug">
+                                <span className="text-muted-foreground mt-0.5 block text-xs leading-snug">
                                     {Math.round((cur.mb / total) * 100)}% · {cur.label}
                                 </span>
                             </div>
                         ) : (
                             <>
                                 <span className="text-sm font-semibold tabular">{info.totalMb} MB</span>
-                                <span className="text-muted-foreground text-[10px]">合计</span>
+                                <span className="text-muted-foreground text-xs">合计</span>
                             </>
                         )}
                     </div>
                 </div>
-                <ul className="w-full min-w-0 flex-1 space-y-2.5">
+                <ul className="w-full min-w-0 flex-1">
                     {segs.map((s, i) => (
-                        <li
-                            key={s.label}
-                            className={`-mx-1.5 flex cursor-default items-center gap-2.5 rounded-md px-1.5 py-0.5 transition-colors ${active === i ? 'bg-muted' : ''}`}
-                            onMouseEnter={() => setActive(i)}
-                            onMouseLeave={() => setActive(null)}
-                            onClick={() => setActive(a => (a === i ? null : i))}
-                        >
-                            <span className={`size-2.5 shrink-0 rounded-sm ${s.dot}`} />
-                            <span
-                                className={`min-w-0 flex-1 truncate text-xs ${active === i ? 'text-foreground font-medium' : 'text-muted-foreground'}`}
+                        <li key={s.label}>
+                            <button
+                                type="button"
+                                className="data-row flex w-full items-center gap-2.5 px-2 py-1.5 text-left"
+                                onMouseEnter={() => setActive(i)}
+                                onMouseLeave={() => setActive(null)}
+                                onClick={() => setActive(a => (a === i ? null : i))}
                             >
-                                {s.label}
-                            </span>
-                            <span className="text-muted-foreground text-[11px]">
-                                {s.mb.toFixed(1)} MB · {Math.round((s.mb / total) * 100)}%
-                            </span>
+                                <span className={`size-2.5 shrink-0 rounded-sm ${s.dot}`} />
+                                <span
+                                    className="list-title min-w-0 flex-1 truncate"
+                                    data-current={active === i}
+                                >
+                                    {s.label}
+                                </span>
+                                <span className="text-muted-foreground text-xs">
+                                    {s.mb.toFixed(1)} MB · {Math.round((s.mb / total) * 100)}%
+                                </span>
+                            </button>
                         </li>
                     ))}
                 </ul>
             </div>
-            <p className="text-muted-foreground mt-3 text-[11px]">快照存于自建数据目录，不设上限；备份保留 14 份。</p>
+            {deployment === 'selfhosted' && (
+                <p className="settings-help mt-3">快照保存在服务器数据目录。可用容量取决于服务器磁盘。</p>
+            )}
         </div>
     )
 }

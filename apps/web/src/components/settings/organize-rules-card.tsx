@@ -125,15 +125,15 @@ export function OrganizeRulesCard() {
         </p>
     )
     return (
-        <div className="space-y-6 text-[13px]">
+        <div className="settings-stack text-sm">
             <section>
                 <fieldset disabled={saving}>
-                    <legend className="mb-2 font-medium">整理时，怎么选目录？</legend>
+                    <legend className="settings-section-title mb-2">整理时，怎么选目录？</legend>
                     <div className="grid gap-2 sm:grid-cols-2">
                         {[false, true].map(mode => (
                             <label
                                 key={String(mode)}
-                                className="has-checked:border-primary has-checked:bg-primary/5 has-focus-visible:ring-ring flex cursor-pointer items-start gap-2 rounded-xl border p-3 has-focus-visible:ring-2"
+                                className="data-row flex cursor-pointer items-start gap-2 p-3"
                             >
                                 <input
                                     type="radio"
@@ -143,8 +143,8 @@ export function OrganizeRulesCard() {
                                     onChange={() => void save({ preferExistingDirs: mode }, '已保存整理方式')}
                                 />
                                 <span>
-                                    <span className="font-medium">{mode ? '优先用已有目录' : '按内容规划目录'}</span>
-                                    <span className="text-muted-foreground mt-1 block text-xs leading-5">
+                                    <span className="list-title" data-current={existing === mode}>{mode ? '优先用已有目录' : '按内容规划目录'}</span>
+                                    <span className="settings-help mt-1 block">
                                         {mode
                                             ? '目录已经分好，想把散落的书签放回去。'
                                             : '目录太杂，想把同类书签集中起来。'}
@@ -185,9 +185,9 @@ export function OrganizeRulesCard() {
 
             <section>
                 <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-medium">
+                    <h4 className="settings-section-title">
                         我的分类规则 <span className="text-muted-foreground font-normal">· 选填</span>
-                    </h3>
+                    </h4>
                     <Button
                         variant="outline"
                         size="sm"
@@ -198,7 +198,7 @@ export function OrganizeRulesCard() {
                         添加规则
                     </Button>
                 </div>
-                <p className="text-muted-foreground mt-1 text-xs leading-5">
+                <p className="settings-help mt-1">
                     AI 分类时会参考这些规则。写清哪类书签放到哪里，目录名可能与预期不同。
                 </p>
                 {!rules.length && (
@@ -257,7 +257,7 @@ export function OrganizeRulesCard() {
                         </Button>
                     </>
                 )}
-                <p className="text-muted-foreground text-xs leading-5">
+                <p className="settings-help">
                     {!modules.ai
                         ? 'AI 模块已关闭，开启后才能使用整理偏好。'
                         : !planningModelConfigured

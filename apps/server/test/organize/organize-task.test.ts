@@ -538,14 +538,14 @@ describe('D92 AI 双路整理', () => {
         expect(docker.materialized_at).toBeTruthy()
         const dockerMat = env.store.getMaterialByBookmark(docker.id)!
         expect(env.store.getMaterialCategoryState(dockerMat.id)).toMatchObject({
-            category: '技术开发/容器部署',
+            category: '技术开发',
             category_source: 'organize_task',
         })
         expect(docker.materialized_version_id).toBeTruthy()
         const figma = env.store.getBookmark(byTitle(await bookmarksSync(), 'Figma 自动布局教程').id)!
         expect(figma.materialized_at).toBeTruthy()
         expect(env.store.getMaterialCategoryState(env.store.getMaterialByBookmark(figma.id)!.id)?.category).toBe(
-            '设计/界面设计',
+            '设计',
         )
         // 书签面不再重复保留（资料页可见）
         expect((await bookmarks()).some(b => b.id === docker.id)).toBe(false)
@@ -564,7 +564,7 @@ describe('D92 AI 双路整理', () => {
         expect(moved.items.find(i => i.title?.includes('React 文档'))?.to_path).toBe('常用收藏 / 开发 / 前端开发')
         const converted = await itemsOf(t.id, 'converted')
         expect(converted.total).toBe(2)
-        expect(converted.items.find(i => i.title?.includes('Figma'))?.category_path).toBe('设计/界面设计')
+        expect(converted.items.find(i => i.title?.includes('Figma'))?.category_path).toBe('设计')
         expect((await itemsOf(t.id, 'unchanged')).total).toBe(2)
         expect((await itemsOf(t.id, 'failed')).total).toBe(0)
         const structure = await getJson<{ folders: Array<{ path: string; state: string; actual_count: number }> }>(
@@ -589,7 +589,7 @@ describe('D92 AI 双路整理', () => {
         const cats = await getJson<{ categories: Array<{ path: string; state: string; actual_count: number }> }>(
             `/organize/tasks/${t.id}/material-categories`,
         )
-        expect(cats.categories.map(c => c.path).sort()).toEqual(['技术开发/容器部署', '设计/界面设计'])
+        expect(cats.categories.map(c => c.path).sort()).toEqual(['技术开发', '设计'])
         expect(cats.categories.every(c => c.state === 'new' && c.actual_count === 1)).toBe(true)
 
         // 主题发现首轮不以旧目录名为标签集；映射在主题确定之后才发生
@@ -622,14 +622,14 @@ describe('D92 AI 双路整理', () => {
         expect(t.new_materials).toBe(0)
         expect(t.reused_categories).toBe(0)
         expect(env.store.getMaterialCategoryState(mat.id)).toMatchObject({
-            category: '技术开发/新分类',
+            category: '技术开发',
             category_source: 'organize_task',
         })
         expect(env.store.getMaterialByBookmark(bm.id)?.id).toBe(mat.id) // 同一条资料，不重复新增
 
         // 迟到的摘要/回填（来源 auto）不得覆盖显式任务分类
         expect(env.store.setMaterialCategory(mat.id, ['迟到的摘要分类'])).toBe(false)
-        expect(env.store.getMaterialCategoryState(mat.id)?.category).toBe('技术开发/新分类')
+        expect(env.store.getMaterialCategoryState(mat.id)?.category).toBe('技术开发')
 
         const undo = await post(`/organize/tasks/${t.id}/undo`)
         expect(undo.status).toBe(200)
@@ -1793,7 +1793,7 @@ describe('D92 停止、继续与撤销', () => {
         expect(article.materialized_at).toBeNull()
         expect(article.folder_id).toBe(root.id)
         expect(env.store.getMaterialCategoryState(env.store.getMaterialByBookmark(article.id)!.id)?.category).toBe(
-            '技术开发/随笔',
+            '技术开发',
         )
         expect((await bookmarks()).some(b => b.id === article.id)).toBe(true)
         const treeAfter = await folders()

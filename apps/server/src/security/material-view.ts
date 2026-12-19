@@ -14,6 +14,7 @@
  * 密钥复用部署级 nav_cookie_secret（D161 起为唯一部署级 HMAC 密钥）。Cookie 形态与导航站
  * 访问凭证（DEV-01）同族：HttpOnly + Path 限定 + 短期 HMAC。
  */
+import { materialBrandMark, materialFavicon } from '../views/material-brand'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { Store } from '../db/store'
 import type { Registry } from '../db/registry'
@@ -83,7 +84,8 @@ export function materialViewErrorHtml(reason: 'expired' | 'invalid'): string {
     const text = reason === 'expired' ? '查看访问凭证已过期——回到资料库重新打开即可续期。' : '查看访问凭证无效，请回到资料库重新打开。'
     return [
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>链接已过期</title>',
-        '<style>body{font:15px/1.7 -apple-system,"PingFang SC",sans-serif;color:#52525b;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f7f7f8}p{background:#fff;border-radius:14px;box-shadow:0 1px 2px rgba(16,24,40,.06);padding:22px 30px}a{color:#4f46e5}</style>',
-        `</head><body><p>${text} <a href="/#materials">打开资料库</a></p></body></html>`,
+        materialFavicon,
+        '<style>p img{vertical-align:middle;margin-right:8px}body{font:15px/1.7 -apple-system,"PingFang SC",sans-serif;color:#52525b;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f7f7f8}p{background:#fff;border-radius:14px;box-shadow:0 1px 2px rgba(16,24,40,.06);padding:22px 30px}a{color:#4f46e5}</style>',
+        `</head><body><p>${materialBrandMark}${text} <a href="/#materials">打开资料库</a></p></body></html>`,
     ].join('\n')
 }

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>新标签页</title>
+        <style>
+            body {
+                margin: 0;
+                min-height: 100vh;
+                display: grid;
+                place-items: center;
+                font: 15px/1.6 -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
+                color: #1f2937;
+                background: #f4f6f9;
+            }
+            main {
+                max-width: 32rem;
+                padding: 1.5rem;
+            }
+            h1 {
+                margin: 0 0 0.5rem;
+                font-size: 1.125rem;
+            }
+            p,
+            li {
+                margin: 0.4rem 0;
+                color: #4b5563;
+            }
+            ol {
+                padding-left: 1.2rem;
+            }
+        </style>
+        <script src="newtab-recover.js"></script>
+    </head>
+    <body>
+        <main>
+            <h1>正在恢复浏览器默认新标签页</h1>
+            <p>主扩展已不再替换新标签页。浏览器若仍打开本页，是旧的接管还留在配置里。</p>
+            <ol>
+                <li>打开 edge://extensions 或 chrome://extensions</li>
+                <li>移除 my-favorites</li>
+                <li>重新加载已解压的扩展程序，目录仍选原来的扩展文件夹</li>
+            </ol>
+            <p>只点重新加载有时不会释放旧接管。书签收藏、整理和同步不受影响。</p>
+        </main>
+    </body>
+</html>

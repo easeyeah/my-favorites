@@ -1,5 +1,8 @@
-import { type DemoBookmark, cacheFail, db, now, type MockCtx } from '../db'
-import { dupSuggestions } from '../helpers'
+import { type DemoBookmark, cacheFail, db, type MockCtx } from '../db'
+import { dupSuggestions, subtreeIds } from '../helpers'
+
+const suspectRow = (b: { status: string } & Parameters<typeof cacheFail>[0]) =>
+    b.status === 'suspect' || (b.status === 'normal' && Boolean(cacheFail(b)?.startsWith('403')))
 
 export function handleMaintenance(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
     if (method === 'GET' && seg[0] === 'maintenance' && seg[1] === 'report' && seg[2] === 'latest') {
@@ -13,21 +16,20 @@ export function handleMaintenance(method: string, path: string, seg: string[], c
         return { groups: suggestions.length, suggestions }
     }
 
-    // D108：失效页实时摘要（演示态由内存库实时派生——与真实服务端「数字取实时、报告只说明上次检了多少」同口径）。
-    // G：folderId = 直属书签（真实端 countInvalid `folder_id = ?` 同口径），子树聚合计数只存在于树的 totalCount
+    // D108 / D246：失效页实时摘要。folderId = 目录子树，与检测、列表、一键归档同口径。
     if (method === 'GET' && path === '/maintenance/links/summary') {
         const fid = ctx.query.get('folderId')
+        const ids = fid ? subtreeIds(fid) : null
         const scope = db.bookmarks.filter(
-            b => !(b as DemoBookmark).materialized && (!fid || b.folder_id === fid),
+            b => !(b as DemoBookmark).materialized && (!ids || ids.has(b.folder_id)),
         )
         return {
             dead: scope.filter(b => b.status === 'dead').length,
-            suspect: scope.filter(b => b.status === 'normal' && cacheFail(b)?.startsWith('403')).length,
-            lastCheck: {
-                at: new Date(Date.now() - 2 * 86_400_000).toISOString(),
-                checked: db.bookmarks.filter(b => b.status !== 'archived').length,
-            },
-            archiveCandidates: [],
+            suspect: scope.filter(suspectRow).length,
+            lastCheck: db.lastLink
+                ? { at: db.lastLink.created_at, checked: db.lastLink.findings.checked }
+                : null,
+            scopeChecked: Boolean(db.lastLink) || scope.some(b => Boolean(b.last_checked_at)),
         }
     }
     return undefined

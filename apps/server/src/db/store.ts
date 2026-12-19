@@ -33,6 +33,8 @@ export type { NavItem, NavScope, NavScopeItem, NavScopeMode } from './store/nav'
 
 export class Store {
     onSnapshotQueued?: () => void
+    /** D245：书签写入成功后通知云端基础网址上报；自建不接线 */
+    onBookmarkWritten?: (bookmark: { url_raw: string; url_canonical: string; is_private: number }) => void
     /** D214：当前部署实例标识（buildApp 装配时注入；用户库审计写入时带上） */
     auditInstanceId?: string
     /**
@@ -204,7 +206,9 @@ export interface Store {
         app_exists: boolean
         materialized: number
         url_raw: string | null
+        folder_id: string | null
     }>
+    invalidListFilter(filter?: BookmarkListFilter): BookmarkListFilter | undefined
     listBookmarks(filter?: BookmarkListFilter): BookmarkRow[]
     /** D135：与 listBookmarks 同一过滤口径的 COUNT（页码分页 total；区别于统计口径 countBookmarks） */
     countBookmarksPage(filter?: BookmarkListFilter): number
@@ -231,7 +235,9 @@ export interface Store {
     failBrowserReimport(id: string, code: string, hint: string, backupFilename?: string): BrowserReimportTask
     recoverBrowserReimports(backups?: Record<string, { filename: string; createdAt: string }>): void
     search(q: string, limit?: number, opts?: { includePrivate?: boolean }): BookmarkRow[]
+    invalidListFilter(filter?: BookmarkListFilter): BookmarkListFilter | undefined
     countInvalid(folderId?: string): { dead: number; suspect: number }
+    scopeLinkChecked(folderId?: string): boolean
     archiveDead(folderId?: string): number
     countBookmarks(): { total: number; dead: number; suspect: number }
     insertImportedFolder(f: {
@@ -453,6 +459,13 @@ export interface Store {
     resolveBoundFolderId(deviceId: string, browserFolderId: string): string | undefined
     setDeviceSyncEnabled(deviceId: string, enabled: boolean): void
     deviceSyncEnabled(deviceId: string): boolean
+    listDevices(): Array<{
+        device_id: string
+        label: string | null
+        sync_enabled: number
+        last_seen_at: string | null
+        created_at: string
+    }>
     enqueueBrowserOp(input: {
         deviceId: string
         /** move=归位镜像；remove=D44 受控镜像删除；reorder=D45 按管理台顺序重排浏览器文件夹 */
@@ -472,7 +485,12 @@ export interface Store {
         attempts: number
     }>
     completeBrowserOp(id: number, status: 'done' | 'failed' | 'cancelled', lastError?: string): boolean
-    cancelPendingBrowserOps(deviceId: string, browserBookmarkId: string, targetFolderName?: string): number
+    cancelPendingBrowserOps(
+        deviceId: string,
+        browserBookmarkId: string,
+        targetFolderName?: string,
+        targetFolderId?: string,
+    ): number
     cancelPendingReorderOps(deviceId: string, targetBrowserParentId: string): number
     bumpBrowserOpAttempt(id: number, error: string): void
     recordChange(entity: string, entityId: string, op: string, payload: unknown, device?: string): void
@@ -600,17 +618,6 @@ export interface Store {
     duplicateGroups(): Array<{ key: string; items: BookmarkRow[] }>
     duplicateSuggestions(): DuplicateSuggestion[]
     staleStats(daysThreshold?: number): { stale: number; oldestCheck: string | null }
-    archiveCandidates(
-        days?: number,
-        limit?: number,
-    ): Array<{
-        id: string
-        title: string
-        url_canonical: string
-        folder_id: string
-        added_at: string
-        hasSnapshot: boolean
-    }>
     getPref(key: string): unknown
     setPref(key: string, value: unknown): void
     recordLearningSignal(input: {

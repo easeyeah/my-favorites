@@ -55,8 +55,6 @@ export class MaintenanceService {
             normal: results.filter(r => r.verdict === 'normal').length,
             deadWithSnapshot: results.filter(r => r.verdict === 'dead' && r.hasSnapshot).length,
             results,
-            // 原型 14：归档建议清单（D37 收口：首次引导只做分类，归档建议从周报开始给；永不自动执行）
-            archiveCandidates: this.archiveCandidates(),
             ...(aborted ? { aborted: true } : {}),
         })
         return { checked: results.length, results, reportId }
@@ -64,21 +62,6 @@ export class MaintenanceService {
 
     async runLinkCheck(limit = 20): Promise<{ checked: number; results: LinkCheckResult[]; reportId: string }> {
         return this.runLinkCheckWithProgress(limit)
-    }
-
-    /** 归档建议（原型 04/14）：两年前收藏且非置顶——只出清单，一键归档由用户执行（红线③） */
-    archiveCandidates(
-        days = 730,
-        limit = 50,
-    ): Array<{
-        id: string
-        title: string
-        url_canonical: string
-        folder_id: string
-        added_at: string
-        hasSnapshot: boolean
-    }> {
-        return this.store.archiveCandidates(days, limit)
     }
 
     /** 体检报告（管理台概览数据源；公开 HTML 落地页已按 D21 移除）。重复数实时计算，与「重复」页签同口径 */

@@ -1,10 +1,22 @@
 /** D137④：Pipeline summary 域方法组（partial-class，this: Pipeline；D130 store 模式） */
-import { checkPrivacy } from '@mf/shared'
 import { sha256Text } from '../../security/hash'
 import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
 import type { Pipeline } from '../pipeline'
 import { runWithAiCall, runWithAiTask } from '../ai-usage'
+
+import { MATERIAL_CATEGORY_GUIDANCE, MATERIAL_CATEGORY_CONTEXT_LIMIT, resolveMaterialCategory } from '../materials/category-policy'
+
+function categoryContext(categories: Array<{ category: string }>) {
+    const paths = categories.map(row => row.category)
+    return { existing: new Set(paths), prompt: JSON.stringify(paths.slice(0, MATERIAL_CATEGORY_CONTEXT_LIMIT)) }
+}
+
+function autoCategory(raw: unknown, existing: Set<string>): string[] {
+    if (!Array.isArray(raw) || raw.length > 2 || raw.some(s => typeof s !== 'string' || !s.trim() || /[/\\]/.test(s))) return []
+    const path = raw.map(s => s.trim().slice(0, 20)).join('/')
+    return path ? resolveMaterialCategory(path, existing).split('/') : []
+}
 
 export const summaryMethods = {
     async maybeSummarize(this: Pipeline, bookmarkId: string, awaitRun = false): Promise<boolean> {
@@ -44,9 +56,9 @@ export const summaryMethods = {
             try {
                 // D65 标签收敛：注入已有标签库（频次 Top40），引导复用而非自由造词——
                 // 自由生成会让标签总量随收藏线性爆炸（几百个 count=1 的长尾不可浏览）
-                const knownTags = this.store
-                    .materialFacets(false)
-                    .tags.slice(0, 40)
+                const facets = this.store.materialFacets(false)
+                const categories = categoryContext(facets.categories)
+                const knownTags = facets.tags.slice(0, 40)
                     .map(t => t.tag)
                 const out = await runWithAiTask(
                     this.store,
@@ -62,11 +74,11 @@ export const summaryMethods = {
                     {
                         role: 'system',
                         content:
-                            '你是网页摘要助手。根据正文生成：summary（≤80字中文摘要）、tags（2-4 个较通用的标签——优先复用已有标签库中的词（如适用），避免版本号/页面名等一次性词语）、keywords（关键词数组）、category（资料的两级分类路径数组，如["技术开发","前端"]——一级从[技术开发,商业财经,生活服务,学习教育,创意设计,娱乐内容,工具资源,其他]中选最贴切的（可自拟更准确的短语），二级可省略）。只返回 JSON。',
+                            '你是网页摘要助手。根据正文生成：summary（≤80字中文摘要）、tags（2-4 个较通用的标签——优先复用已有标签库中的词（如适用），避免版本号/页面名等一次性词语）、keywords（关键词数组） 和 category。' + MATERIAL_CATEGORY_GUIDANCE + '没有合适分类时使用概括性一级主题。只返回 JSON。',
                     },
                     {
                         role: 'user',
-                        content: `标题：${bm.title}\nURL：${bm.url_canonical}\n已有标签库（优先复用，如适用）：${knownTags.join('、') || '（暂无）'}\n正文：${l2.slice(0, 4000)}`,
+                        content: `标题：${bm.title}\nURL：${bm.url_canonical}\n已有资料分类：${categories.prompt}\n已有标签库（优先复用，如适用）：${knownTags.join('、') || '（暂无）'}\n正文：${l2.slice(0, 4000)}`,
                     },
                 ]),
                         ),
@@ -97,9 +109,9 @@ export const summaryMethods = {
                 })
                 // D65：同一次 LLM 调用顺带产出资料分类路径（零额外成本），写入资料条目
                 const mat = this.store.getMaterialByBookmark(bookmarkId)
-                if (mat && Array.isArray(out.category)) {
-                    const path = out.category.filter(s => typeof s === 'string' && s.trim()).slice(0, 2)
-                    if (path.length > 0) this.store.setMaterialCategory(mat.id, path.map(String))
+                if (mat && !this.store.getMaterialCategoryState(mat.id)?.category) {
+                    const path = autoCategory(out.category, categories.existing)
+                    if (path.length > 0) this.store.setMaterialCategory(mat.id, path)
                 }
                 // D77：内容证据刚到位 → 复核自动归位去向（fire-and-forget 不阻塞摘要；
                 // 非自动归位条目内部即跳过零开销；patrol 定时器兜底，D62/D63）
@@ -156,6 +168,8 @@ export const summaryMethods = {
         const llm = this.llmFor('summarize')
         if (!llm) return 0
         const candidates = this.store.materialsMissingCategory(limit)
+        if (!candidates.length) return 0
+        const categories = categoryContext(this.store.materialFacets(false).categories)
         let done = 0
         for (const cand of candidates) {
             const cache = this.store.getCache(cand.bookmark_id)
@@ -163,22 +177,20 @@ export const summaryMethods = {
             const tags = Array.isArray(cache?.l1_tags) ? (cache!.l1_tags as string[]).join('、') : ''
             if (!summary) continue
             const bm = this.store.getBookmark(cand.bookmark_id)
-            if (!bm) continue
+            if (!bm || bookmarkGate(this.store)(bm) ||
+                !this.serverDecide('call_model', bm.url_raw, { isPrivateBookmark: bm.is_private === 1 }).allowed) continue
             try {
                 const out = await llm.chatJson<{ category?: string[] }>([
                     {
                         role: 'system',
                         content:
-                            '你是资料分类助手。根据标题/摘要/标签输出两级分类路径 category（如["技术开发","前端"]）。一级从[技术开发,商业财经,生活服务,学习教育,创意设计,娱乐内容,工具资源,其他]中选最贴切的（可自拟更准确的短语）；二级可省略。只返回 JSON。',
+                            '你是资料分类助手。' + MATERIAL_CATEGORY_GUIDANCE + '单篇只复用已有二级分类。只返回 JSON。',
                     },
-                    { role: 'user', content: `标题：${bm.title}\n摘要：${summary}\n标签：${tags}` },
+                    { role: 'user', content: `标题：${bm.title}\n已有资料分类：${categories.prompt}\n摘要：${summary}\n标签：${tags}` },
                 ])
-                const path = Array.isArray(out.category)
-                    ? out.category.filter(s => typeof s === 'string' && s.trim()).slice(0, 2)
-                    : []
+                const path = autoCategory(out.category, categories.existing)
                 if (path.length > 0) {
-                    this.store.setMaterialCategory(cand.id, path.map(String))
-                    done += 1
+                    if (!this.store.getMaterialCategoryState(cand.id)?.category && this.store.setMaterialCategory(cand.id, path)) done += 1
                 }
             } catch (err) {
                 console.warn('[category-backfill] classify failed:', String(err).slice(0, 120))

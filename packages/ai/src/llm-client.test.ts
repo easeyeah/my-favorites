@@ -14,6 +14,11 @@ beforeAll(async () => {
             const url = new URL(req.url ?? '/', 'http://localhost')
             if (url.pathname.endsWith('/chat/completions')) {
                 const payload = JSON.parse(body || '{}')
+                if (payload.messages?.[0]?.content === 'echo-content') {
+                    res.writeHead(200, { 'content-type': 'application/json' })
+                    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload.messages.at(-1).content) } }] }))
+                    return
+                }
                 if (payload.messages?.[0]?.content === 'boom') {
                     res.writeHead(500).end()
                     return
@@ -88,6 +93,16 @@ describe('LlmClient', () => {
     it('chat 返回补全内容', async () => {
         const out = await client.chat([{ role: 'user', content: 'hello' }])
         expect(out).toBe('plain text')
+    })
+
+    it('图文使用一次 chat 请求，图片与对应编号相邻', async () => {
+        const dataUrl = 'data:image/png;base64,AA=='
+        const body = await client.chat([{ role: 'system', content: 'echo-content' }, { role: 'user', content: '教程' }], {
+            images: [{ label: '配图1', dataUrl }],
+        })
+        expect(JSON.parse(body)).toEqual([
+            { type: 'text', text: '教程' }, { type: 'text', text: '配图1' }, { type: 'image_url', image_url: { url: dataUrl } },
+        ])
     })
 
     it('D192：parseUsageBlock + onUsage 回调', async () => {

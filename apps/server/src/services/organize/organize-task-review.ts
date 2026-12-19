@@ -352,7 +352,7 @@ function rootBrowserRoot(store: Store, plan: TaskPlan): 'bar' | 'other' | null {
 export function buildPreviewTree(store: Store, task: OrganizeTaskRow): PreviewTree {
     const plan = readTaskPlan(task)
     if (!plan) throw new Error('preview_plan_missing')
-    const library = plan.scope === 'library'
+    const library = plan.scope === 'library' || plan.scope === 'selection'
     const ctx = buildReviewContext(store, task, plan)
     const nodeByKey = new Map(plan.folderNodes.map(n => [n.key, n]))
     const resolvedId = resolvedFolderIds(plan, ctx)
@@ -880,6 +880,63 @@ export interface ApplyRewrite {
  * 随后任务回 queued 走既有提交阶段（planPhase 无待规划条目直接返回）。已变化（stale）条目不改写，
  * 交给提交时的重查跳过；被否决条目的落点一并清空，提交阶段不再触碰目标目录。
  */
+export interface ReclassifyItemRow {
+    itemId: string
+    bookmarkId: string
+    title: string
+    host: string
+    action: 'move' | 'keep' | 'convert'
+    fromPath: string | null
+    toPath: string | null
+    reason: string | null
+    verdict: number | null
+    stale: string | null
+}
+
+/** D230：所选重新归类的逐条建议清单。与预览树同一份有效方案，界面按条核对。 */
+export function reclassifyItems(
+    store: Store,
+    task: OrganizeTaskRow,
+    limit = 10,
+    offset = 0,
+): { items: ReclassifyItemRow[]; total: number; applicable: number } {
+    const plan = readTaskPlan(task)
+    if (!plan) throw new Error('preview_plan_missing')
+    const ctx = buildReviewContext(store, task, plan)
+    const items = store.organizeTaskItemsByDecision(task.id, [])
+    const rows: ReclassifyItemRow[] = items.map(it => {
+        const bm = store.getBookmark(it.bookmark_id)
+        const d = ctx.decision.get(it.id)
+        const execute = d?.execute === true
+        let action: ReclassifyItemRow['action'] = 'keep'
+        let toPath: string | null = null
+        if (execute && it.plan_decision === 'convert') {
+            action = 'convert'
+            toPath = `资料 / ${(it.plan_category ?? '').split('/').join(' / ')}`
+        } else if (execute && it.plan_decision === 'move' && it.plan_target_key) {
+            action = 'move'
+            toPath = plannedPathOf(store, plan, it.plan_target_key)
+        }
+        return {
+            itemId: it.id,
+            bookmarkId: it.bookmark_id,
+            title: bm?.title ?? it.title ?? '',
+            host: bm ? hostOf(bm.url_canonical) : '',
+            action,
+            fromPath: bm ? relPathOf(store, bm.folder_id, '') : null,
+            toPath,
+            reason: it.verdict === 0 ? 'user_keep' : (d?.reason ?? it.plan_reason),
+            verdict: it.verdict,
+            stale: ctx.stale.get(it.id) ?? null,
+        }
+    })
+    return {
+        items: rows.slice(offset, offset + limit),
+        total: rows.length,
+        applicable: ctx.applicable,
+    }
+}
+
 export function computeApplyRewrite(store: Store, task: OrganizeTaskRow): ApplyRewrite {
     const plan = readTaskPlan(task)
     if (!plan) return { rewrites: [], applicable: 0 }

@@ -1,3 +1,5 @@
+import { deploymentLabel, reportedDeployment, type DeploymentKind } from '@mf/shared'
+import { useCloudSubscription } from '@/lib/use-cloud-subscription'
 import { BrowserBadge, useBrowserConnection } from './browser-connection'
 /**
  * 应用外壳：小而美的个人工具，不是「页面里套个 app」。
@@ -16,6 +18,7 @@ import { loadModules, saveModules, type ModuleId, type ModuleState } from '@/lib
 import {
     cachedCapabilitiesHealth,
     cachedCapabilitiesIdentity,
+    deriveAuthCapabilities,
     rememberCapabilitiesIdentity,
 } from '@/lib/capabilities'
 import {
@@ -62,10 +65,11 @@ export interface Badges {
 }
 
 interface ShellState {
-    browserState?: ReturnType<typeof useBrowserConnection>
     cfg: AdminConfig
     setCfg: (c: AdminConfig) => void
     serverInfo: HealthInfo | null
+    deployment?: DeploymentKind
+    subscription?: ReturnType<typeof useCloudSubscription>
     currentUser: AuthIdentity | null
     connected: boolean
     badges: Badges
@@ -117,6 +121,10 @@ export function Shell({
     // 全局命令面板（Ctrl/⌘+K）：全局可达的搜索，不占版面
     const [paletteOpen, setPaletteOpen] = useState(false)
     const mock = isMock()
+    const deployment = reportedDeployment(currentUser) ?? reportedDeployment(serverInfo)
+    const subscription = useCloudSubscription(cfg, deriveAuthCapabilities(currentUser).viewSubscription ? currentUser?.userId : undefined)
+    const plan = subscription?.view?.subscription
+    const serviceLabel = deploymentLabel(deployment)
 
     const setModules = useCallback(
         (m: ModuleState) => {
@@ -190,11 +198,14 @@ export function Shell({
             setServerInfo(cached)
             setConnected(Boolean(cached.ok))
         }
+        let active = true
         probeHealth(cfg.serverUrl).then(info => {
+            if (!active) return
             setHealthChecked(true)
             setServerInfo(info)
             setConnected(Boolean(info?.ok))
         })
+        return () => { active = false }
     }, [cfg.serverUrl])
     useEffect(() => {
         let active = true
@@ -261,7 +272,7 @@ export function Shell({
     return (
         <RouteContext.Provider value={{ ...route, go }}>
             <ShellContext.Provider
-                value={{ cfg, setCfg, browserState, serverInfo, currentUser, connected, badges, refreshBadges, modules, setModules }}
+                value={{ cfg, setCfg, serverInfo, deployment, subscription, currentUser, connected, badges, refreshBadges, modules, setModules }}
             >
                 <div className="min-h-screen">
                     {/* 顶部轻导航：logo 在上，导航在下 */}
@@ -274,6 +285,14 @@ export function Shell({
                                         <img src="/brand/mark-color.svg" alt="" className="size-8 shrink-0" />
                                         <span className="text-[14px] font-bold tracking-tight">my-favorites</span>
                                     </button>
+                                    {deployment && (
+                                        <button type="button" onClick={() => go('settings', undefined, 'account')}
+                                            aria-label={'当前服务：' + serviceLabel}
+                                            title={cfg.serverUrl}
+                                            className="text-muted-foreground ml-2 shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] hover:text-foreground">
+                                            {serviceLabel}{plan && <span className="hidden sm:inline"> · {plan.plan === 'pro' ? 'Pro' : 'Free'}</span>}
+                                        </button>
+                                    )}
                                     {mock && (
                                         <span className="text-muted-foreground ml-2 rounded-full bg-muted px-1.5 py-px text-[10px]">
                                             演示
@@ -305,6 +324,15 @@ export function Shell({
                             </nav>
                         </div>
                     </header>
+
+                    {deployment === 'cloud' && plan?.readOnly && (
+                        <div className="bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
+                            <div className="mx-auto flex w-full max-w-[920px] flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2 text-xs">
+                                <span>托管到期，当前为只读。可继续查看和导出数据。</span>
+                                <a className="font-medium underline underline-offset-2" href="#settings/data">前往导出</a>
+                            </div>
+                        </div>
+                    )}
 
                     {/* D149：演示模式显性横幅 + 一键退出——?mock 一次进入永久粘住的坑的反制：
                         数据是假的一句话说清，退出不用记 ?nomock 咒语 */}

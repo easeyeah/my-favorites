@@ -14,8 +14,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
     CircleCheck,
-    Camera,
-    CheckCircle2,
     Copy,
     History,
     Loader2,
@@ -83,12 +81,15 @@ export function CheckupSection({
     scopeFolderName,
     onSummary,
     onChecked,
+    onActive,
 }: {
     scopeFolderId: string | 'all'
     scopeFolderName: string
     /** 实时摘要回传父级：头部计数、分组计数、空态文案与本区同源 */
     onSummary?: (s: LinkSummary) => void
     onChecked?: () => void
+    /** 检测进行中回传父级：空态不得写成「还没检测过 / 没有失效链接」 */
+    onActive?: (active: boolean) => void
 }) {
     const { cfg, refreshBadges, connected } = useShell()
     const [summary, setSummary] = useState<LinkSummary | null>(null)
@@ -96,7 +97,6 @@ export function CheckupSection({
     const [recent, setRecent] = useState<LinkCheckStatus['recent']>([])
     const [starting, setStarting] = useState(false)
     const [archivingDead, setArchivingDead] = useState(false)
-    const [archivingOld, setArchivingOld] = useState(false)
     const prevStatus = useRef<string | null>(null)
     const scopeFolder = scopeFolderId === 'all' ? null : scopeFolderId
     // 父级传的是内联回调：用 ref 持有，避免依赖它们的 effect / useCallback 每次渲染都变身份
@@ -104,6 +104,8 @@ export function CheckupSection({
     onSummaryRef.current = onSummary
     const onCheckedRef = useRef(onChecked)
     onCheckedRef.current = onChecked
+    const onActiveRef = useRef(onActive)
+    onActiveRef.current = onActive
 
     const loadSummary = useCallback(async () => {
         try {
@@ -133,15 +135,24 @@ export function CheckupSection({
 
     const active = task?.status === 'running' || task?.status === 'stopping'
 
+    useEffect(() => {
+        onActiveRef.current?.(active)
+        return () => onActiveRef.current?.(false)
+    }, [active])
+
     // 挂载即取快照；任务在途期间 2s 轮询（进度真相在服务端，回来就能看到）
     useEffect(() => {
         void refreshStatus()
     }, [refreshStatus])
     useEffect(() => {
         if (!active) return
-        const h = setInterval(() => void refreshStatus(), 2000)
+        const tick = () => {
+            void refreshStatus()
+            void loadSummary()
+        }
+        const h = setInterval(tick, 2000)
         return () => clearInterval(h)
-    }, [active, refreshStatus])
+    }, [active, refreshStatus, loadSummary])
 
     // 运行→终态迁移：完成反馈只在本组件亲眼观察到时提示一次（重新挂载看到终态不再打扰）
     useEffect(() => {
@@ -169,7 +180,8 @@ export function CheckupSection({
     const suspect = summary?.suspect ?? 0
     const invalidTotal = dead + suspect
     const lastCheck = summary?.lastCheck ?? null
-    const archiveCandidates = summary?.archiveCandidates ?? []
+    const scopeChecked = summary?.scopeChecked ?? Boolean(lastCheck)
+    const recentProblems = recent.filter(it => it.verdict === 'dead' || it.verdict === 'suspect')
 
     const startCheckup = async () => {
         if (starting || active) return
@@ -218,46 +230,6 @@ export function CheckupSection({
         }
     }
 
-    // 原型 14：归档建议清单（实时取「两年前收藏且非置顶」；永不自动执行——一键归档由用户点，红线③）
-    const archiveAll = async () => {
-        if (archivingOld || archiveCandidates.length === 0) return
-        setArchivingOld(true)
-        let ok = 0
-        let failed = 0
-        for (const c of archiveCandidates) {
-            try {
-                await apiCall(cfg, `/bookmarks/${c.id}`, {
-                    method: 'PATCH',
-                    body: JSON.stringify({ status: 'archived' }),
-                })
-                ok++
-            } catch {
-                failed++ // 单条失败不中断（条目可能刚被删除）；候选是实时清单，刷新后自动消失
-            }
-        }
-        setArchivingOld(false)
-        if (ok > 0) {
-            tidyNotify.ok(
-                `已归档 ${ok} 条${failed > 0 ? `，${failed} 条未成功（可能刚被删除）` : ''}——软归档可恢复，历史不删`,
-            )
-        } else {
-            toast.err('归档未成功：这些条目可能已被删除或移动')
-        }
-        void loadSummary()
-        refreshBadges()
-        onCheckedRef.current?.()
-    }
-
-    const copySummary = () => {
-        if (!summary) return
-        const lines = [
-            `my-favorites 维护摘要（${new Date().toLocaleDateString('zh-CN')}）`,
-            `确认失效 ${dead} 条 · 疑似失效 ${suspect} 条（反爬 / 限流 / 登录墙拦截，仅标注）`,
-            lastCheck ? `最近一次检测 ${fmtDate(lastCheck.at)}，共检 ${lastCheck.checked} 条` : '尚未检测过',
-        ]
-        void navigator.clipboard.writeText(lines.join('\n')).then(() => toast.ok('本周摘要已复制'))
-    }
-
     return (
         <div className="mb-4 space-y-2 px-3">
             <div>
@@ -272,11 +244,6 @@ export function CheckupSection({
                 {active && (
                     <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={() => void stopCheckup()}>
                         <Square className="size-3" /> 停止检测
-                    </Btn>
-                )}
-                {!active && summary && (
-                    <Btn className="ml-1.5 h-7 gap-1 px-2.5 text-xs" onClick={copySummary}>
-                        <Copy className="size-3" /> 复制本周摘要
                     </Btn>
                 )}
                 {!active && dead > 0 && (
@@ -305,37 +272,31 @@ export function CheckupSection({
                         </span>
                     </div>
                     <Progress value={task.total > 0 ? Math.round((task.checked / task.total) * 100) : 0} />
-                    <ul className="space-y-1 text-xs">
-                        {recent.map((it, i) => (
-                            <li key={`${it.title}-${it.host}-${i}`} className="flex items-center justify-between gap-2">
-                                <span className="min-w-0 flex-1 truncate">
-                                    {it.verdict === 'dead' ? (
-                                        <TriangleAlert className="text-destructive inline size-3.5" />
-                                    ) : it.verdict === 'suspect' ? (
-                                        <TriangleAlert className="text-amber-500 inline size-3.5" />
-                                    ) : (
-                                        <CheckCircle2 className="text-emerald-500 inline size-3.5" />
-                                    )}{' '}
-                                    {it.title}
-                                </span>
-                                <Badge
-                                    variant={
-                                        it.verdict === 'dead'
-                                            ? 'destructive'
-                                            : it.verdict === 'suspect'
-                                              ? 'warning'
-                                              : 'success'
-                                    }
-                                    className="shrink-0"
-                                >
-                                    {it.verdict === 'dead' ? '失效' : it.verdict === 'suspect' ? '疑似' : '正常'}
-                                </Badge>
-                            </li>
-                        ))}
-                    </ul>
-                    <p className="text-muted-foreground text-[11px]">
-                        检测在服务端后台运行——切换页面、关闭管理台都不会中断，回来自动继续显示进度。
-                    </p>
+                    {recentProblems.length > 0 ? (
+                        <ul className="space-y-1 text-xs">
+                            {recentProblems.map((it, i) => (
+                                <li key={`${it.title}-${it.host}-${i}`} className="flex items-center justify-between gap-2">
+                                    <span className="min-w-0 flex-1 truncate">
+                                        {it.verdict === 'dead' ? (
+                                            <TriangleAlert className="text-destructive inline size-3.5" />
+                                        ) : (
+                                            <TriangleAlert className="text-amber-500 inline size-3.5" />
+                                        )}{' '}
+                                        {it.title}
+                                    </span>
+                                    <Badge
+                                        variant={it.verdict === 'dead' ? 'destructive' : 'warning'}
+                                        className="shrink-0"
+                                    >
+                                        {it.verdict === 'dead' ? '失效' : '疑似'}
+                                    </Badge>
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <p className="text-muted-foreground text-xs">正在检查，发现的问题会列在下方。</p>
+                    )}
+                    <p className="text-muted-foreground text-[11px]">可以离开此页，回来后进度还在。</p>
                 </div>
             )}
             {task?.status === 'stopped' && (
@@ -351,16 +312,26 @@ export function CheckupSection({
             {/* 摘要行：数字 = 当前库里真实存在的失效/疑似（与下方列表同范围），不是某次检测的快照 */}
             {summary ? (
                 <p className="text-muted-foreground px-1 text-xs">
-                    {invalidTotal > 0 ? (
+                    {active ? (
+                        invalidTotal > 0 ? (
+                            <>
+                                目前发现打不开 <span className="text-foreground font-medium">{dead}</span> 条 · 疑似{' '}
+                                <span className="text-foreground font-medium">{suspect}</span> 条——都列在下方
+                            </>
+                        ) : (
+                            <>检测进行中，已发现的失效会列在下方。</>
+                        )
+                    ) : invalidTotal > 0 ? (
                         <>
                             打不开 <span className="text-foreground font-medium">{dead}</span> 条（确认失效）· 疑似{' '}
                             <span className="text-foreground font-medium">{suspect}</span> 条（被反爬 / 限流 /
                             登录墙挡住，未必真失效）——都列在下方
                             {lastCheck && ` · 最近一次检测 ${fmtDate(lastCheck.at)}，共检 ${lastCheck.checked} 条`}
                         </>
-                    ) : lastCheck ? (
+                    ) : scopeChecked ? (
                         <>
-                            当前没有失效或疑似的书签——最近一次检测 {fmtDate(lastCheck.at)}，共检 {lastCheck.checked} 条
+                            当前没有失效或疑似的书签
+                            {lastCheck ? `——最近一次检测 ${fmtDate(lastCheck.at)}，共检 ${lastCheck.checked} 条` : ''}
                         </>
                     ) : (
                         <>还没检测过——点上方「检测」跑一遍</>
@@ -368,41 +339,6 @@ export function CheckupSection({
                 </p>
             ) : (
                 !active && <p className="text-muted-foreground px-1 text-xs">摘要加载中…</p>
-            )}
-            {archiveCandidates.length > 0 && (
-                <div className="rounded-xl border border-dashed p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium">
-                            <Archive aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 归档建议清单（{archiveCandidates.length}）——两年前收藏，没有自动执行
-                        </span>
-                        <Btn
-                            className="h-6 gap-1 px-2 text-[11px]"
-                            onClick={() => void archiveAll()}
-                            disabled={archivingOld}
-                        >
-                            {archivingOld ? '归档中…' : '一键全部归档'}
-                        </Btn>
-                    </div>
-                    <ul className="divide-border/60 mt-1.5 divide-y">
-                        {archiveCandidates.slice(0, 6).map(c => (
-                            <li key={c.id} className="flex items-center justify-between gap-2 py-1.5">
-                                <span className="min-w-0 flex-1 truncate">
-                                    {c.title}
-                                    {c.hasSnapshot && <span className="text-primary ml-1.5 text-[10px]"><Camera aria-hidden size={13} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /></span>}
-                                </span>
-                                <span className="text-muted-foreground shrink-0 text-[10px]">
-                                    {c.added_at.slice(0, 10)} 收藏
-                                </span>
-                            </li>
-                        ))}
-                    </ul>
-                    {archiveCandidates.length > 6 && (
-                        <p className="text-muted-foreground mt-1 text-[10px]">…等 {archiveCandidates.length} 条</p>
-                    )}
-                    <p className="text-muted-foreground mt-1 text-[10px]">
-                        归档 = 移入「已归档」，快照保留，随时恢复；彻底删除永远在你手里。
-                    </p>
-                </div>
             )}
         </div>
     )
@@ -632,7 +568,7 @@ export function OrganizeAllButton({
             onClick={onClick}
             title={confirmLabel ? '再点一次确认：这份方案尚未评估，直接整理会按方案改动书签（仍可撤销）' : title}
             data-organize-all={confirmLabel ? 'confirm' : 'idle'}
-            className="text-muted-foreground hover:bg-accent/50 hover:text-foreground mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors"
+            className="text-muted-foreground hover:text-foreground mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors"
         >
             <Sparkles className={confirmLabel ? 'text-amber-500 size-3.5' : 'size-3.5'} />{' '}
             {confirmLabel ?? '直接整理全部书签'}
@@ -658,8 +594,8 @@ export function SensitiveButton({
             onClick={onClick}
             title={title}
             className={cn(
-                'text-muted-foreground hover:bg-accent/50 hover:text-foreground mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors',
-                active && 'bg-accent/60 font-medium text-foreground',
+                'text-muted-foreground hover:text-foreground mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors',
+                active && 'text-sm font-semibold text-foreground',
             )}
         >
             <ShieldOff className="size-3.5" /> 敏感内容旁路
@@ -942,12 +878,7 @@ export function HistorySection({
                                               : 'bg-primary/40',
                                     )}
                                 />
-                                <div
-                                    className={cn(
-                                        'data-row rounded-xl px-2 py-1.5',
-                                        i === 0 && page === 1 && v.reverted === 0 && 'bg-primary/5',
-                                    )}
-                                >
+                                <div className="data-row rounded-xl px-2 py-1.5">
                                     <p className="flex items-center gap-1.5 text-[13px] font-semibold">
                                         <span className="min-w-0 flex-1 truncate">{versionHeadline(v)}</span>
                                         {i === 0 && page === 1 && v.reverted === 0 && (

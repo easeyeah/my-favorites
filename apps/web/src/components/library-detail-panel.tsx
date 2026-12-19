@@ -11,6 +11,7 @@ import {
     Loader2,
     Pencil,
     ShieldCheck,
+    Sparkles,
     Trash2,
     X,
 } from 'lucide-react'
@@ -38,6 +39,7 @@ export function LibraryDetailPanel({
     patch,
     convertingId,
     convertMaterial,
+    reclassifyBookmark,
     setPendingDelete,
     setMoveDialogs,
     openSnapshot,
@@ -50,6 +52,7 @@ export function LibraryDetailPanel({
     patch: (id: string, body: Record<string, unknown>, okText: string) => Promise<void>
     convertingId: string | null
     convertMaterial: (b: Bookmark) => Promise<void>
+    reclassifyBookmark?: (b: Bookmark) => void
     setPendingDelete: Dispatch<SetStateAction<Bookmark | null>>
     setMoveDialogs: Dispatch<SetStateAction<number>>
     openSnapshot: (snapshotId: string) => Promise<void>
@@ -79,7 +82,7 @@ export function LibraryDetailPanel({
     if (detailId !== b.id) return null
     return (
 <li data-marquee-skip className="mx-1 mb-1 mt-0">
-    <div className="bg-accent/40 animate-in fade-in slide-in-from-top-1 relative rounded-b-xl py-3.5 pr-3.5 pl-[84px] duration-200">
+    <div className="animate-in fade-in slide-in-from-top-1 relative rounded-b-xl py-3.5 pr-3.5 pl-[84px] duration-200">
         {/* 关闭按钮钉死右上角，不参与内容换行 */}
         <button
             className="text-muted-foreground hover:bg-accent hover:text-foreground absolute top-2 right-2 rounded-lg p-1 transition-colors"
@@ -277,6 +280,14 @@ export function LibraryDetailPanel({
                                     ? '转资料中…'
                                     : '转资料'}
                             </button>
+                            {reclassifyBookmark && detail.status !== 'archived' && (
+                                <button
+                                    className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
+                                    onClick={() => reclassifyBookmark(detail)}
+                                >
+                                    <Sparkles className="size-3.5" /> AI 重新归类
+                                </button>
+                            )}
                         </div>
                     )}
                 </div>

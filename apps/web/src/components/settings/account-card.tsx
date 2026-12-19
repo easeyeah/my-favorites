@@ -16,14 +16,14 @@ import {
     fetchers,
     storeToken,
     type AdminConfig,
-    type EntitlementView,
     type TokenRow,
 } from '@/lib/api'
-import { deriveAuthCapabilities, deploymentOf } from '@/lib/capabilities'
+import { deriveAuthCapabilities } from '@/lib/capabilities'
 import { AuditCard } from '@/components/settings/audit-card'
 import { clearAnalyticsClientState, invalidateAnalyticsConsent } from '@/lib/analytics'
 import {
     ANALYTICS_CATEGORY_LABELS,
+    DEPLOYMENT_PRESENTATION,
     type AnalyticsConsentCategory,
     type AnalyticsPersonalSettings,
 } from '@mf/shared'
@@ -35,11 +35,10 @@ import {
  * 用户退出时先联动当前浏览器中同账号的插件，其他设备保持登录。
  */
 export function AccountCard() {
-    const { cfg, setCfg, serverInfo, refreshBadges, connected, currentUser } = useShell()
+    const { cfg, setCfg, serverInfo, refreshBadges, connected, currentUser, deployment, subscription: cloud } = useShell()
     const me = currentUser
     const caps = deriveAuthCapabilities(me)
-    const [subscription, setSubscription] = useState<EntitlementView | null>(null)
-    const [subscriptionError, setSubscriptionError] = useState(false)
+    const subscription = cloud?.view
     const [oldPw, setOldPw] = useState('')
     const [newPw, setNewPw] = useState('')
     const [confirmPw, setConfirmPw] = useState('')
@@ -79,31 +78,17 @@ export function AccountCard() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 
-    useEffect(() => {
-        setSubscription(null)
-        if (!caps.viewSubscription || isMock()) return
-        let active = true
-        setSubscriptionError(false)
-        fetchers
-            .entitlement(cfg)
-            .then(view => {
-                if (active) setSubscription(view)
-            })
-            .catch(() => {
-                if (active) setSubscriptionError(true)
-            })
-        return () => {
-            active = false
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [cfg, caps.viewSubscription])
-
     const refreshTokens = async () => {
         try {
             const r = await fetchers.tokens(cfg)
             setTokens(
                 r.tokens
-                    .filter(t => !t.revoked_at && (!t.expires_at || new Date(t.expires_at).getTime() > Date.now()))
+                    .filter(
+                        t =>
+                            t.label !== 'mcp' &&
+                            !t.revoked_at &&
+                            (!t.expires_at || new Date(t.expires_at).getTime() > Date.now()),
+                    )
                     .sort(
                         (a, b) =>
                             Number(!!b.current) - Number(!!a.current) ||
@@ -196,34 +181,31 @@ export function AccountCard() {
     }
 
     return (
-        <div className="space-y-6 text-sm">
+        <div className="settings-stack text-sm">
             {/* 当前身份条 */}
             <div className="bg-muted/40 flex flex-wrap items-center gap-2 rounded-xl p-4">
                 <span className={cn('size-1.5 rounded-full', connected ? 'bg-emerald-500' : 'bg-red-400')} />
-                <span className="font-medium">{me?.username ?? '本机管理员'}</span>
-                <Badge variant="secondary">
-                    {me
-                        ? deploymentOf(me, serverInfo) === 'cloud'
-                            ? '云端账号'
-                            : '本机账号'
-                        : '当前会话'}
-                </Badge>
-                <span className="text-muted-foreground text-xs">{cfg.serverUrl}</span>
+                <span className="font-medium">{me?.username ?? '当前账号'}</span>
+                {deployment && <Badge variant="secondary">{DEPLOYMENT_PRESENTATION[deployment].label}</Badge>}
+                <span className="text-muted-foreground break-all text-xs">{cfg.serverUrl}</span>
                 {serverInfo && <span className="text-muted-foreground text-xs">v{serverInfo.version}</span>}
-                <button className="text-destructive ml-auto text-xs hover:underline" disabled={loggingOut} onClick={() => void logout()}>
+                <Button size="xs" variant="ghost" className="ml-auto text-destructive" disabled={loggingOut} onClick={() => void logout()}>
                     {loggingOut ? '正在退出…' : '退出登录'}
-                </button>
+                </Button>
             </div>
 
-            {/* D217：云端产品分析同意（无七视图；自建不显示） */}
-            {deploymentOf(me, serverInfo) === 'cloud' && <CloudAnalyticsConsent cfg={cfg} />}
+            {deployment === 'selfhosted' && (
+                <p className="settings-help">
+                    {DEPLOYMENT_PRESENTATION.selfhosted.hosting} 存储、备份和升级由你管理。
+                </p>
+            )}
 
             {/* D214：云端订阅/余额/到期状态（自建不显示） */}
             {caps.viewSubscription && (
                 <div>
                     <SectionTitle>订阅与余额</SectionTitle>
-                    {subscriptionError ? (
-                        <p className="text-muted-foreground text-xs">
+                    {cloud?.error ? (
+                        <p className="settings-help">
                             订阅信息暂不可用；查看、导出与已有数据不受影响。
                         </p>
                     ) : !subscription ? (
@@ -231,7 +213,7 @@ export function AccountCard() {
                     ) : !subscription.subscription ? (
                         <EmptyHint>暂无订阅信息</EmptyHint>
                     ) : (
-                        <div className="space-y-2 rounded-xl bg-muted/40 p-4 text-xs">
+                        <div className="space-y-2 rounded-xl bg-muted/50 p-4 text-sm">
                             <div className="flex flex-wrap items-center gap-2">
                                 <Badge variant="secondary">
                                     {subscription.subscription.plan === 'pro' ? '云 Pro' : '云 Free'}
@@ -300,10 +282,10 @@ export function AccountCard() {
                             </div>
                             {subscription.subscription.readOnly && (
                                 <p role="alert" className="text-destructive">
-                                    托管已到期，当前为只读：可查看、完整导出或迁移到自建，续费后恢复写入；已有数据不会被自动删除。
+                                    托管已到期，当前为只读：可查看和导出数据，续费后恢复写入。已有数据将保留。
                                 </p>
                             )}
-                            <p className="text-muted-foreground">
+                            <p className="settings-help">
                                 个人自备模型（BYOK）不消耗官方点数；书签与快照到期超量只暂停新增，不自动删除。
                             </p>
                         </div>
@@ -311,10 +293,12 @@ export function AccountCard() {
                 </div>
             )}
 
+            {deployment === 'cloud' && <CloudAnalyticsConsent cfg={cfg} />}
+
             {/* 修改密码 */}
             <div>
                 <SectionTitle>修改密码</SectionTitle>
-                <p className="text-muted-foreground mb-2 text-[11px]">
+                <p className="settings-help mb-2">
                     当前账号密码；修改后重新登录用新密码，其他已登录设备不受影响
                 </p>
                 <div className="grid gap-2 sm:grid-cols-3">
@@ -345,7 +329,7 @@ export function AccountCard() {
                         onChange={e => setConfirmPw(e.target.value)}
                     />
                 </div>
-                {pwErr && <p className="text-destructive mt-2 text-[11px]">{pwErr}</p>}
+                {pwErr && <p className="text-destructive mt-2 text-[13px]">{pwErr}</p>}
                 <div className="mt-3">
                     <Btn primary onClick={() => void changePassword()} disabled={pwBusy || pwOk}>
                         {pwBusy ? <Loader2 className="animate-spin" /> : <KeyRound />} {pwOk ? '已更新' : '更新密码'}
@@ -362,7 +346,7 @@ export function AccountCard() {
                             onClick={async () => {
                                 if (
                                     !window.confirm(
-                                        '撤销其他所有登录会话？其他浏览器、扩展及使用这些令牌的工具需要重新登录，当前会话保留。',
+                                        '撤销其他所有登录会话？其他浏览器和扩展需要重新登录，当前会话保留。MCP 接入令牌不受影响。',
                                     )
                                 )
                                     return
@@ -393,7 +377,7 @@ export function AccountCard() {
                 >
                     登录会话 / 访问令牌
                 </SectionTitle>
-                <p className="text-muted-foreground mb-2 text-[11px]">
+                <p className="settings-help mb-2">
                     仅显示有效会话；每次登录独立签发，有效期通常为 30 天，多条记录不代表多台设备。
                 </p>
                 {tokens === null ? (
@@ -407,7 +391,7 @@ export function AccountCard() {
                                 {index > 0 && <div className="bg-border/60 h-px" aria-hidden="true" />}
                                 <div className="data-row flex items-center gap-3 px-2 py-2.5">
                                     <div className="min-w-0 flex-1">
-                                        <p className="flex items-center gap-2 text-[13px] font-medium">
+                                        <p className="flex items-center gap-2 text-sm font-medium">
                                             <span className="truncate">
                                                 {t.label === 'device'
                                                     ? '未命名客户端'
@@ -419,7 +403,7 @@ export function AccountCard() {
                                             </span>
                                             {t.current && <Badge variant="secondary">当前会话</Badge>}
                                         </p>
-                                        <p className="text-muted-foreground text-[11px]">
+                                        <p className="settings-help">
                                             签发 {timeAgo(t.created_at)}
                                             {t.last_used_at ? ` · 最近使用 ${timeAgo(t.last_used_at)}` : ' · 尚未使用'}
                                             {t.expires_at
@@ -558,13 +542,14 @@ function CloudAnalyticsConsent({ cfg }: { cfg: AdminConfig }) {
     return (
         <div>
             <SectionTitle>产品分析授权</SectionTitle>
-            <div className="space-y-3 rounded-xl bg-muted/40 p-4 text-xs">
-                <p className="text-muted-foreground">
+            <div className="space-y-3 rounded-xl bg-muted/50 p-4 text-sm">
+                <p className="settings-help">
                     官方云在征得同意后采集聚合计数（不含网址/标题/正文等），供改进产品；管理台不提供分析仪表盘。关闭后立即停止采集。
                 </p>
                 <label className="flex items-center gap-2">
                     <input
                         type="checkbox"
+                        className="size-4 accent-primary"
                         checked={settings.enabled}
                         disabled={busy}
                         onChange={e => void save({ enabled: e.target.checked })}
@@ -575,7 +560,7 @@ function CloudAnalyticsConsent({ cfg }: { cfg: AdminConfig }) {
                     <label className="flex items-start gap-2 pl-6">
                         <input
                             type="checkbox"
-                            className="mt-0.5"
+                            className="mt-0.5 size-4 accent-primary"
                             checked={cats.cost_capacity}
                             disabled={busy}
                             onChange={e =>
@@ -588,7 +573,7 @@ function CloudAnalyticsConsent({ cfg }: { cfg: AdminConfig }) {
                             <span className="font-medium">
                                 {ANALYTICS_CATEGORY_LABELS.cost_capacity as string}
                             </span>
-                            <span className="text-muted-foreground block">
+                            <span className="settings-help block">
                                 单独明示；未勾选不上报 AI/存储等容量成本类指标。
                             </span>
                         </span>

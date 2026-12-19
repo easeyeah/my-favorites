@@ -4,7 +4,7 @@
  * 一次目录整理 = 一个可追踪的任务：这里呈现真实阶段、真实计数与逐条去向。
  *  - 关闭/Esc = 收起（任务继续），只有「停止整理」才停止；收起后可从目录树底部「整理记录」找回；
  *  - 进行中：阶段说明 + 已检查/归位/转资料计数 + 已落库的最近完成（不以定时器伪造进度）；
- *  - 终态：书签移动 / 转资料 / 保持 / 跳过 / 失败分页明细，目录与资料分类变化，继续剩余、重试失败、整次撤销；
+ *  - 终态：书签移动 / 转资料 / 保持 / 跳过 / 失败全量明细（区内滚动），目录与资料分类变化，继续剩余、重试失败、整次撤销；
  *  - 零变更先给解释（规则降级 / 证据不足 / 失败），不展示空白成功页。
  *
  * 数据真相走 REST（useOrganizeTask：task 门铃 + 进行中低频轮询）；对话框自身持续更新，
@@ -79,21 +79,36 @@ export type OrganizeTaskTarget =
           categoryCount?: number
       }
     | { mode: 'start'; scope: 'library'; requestId: string; preview?: boolean; categoryCount?: number }
+    | {
+          mode: 'start'
+          scope: 'selection'
+          bookmarkIds: string[]
+          label: string
+          requestId: string
+          preview?: boolean
+      }
     | { mode: 'task'; taskId: string }
     | { mode: 'list' }
     | null
 
 const PAGE_SIZE = 10
+/** 终态结果明细一次拉全量（与服务端 TASK_ITEMS_LIMIT_MAX 对齐）；列表区内滚动，不做页码翻页 */
+const ITEMS_LIMIT = 10_000
 
 /**
  * 范围说明（创建态与详情态同一口径）：来源写清楚，用户一眼知道这次整理管哪些书签。
  * 目录整理只管所选目录；整库整理覆盖全部书签（收纳盒由收纳盒流程处理、私人收藏是用户的手动归置）。
  */
-function scopeDescription(scope: 'folder' | 'library', detail: boolean): string {
+function scopeDescription(scope: 'folder' | 'library' | 'selection', detail: boolean): string {
     if (scope === 'library') {
         return detail
             ? '来源：全部书签（收纳盒与「私人收藏」除外） · 去向：库内任意目录或你的资料分类'
             : '来源：书签库里的全部书签（收纳盒与「私人收藏」除外）；去向：库内任意目录（包括其他根目录）或你的资料分类'
+    }
+    if (scope === 'selection') {
+        return detail
+            ? '来源：你点名的这些书签 · 去向：库内任意目录或你的资料分类'
+            : '来源：你选中的书签；去向：库内任意目录（包括其他根目录）或你的资料分类——按内容重新归位，不合适的会挪走'
     }
     return detail
         ? '来源：该目录及其子目录 · 去向：库内任意目录（包括其他根目录）或你的资料分类，与它无关的内容会被归到别处'
@@ -170,10 +185,18 @@ export function OrganizeTaskDialog({
             setStartError(null)
             try {
                 const folderId = target.scope === 'folder' ? target.folderId : undefined
-                const r = await fetchers.organizeTaskCreate(cfg, { folderId, scope: target.scope }, requestId, {
-                    preview: target.preview === true,
-                    ...(target.categoryCount !== undefined ? { categoryCount: target.categoryCount } : {}),
-                })
+                const bookmarkIds = target.scope === 'selection' ? target.bookmarkIds : undefined
+                const r = await fetchers.organizeTaskCreate(
+                    cfg,
+                    { folderId, scope: target.scope, bookmarkIds },
+                    requestId,
+                    {
+                        preview: target.preview === true,
+                        ...(target.scope !== 'selection' && target.categoryCount !== undefined
+                            ? { categoryCount: target.categoryCount }
+                            : {}),
+                    },
+                )
                 // 已有进行中的整理：服务端回它而不并行——如实说明，不假装新任务已开始
                 setNotice(r.existing ? '已有进行中的整理，先为你打开它；等它结束或停止后再开始这次整理' : null)
                 setDetail({ taskId: r.task.id, viaList: false })
@@ -249,10 +272,14 @@ export function OrganizeTaskDialog({
                                     ? target.preview
                                         ? target.scope === 'library'
                                             ? '预览整理全部书签'
-                                            : `预览整理「${target.folderName}」`
+                                            : target.scope === 'selection'
+                                              ? `预览重新归类「${target.label}」`
+                                              : `预览整理「${target.folderName}」`
                                         : target.scope === 'library'
                                           ? '整理全部书签'
-                                          : `整理「${target.folderName}」`
+                                          : target.scope === 'selection'
+                                            ? `重新归类「${target.label}」`
+                                            : `整理「${target.folderName}」`
                                     : '整理任务'}
                             </DialogTitle>
                             <DialogDescription>
@@ -324,9 +351,7 @@ function TaskDetail({
     const active = isTaskActive(task)
     const [busy, setBusy] = useState<'stop' | 'continue' | 'retry' | 'undo' | 'discard' | null>(null)
     const [tab, setTab] = useState('moved')
-    const [page, setPage] = useState(1)
     const [items, setItems] = useState<OrganizeTaskItem[] | null>(null)
-    const [itemsTotal, setItemsTotal] = useState(0)
     const [protectedCount, setProtectedCount] = useState(0)
     const [folders, setFolders] = useState<OrganizeTaskFolder[] | null>(null)
     const [categories, setCategories] = useState<OrganizeTaskCategory[] | null>(null)
@@ -375,26 +400,23 @@ function TaskDetail({
         return () => clearInterval(timer)
     }, [active])
 
-    // 明细：页签/页码/任务推进（revision）变化时重查
+    // 明细：页签/任务推进（revision）变化时重查——终态一次拉全量，区内滚动
     useEffect(() => {
         if (!task) return
         const controller = new AbortController()
         setItems(null)
         fetchers
-            .organizeTaskItems(cfg, taskId, { result: tab, offset: (page - 1) * PAGE_SIZE }, controller.signal)
+            .organizeTaskItems(cfg, taskId, { result: tab, limit: ITEMS_LIMIT, offset: 0 }, controller.signal)
             .then(r => {
                 if (controller.signal.aborted) return
                 setItems(r.items)
-                setItemsTotal(r.total)
                 setProtectedCount(r.protectedCount)
-                const last = Math.max(1, Math.ceil(r.total / PAGE_SIZE))
-                if (page > last) setPage(last)
             })
             .catch(() => {
-                /* 保留旧页；任务门铃/轮询会再次触发 */
+                /* 保留旧列表；任务门铃/轮询会再次触发 */
             })
         return () => controller.abort()
-    }, [cfg, taskId, tab, page, revision, Boolean(task)])
+    }, [cfg, taskId, tab, revision, Boolean(task)])
 
     // 目录/资料分类变化：任务落定后读取一次（落定后不再变化）
     useEffect(() => {
@@ -494,10 +516,14 @@ function TaskDetail({
                         {task.preview
                             ? task.scope === 'library'
                                 ? '预览整理全部书签'
-                                : `预览整理「${task.folder_name}」`
+                                : task.scope === 'selection'
+                                  ? `预览重新归类「${task.folder_name}」`
+                                  : `预览整理「${task.folder_name}」`
                             : task.scope === 'library'
                               ? '整理全部书签'
-                              : `整理「${task.folder_name}」`}
+                              : task.scope === 'selection'
+                                ? `重新归类「${task.folder_name}」`
+                                : `整理「${task.folder_name}」`}
                     </span>
                     <Badge variant="outline" className="shrink-0 font-normal">
                         {taskStatusLabel(task)}
@@ -644,7 +670,7 @@ function TaskDetail({
                 {task.status === 'review' ? null : active ? (
                     <section aria-label="最近完成" className="min-h-[148px]">
                         <h4 className="text-muted-foreground mb-1.5 text-xs font-medium">最近完成</h4>
-                        <RecentResults cfg={cfg} taskId={taskId} revision={revision} />
+                        <RecentResults cfg={cfg} taskId={taskId} revision={revision} phase={task.phase} />
                     </section>
                 ) : changed === 0 ? (
                     <ZeroChangeExplainer
@@ -665,10 +691,7 @@ function TaskDetail({
                                     key={t.key}
                                     role="tab"
                                     aria-selected={tab === t.key}
-                                    onClick={() => {
-                                        setTab(t.key)
-                                        setPage(1)
-                                    }}
+                                    onClick={() => setTab(t.key)}
                                     className={cn(
                                         'rounded-full px-3 py-1 text-xs transition-all',
                                         tab === t.key
@@ -680,14 +703,7 @@ function TaskDetail({
                                 </button>
                             ))}
                         </div>
-                        <ItemRows
-                            items={items}
-                            total={itemsTotal}
-                            protectedCount={protectedCount}
-                            page={page}
-                            tab={tab}
-                            onPage={setPage}
-                        />
+                        <ItemRows items={items} protectedCount={protectedCount} tab={tab} />
                     </>
                 )}
 
@@ -840,7 +856,17 @@ function countOf(t: OrganizeTask, key: string): number {
 }
 
 /** 进行中的「最近完成」：只列已落库的归位与转资料（最多 5 条） */
-function RecentResults({ cfg, taskId, revision }: { cfg: AdminConfig; taskId: string; revision: number }) {
+function RecentResults({
+    cfg,
+    taskId,
+    revision,
+    phase,
+}: {
+    cfg: AdminConfig
+    taskId: string
+    revision: number
+    phase: string
+}) {
     const [items, setItems] = useState<OrganizeTaskItem[]>([])
     useEffect(() => {
         const controller = new AbortController()
@@ -853,7 +879,13 @@ function RecentResults({ cfg, taskId, revision }: { cfg: AdminConfig; taskId: st
         return () => controller.abort()
     }, [cfg, taskId, revision])
     if (items.length === 0)
-        return <p className="text-muted-foreground px-2 text-xs">还没有已落库的调整——方案确定后才会开始移动。</p>
+        return (
+            <p className="text-muted-foreground px-2 text-xs">
+                {phase === 'commit'
+                    ? '正在整理，完成的调整会出现在这里。'
+                    : '正在判断方案，这期间不会移动书签。'}
+            </p>
+        )
     return (
         <ul className="space-y-0.5">
             {items.map(it => (
@@ -871,18 +903,12 @@ function RecentResults({ cfg, taskId, revision }: { cfg: AdminConfig; taskId: st
 
 function ItemRows({
     items,
-    total,
     protectedCount,
-    page,
     tab,
-    onPage,
 }: {
     items: OrganizeTaskItem[] | null
-    total: number
     protectedCount: number
-    page: number
     tab: string
-    onPage: (p: number) => void
 }) {
     if (items === null) {
         return <p className="text-muted-foreground px-2 py-3 text-xs">正在读取明细…</p>
@@ -920,13 +946,6 @@ function ItemRows({
                     </li>
                 ))}
             </ul>
-            <NumberedPagination
-                page={page}
-                total={total}
-                pageSize={PAGE_SIZE}
-                onPageChange={onPage}
-                label="整理结果分页"
-            />
             {tab === 'failed' && items.some(it => it.retryable) && (
                 <p className="text-muted-foreground px-2 text-[11px]">
                     可重试的失败项（模型超时、抓取失败等）能用「重试失败项」再跑一次。
@@ -1122,7 +1141,12 @@ export function OrganizeTaskEntry({
                 >
                     <Loader2 className="size-3 shrink-0 animate-spin" />
                     <span className="min-w-0 flex-1 truncate">
-                        {task.scope === 'library' ? '正在整理全部书签' : `正在整理「${task.folder_name}」`} ·{' '}
+                        {task.scope === 'library'
+                            ? '正在整理全部书签'
+                            : task.scope === 'selection'
+                              ? `正在重新归类「${task.folder_name}」`
+                              : `正在整理「${task.folder_name}」`}{' '}
+                        ·{' '}
                         {task.checked}/{task.total}
                     </span>
                     <span className="shrink-0 underline-offset-2 hover:underline">查看</span>
@@ -1205,7 +1229,7 @@ function TaskList({
                     <History className="text-primary size-4" /> 整理记录
                 </DialogTitle>
                 <DialogDescription>
-                    最近 20 次整理的记录（目录整理与整理全部书签）。点击某条只查看结果，不会重新执行。
+                    最近 20 次整理的记录（目录整理、全部书签与所选重新归类）。点击某条只查看结果，不会重新执行。
                 </DialogDescription>
             </DialogHeader>
             {error && (
@@ -1231,7 +1255,9 @@ function TaskList({
                             <li key={t.id}>
                                 <button
                                     className="data-row flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-[13px]"
-                                    onClick={() => (isReview ? onOpenPreview(t.id) : onPick(t.id))}
+                                    onClick={() =>
+                                        t.scope === 'selection' || isReview ? onOpenPreview(t.id) : onPick(t.id)
+                                    }
                                     data-record-review={isReview || undefined}
                                 >
                                     <span

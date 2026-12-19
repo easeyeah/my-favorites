@@ -230,7 +230,7 @@ test('双向同步（D46）：开关对齐 + 两侧增删收敛并保留浏览�
     // 浏览器→库：S1 入库；库→浏览器：seed 的 GitHub 主页出现在浏览器
     // D55 防复发：对齐绝不把浏览器虚拟顶层（收藏夹栏/书签栏…）当用户目录复制进库/浏览器
     const virtRe =
-        /^(收藏夹栏|书签栏|收藏夹|链接|其他书签|其他收藏夹|Bookmarks Bar|Bookmarks Toolbar|Favorites Bar|Favorites|Links|Other bookmarks|Other favorites)$/
+        /^(收藏夹栏|书签栏|收藏夹|链接|其他书签|其他收藏夹|移动收藏夹|移动书签|Bookmarks Bar|Bookmarks Toolbar|Favorites Bar|Favorites|Links|Other bookmarks|Other favorites|Mobile Bookmarks|Mobile favorites)$/
     const badBrowserFolders = await sw.evaluate(
         () =>
             new Promise<string[]>(res => {
@@ -240,7 +240,7 @@ test('双向同步（D46）：开关对齐 + 两侧增删收敛并保留浏览�
                             .filter(n => !n.url && n.id !== '2')
                             .map(n => (n.title ?? '').trim())
                             .filter(x =>
-                                /^(\u{1F4E5} )?(收藏夹栏|书签栏|收藏夹|链接|其他书签|其他收藏夹|Bookmarks Bar|Favorites Bar|Favorites|Links|Other bookmarks|Other favorites)$/u.test(
+                                /^(\u{1F4E5} )?(收藏夹栏|书签栏|收藏夹|链接|其他书签|其他收藏夹|移动收藏夹|移动书签|Bookmarks Bar|Favorites Bar|Favorites|Links|Other bookmarks|Other favorites|Mobile Bookmarks|Mobile favorites)$/u.test(
                                     x,
                                 ),
                             ),

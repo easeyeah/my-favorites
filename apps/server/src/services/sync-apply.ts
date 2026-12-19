@@ -23,7 +23,7 @@
  *    为一次提交；目录 rename/move 支持 baseRevision 冲突检测（folders.rev）。
  *  - skipped 带稳定错误码：调用方据此区分终态（不可重试）与可重试（parent_unknown）。
  */
-import { canonicalizeUrl } from '@mf/shared'
+import { canonicalizeUrl, isBrowserPermanentFolderId, isVirtualLibraryFolderName } from '@mf/shared'
 import type { BookmarkRow, FolderRow, Store } from '../db/store'
 import { newBookmarkCount } from '../deployment/guards'
 import { trackPlacementTruncated } from './analytics'
@@ -124,8 +124,8 @@ export const RETRYABLE_SKIP_ERRORS: ReadonlySet<string> = new Set(['parent_unkno
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const rootOf = (v: unknown): string => (v === 'other' ? 'other' : 'bar')
 const rootOfRow = (f: FolderRow): string => (f.root === 'other' ? 'other' : 'bar')
-/** 浏览器根节点 id（0=总根 / 1=书签栏 / 2=其他书签）——不是用户目录，映射为库根级 */
-export const isBrowserRootId = (id: string): boolean => id === '0' || id === '1' || id === '2'
+/** 浏览器永久根节点 id（0/1/2/3）——不是用户目录，映射为库根级 */
+export const isBrowserRootId = (id: string): boolean => isBrowserPermanentFolderId(id)
 
 const bookmarkReceipt = (store: Store, id: string): BookmarkReceipt | undefined => {
     const b = store.getBookmark(id)
@@ -481,6 +481,9 @@ function applyOne(store: Store, deviceId: string, m: SyncMutation): SyncApplyRes
             }
         }
         case 'folder.create': {
+            if (m.browserFolderId && isBrowserRootId(m.browserFolderId)) {
+                return { kind: m.kind, browserId: m.browserFolderId, status: 'skipped', error: 'virtual_root' }
+            }
             // 正常重放尊重稳定身份；只有带旧身份前置条件的显式分离才允许改绑。
             const bound =
                 m.browserFolderId && !isBrowserRootId(m.browserFolderId)
@@ -513,6 +516,9 @@ function applyOne(store: Store, deviceId: string, m: SyncMutation): SyncApplyRes
             }
             if (!parentId && m.parentPath && m.parentPath.length > 0) {
                 parentId = store.ensurePath(m.parentPath, root).id
+            }
+            if (!parentId && isVirtualLibraryFolderName(m.name)) {
+                return { kind: m.kind, browserId: m.browserFolderId, status: 'skipped', error: 'virtual_root' }
             }
             // 旧库可被本设备认领一次；同设备的另一个同名节点必须保留独立实体。
             const existing = separating ? undefined : store.findUnclaimedFolderUnder(m.name, parentId, root, deviceId)

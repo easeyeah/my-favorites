@@ -67,27 +67,6 @@ export function navConfigDiffers(a: NavConfigForm, b: NavConfigForm): boolean {
     )
 }
 
-/** 「高级设置」折叠区里的键（主题色 / 明暗在基础区，不计入） */
-const ADVANCED_KEYS: ReadonlyArray<keyof NavConfigForm> = [
-    'showSummary',
-    'snapshotBadge',
-    'watermark',
-    'customCards',
-    'groupSort',
-    'itemSort',
-    'showTopCards',
-    'searchEngine',
-    'semanticSearch',
-    'showClock',
-]
-
-/** 高级区里偏离缺省的项数——折叠标题上的「已调整 N 项」，回答「里面有没有我改过的东西」 */
-export function countNonDefault(cfg: NavConfigForm): number {
-    return ADVANCED_KEYS.filter(k =>
-        k === 'customCards' ? cfg.customCards.length > 0 : cfg[k] !== DEFAULT_NAV_CONFIG[k],
-    ).length
-}
-
 // ---------- D170：公开范围 ----------
 
 /** 表单里的公开范围：folderIds 只在指定目录模式有意义，excludeFolderIds 只在全部目录模式有意义 */

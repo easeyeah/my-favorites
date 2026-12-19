@@ -127,6 +127,23 @@ test('MCP 书签读写闭环 + PWA 静态面可访问', async () => {
     const search = JSON.parse(found.text) as { bookmarks: Array<{ id: string }> }
     expect(search.bookmarks.map(b => b.id)).toContain(payload.id)
 
+    const folders = await mcpTool('folders_list')
+    expect(folders.isError).toBeFalsy()
+    const folderRows = (JSON.parse(folders.text) as { folders: Array<{ id: string; name: string }> }).folders
+    const listedFolder = folderRows.find(f => f.name !== '收纳盒') ?? folderRows[0]
+    if (listedFolder) {
+        const listed = await mcpTool('bookmarks_list', { folder_id: listedFolder.id, limit: 20 })
+        expect(listed.isError).toBeFalsy()
+    }
+    const recent = await mcpTool('bookmarks_recent', { limit: 5 })
+    expect(recent.isError).toBeFalsy()
+    expect((JSON.parse(recent.text) as { bookmarks: Array<{ id: string }> }).bookmarks.map(b => b.id)).toContain(
+        payload.id,
+    )
+    const status = await mcpTool('library_status')
+    expect(status.isError).toBeFalsy()
+    expect((JSON.parse(status.text) as { bookmarks: number }).bookmarks).toBeGreaterThanOrEqual(1)
+
     // 重复收藏按规范 URL 查重（不产生第二条）
     const again = await mcpTool('bookmarks_add', { url: 'https://example.com/d143-mcp-item' })
     expect((JSON.parse(again.text) as { duplicate: boolean }).duplicate).toBe(true)

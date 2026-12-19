@@ -1,3 +1,4 @@
+import { isBrowserPermanentFolderId } from '@mf/shared'
 import { now } from '../connection'
 import { currentSyncDevice, currentUserId } from '../tenancy'
 import { type FolderRow } from './rows'
@@ -100,6 +101,7 @@ export const syncMethods = {
         replaceFromAppFolderId?: string
         liveBrowserFolderIds?: string[]
     }): void {
+        if (isBrowserPermanentFolderId(input.browserFolderId)) throw new Error('folder_identity_permanent_root')
         const current = this.resolveBoundFolderId(input.deviceId, input.browserFolderId)
         if (current === input.appFolderId) return // 旧别名的原样重放不改绑；分离由显式操作逐个完成。
         if (current && current !== input.replaceFromAppFolderId) throw new Error('folder_identity_changed')
@@ -191,6 +193,27 @@ export const syncMethods = {
         return row?.sync_enabled === 1
     },
 
+    /** D237：MCP library_status 报告已登记设备及同步开关，不暴露身份映射 */
+    listDevices(this: Store): Array<{
+        device_id: string
+        label: string | null
+        sync_enabled: number
+        last_seen_at: string | null
+        created_at: string
+    }> {
+        return this.db
+            .prepare(
+                'SELECT device_id, label, sync_enabled, last_seen_at, created_at FROM device ORDER BY last_seen_at DESC, created_at DESC',
+            )
+            .all() as unknown as Array<{
+            device_id: string
+            label: string | null
+            sync_enabled: number
+            last_seen_at: string | null
+            created_at: string
+        }>
+    },
+
     // ---------- 浏览器待执行操作（A2-3/A2-4 镜像模式 D20：持久队列，不与 DB 事务共用） ----------
     enqueueBrowserOp(this: Store, input: {
         deviceId: string
@@ -276,14 +299,30 @@ export const syncMethods = {
      * DEV-08/09 撤销补偿：撤销移动时取消同节点的待执行旧移动（避免旧操作晚到覆盖撤销）。
      * 已执行（done）的操作不在此取消——补偿由 rollback 的反向移动承载。
      */
-    cancelPendingBrowserOps(this: Store, deviceId: string, browserBookmarkId: string, targetFolderName?: string): number {
+    cancelPendingBrowserOps(
+        this: Store,
+        deviceId: string,
+        browserBookmarkId: string,
+        targetFolderName?: string,
+        targetFolderId?: string,
+    ): number {
+        const keepLegacy = targetFolderName ? `mf-folder:${targetFolderName}` : null
+        const keepCurrent = targetFolderId ? `app-folder:${targetFolderId}` : null
         const r = this.db
             .prepare(
                 `UPDATE pending_browser_ops SET status = 'cancelled', last_error = 'superseded_by_undo', updated_at = ?
          WHERE device_id = ? AND browser_bookmark_id = ? AND status = 'pending' AND op = 'move'
-           AND (? IS NULL OR target_browser_parent_id != ?)`,
+           AND (? IS NULL OR (target_browser_parent_id != ? AND (? IS NULL OR target_browser_parent_id != ?)))`,
             )
-            .run(now(), deviceId, browserBookmarkId, targetFolderName ?? null, `mf-folder:${targetFolderName ?? ''}`)
+            .run(
+                now(),
+                deviceId,
+                browserBookmarkId,
+                keepLegacy,
+                keepLegacy,
+                keepCurrent,
+                keepCurrent,
+            )
         return Number(r.changes)
     },
 

@@ -19,6 +19,8 @@ export interface BookmarkListFilter {
     /** D104："all" = 全库无截断（整理/查重这类承诺全库的操作专用）；缺省 1000 供分页列表 */
     limit?: number | 'all'
     offset?: number
+    /** D237：按收藏时间倒序，忽略置顶；MCP bookmarks_recent 用 */
+    recent?: boolean
 }
 
 function buildBookmarkFilter(filter?: BookmarkListFilter): {
@@ -170,7 +172,9 @@ export const bookmarksMethods = {
             this.recordChange('bookmark', row.id, 'upsert', this.getBookmark(row.id)!)
             if (this.getFolder(input.folderId)?.is_system_inbox === 1) this.registerMaterialCandidate(row.id)
             this.db.exec('RELEASE mf_create_bookmark')
-            return this.getBookmark(row.id)!
+            const created = this.getBookmark(row.id)!
+            this.onBookmarkWritten?.(created)
+            return created
         } catch (err) {
             this.db.exec('ROLLBACK TO mf_create_bookmark')
             this.db.exec('RELEASE mf_create_bookmark')
@@ -298,13 +302,15 @@ export const bookmarksMethods = {
         app_exists: boolean
         materialized: number
         url_raw: string | null
+        folder_id: string | null
     }> {
         return this.db
             .prepare(
                 `SELECT i.browser_bookmark_id, i.app_bookmark_id,
               (b.id IS NOT NULL AND b.materialized_at IS NULL AND b.archived_into IS NULL) AS app_exists,
               CASE WHEN b.materialized_at IS NOT NULL THEN 1 ELSE 0 END AS materialized,
-              b.url_raw
+              b.url_raw,
+              b.folder_id
        FROM bookmark_identity i LEFT JOIN bookmarks b ON b.id = i.app_bookmark_id
        WHERE i.device_id = ?`,
             )
@@ -314,11 +320,23 @@ export const bookmarksMethods = {
             app_exists: boolean
             materialized: number
             url_raw: string | null
+            folder_id: string | null
         }>
     },
 
+    /**
+     * D246：「失效 / 疑似」按目录取数时与检测同为子树。普通列表仍是直属。
+     * 收口在列表与计数入口，避免路由各自展开。
+     */
+    invalidListFilter(this: Store, filter?: BookmarkListFilter): BookmarkListFilter | undefined {
+        if (!filter?.folderId) return filter
+        if (filter.status !== 'invalid' && filter.status !== 'suspect') return filter
+        const { folderId, folderIds: _ignored, ...rest } = filter
+        return { ...rest, folderIds: this.folderSubtreeIds(folderId) }
+    },
+
     listBookmarks(this: Store, filter?: BookmarkListFilter): BookmarkRow[] {
-        const { where, args, joined, wantInvalid } = buildBookmarkFilter(filter)
+        const { where, args, joined, wantInvalid } = buildBookmarkFilter(this.invalidListFilter(filter))
         const limit = filter?.limit ?? 1000
         // 追加 id 保证分页稳定排序（同 added_at 时不错位）；A3-5：软归档书签不出现在常规列表
         const offset = filter?.offset ?? 0
@@ -332,15 +350,16 @@ export const bookmarksMethods = {
         ) ` : ''
         const rankJoin = ordered ? 'LEFT JOIN ranks ON ranks.app_id = b.id' : ''
         const rankOrder = ordered ? 'ranks.pos IS NULL, ranks.pos, ' : ''
+        const pinOrder = filter?.recent ? '' : joined ? 'b.pinned DESC, ' : 'pinned DESC, '
         const sql = joined
-            ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${rankJoin} ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE} ORDER BY ${rankOrder}${wantInvalid ? "(b.status = 'dead') DESC, " : ''}b.pinned DESC, b.added_at DESC, b.id${page}`
-            : `SELECT b.* FROM bookmarks b ${rankJoin} ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL ORDER BY ${rankOrder}pinned DESC, added_at DESC, id${page}`
+            ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${rankJoin} ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE} ORDER BY ${rankOrder}${wantInvalid ? "(b.status = 'dead') DESC, " : ''}${pinOrder}b.added_at DESC, b.id${page}`
+            : `SELECT b.* FROM bookmarks b ${rankJoin} ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL ORDER BY ${rankOrder}${pinOrder}added_at DESC, id${page}`
         return this.db.prepare(prefix + sql).all(...args) as unknown as BookmarkRow[]
     },
 
     /** D135：与 listBookmarks 同一过滤构建器的 COUNT——页码分页的 total 不再全表取回 JS 数 */
     countBookmarksPage(this: Store, filter?: BookmarkListFilter): number {
-        const { where, args, joined } = buildBookmarkFilter(filter)
+        const { where, args, joined } = buildBookmarkFilter(this.invalidListFilter(filter))
         const sql = joined
             ? `SELECT COUNT(*) AS n FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE}`
             : `SELECT COUNT(*) AS n FROM bookmarks ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL`
@@ -475,16 +494,32 @@ export const bookmarksMethods = {
             .all(like, esc, like, esc, like, esc, like, esc, limit) as unknown as BookmarkRow[]
     },
 
-    /** 「失效」页实时计数：与 listBookmarks({ status: "invalid" }) 同口径同范围（folderId = 该目录的直属书签） */
+    /** 「失效」页实时计数：与 listBookmarks({ status: "invalid" }) 同口径同范围（folderId = 该目录子树，D246） */
     countInvalid(this: Store, folderId?: string): { dead: number; suspect: number } {
+        const ids = folderId ? this.folderSubtreeIds(folderId).slice(0, 500) : null
+        const folderCond = ids ? ` AND b.folder_id IN (${ids.map(() => '?').join(',')})` : ''
         const row = this.db
             .prepare(
                 `SELECT SUM(${INVALID_DEAD_COND}) AS dead, SUM(${INVALID_SUSPECT_COND}) AS suspect
          FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id
-         WHERE ${INVALID_BASE_WHERE}${folderId ? ' AND b.folder_id = ?' : ''}`,
+         WHERE ${INVALID_BASE_WHERE}${folderCond}`,
             )
-            .get(...(folderId ? [folderId] : [])) as { dead: number | null; suspect: number | null }
+            .get(...(ids ?? [])) as { dead: number | null; suspect: number | null }
         return { dead: row.dead ?? 0, suspect: row.suspect ?? 0 }
+    },
+
+    /** D246：当前范围内是否已有书签被检测过（含隐私拦截写下的 last_checked_at） */
+    scopeLinkChecked(this: Store, folderId?: string): boolean {
+        const ids = folderId ? this.folderSubtreeIds(folderId).slice(0, 500) : null
+        const folderCond = ids ? ` AND folder_id IN (${ids.map(() => '?').join(',')})` : ''
+        const row = this.db
+            .prepare(
+                `SELECT 1 AS n FROM bookmarks
+         WHERE archived_into IS NULL AND materialized_at IS NULL AND last_checked_at IS NOT NULL${folderCond}
+         LIMIT 1`,
+            )
+            .get(...(ids ?? [])) as { n: number } | undefined
+        return Boolean(row)
     },
 
     /**
@@ -494,11 +529,13 @@ export const bookmarksMethods = {
     archiveDead(this: Store, folderId?: string): number {
         this.db.exec('BEGIN')
         try {
+            const ids = folderId ? this.folderSubtreeIds(folderId).slice(0, 500) : null
+            const folderCond = ids ? ` AND b.folder_id IN (${ids.map(() => '?').join(',')})` : ''
             const rows = this.db
                 .prepare(
-                    `SELECT b.id FROM bookmarks b WHERE ${INVALID_DEAD_COND} AND ${INVALID_BASE_WHERE}${folderId ? ' AND b.folder_id = ?' : ''} ORDER BY b.added_at DESC, b.id`,
+                    `SELECT b.id FROM bookmarks b WHERE ${INVALID_DEAD_COND} AND ${INVALID_BASE_WHERE}${folderCond} ORDER BY b.added_at DESC, b.id`,
                 )
-                .all(...(folderId ? [folderId] : [])) as Array<{ id: string }>
+                .all(...(ids ?? [])) as Array<{ id: string }>
             for (const { id } of rows) this.updateBookmark(id, { status: 'archived' })
             this.db.exec('COMMIT')
             return rows.length
@@ -613,6 +650,7 @@ export const bookmarksMethods = {
                     b.last_fail_reason ?? null,
                     b.url_key_version ?? 2,
                 )
+            this.onBookmarkWritten?.(b)
             return true
         } catch {
             return false

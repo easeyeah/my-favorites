@@ -115,7 +115,7 @@ test('改词、键盘、分页、无模型、离线与跨标签页撤权', async
     await expect(dialog).toContainText('语义不可用')
     await expect(rows).toHaveCount(10)
     await input.press('ArrowDown')
-    await expect(rows.nth(1).locator('button').first()).toHaveClass(/bg-accent/)
+    await expect(rows.nth(1).locator('.list-title')).toHaveAttribute('data-current', 'true')
     await context.setOffline(true)
     await input.fill('networkProbe')
     await expect(dialog).toContainText('搜索失败')

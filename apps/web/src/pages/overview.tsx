@@ -1,4 +1,3 @@
-import { BrowserGuide } from '@/components/browser-connection'
 /**
  * 今天（首页）：不是工作台，是「产品已经替你做了什么」的安静回执。
  * 哲学：产品了解用户、自动处理（D27 收纳盒默认全自动 + 直接生效可撤销）；
@@ -6,7 +5,7 @@ import { BrowserGuide } from '@/components/browser-connection'
  */
 import { usePrivateVisible } from '@/lib/use-private-visible'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { CircleCheck, ShieldCheck, RotateCcw, X } from 'lucide-react'
+import { Bookmark as BookmarkIcon, CircleCheck, ShieldCheck, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton, greeting, PageScroll, SiteIcon, tidyNotify, timeAgo, todayLabel, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
@@ -25,7 +24,10 @@ import {
     type VersionRow,
 } from '@/lib/api'
 import { VERSION_UNDO_HINT, versionHeadline } from '@/lib/organize-version-copy'
-import { isGuideDismissed, setGuideDismissed as persistGuideDismissed } from '@/lib/guide-dismiss'
+import { browserAction, pairedBefore } from '@/lib/browser-link'
+import { useBrowserConnection } from '@/components/browser-connection'
+import { isMock } from '@/lib/mock'
+import type { FirstImportPreview, FirstImportStatus } from '@mf/shared'
 import { cn } from '@/lib/utils'
 
 interface FeedItem {
@@ -37,52 +39,6 @@ interface FeedItem {
     tag?: string
 }
 
-function GuideStep({
-    n,
-    title,
-    desc,
-    done,
-    onClick,
-}: {
-    n: number
-    title: string
-    desc: string
-    done: boolean
-    onClick?: () => void
-}) {
-    const inner = (
-        <>
-            <span
-                className={cn(
-                    'flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
-                    done ? 'bg-emerald-500/15 text-emerald-600' : 'bg-primary/10 text-primary',
-                )}
-            >
-                {done ? <CircleCheck size={14} aria-hidden /> : n}
-            </span>
-            <span className="min-w-0 flex-1">
-                <span className="block text-[13px] font-medium">{title}</span>
-                <span className="text-muted-foreground block text-xs">{desc}</span>
-            </span>
-            {onClick && <span className="text-muted-foreground text-xs">去 →</span>}
-        </>
-    )
-    return (
-        <li>
-            {onClick ? (
-                <button
-                    className="hover:bg-background/80 flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors"
-                    onClick={onClick}
-                >
-                    {inner}
-                </button>
-            ) : (
-                <div className="flex items-center gap-2.5 px-2 py-1.5">{inner}</div>
-            )}
-        </li>
-    )
-}
-
 export function Overview() {
     const visible = usePrivateVisible()
     // 私密范围变化时同步丢弃整份首页快照（含最近添加、统计、详情及在途请求）。
@@ -90,7 +46,17 @@ export function Overview() {
 }
 
 function OverviewContent() {
-    const { cfg, refreshBadges, currentUser, browserState } = useShell()
+    const { cfg, refreshBadges } = useShell()
+    const browserState = useBrowserConnection(cfg)
+    const [importCount, setImportCount] = useState<number | null>(null)
+    const [importStatus, setImportStatus] = useState<FirstImportStatus | null>(null)
+    const [importError, setImportError] = useState('')
+    const [importWatching, setImportWatching] = useState(false)
+    const importing =
+        importWatching ||
+        importStatus?.phase === 'reading' ||
+        importStatus?.phase === 'uploading' ||
+        importStatus?.phase === 'organizing'
     const { go } = useRoute()
     const [stats, setStats] = useState<Stats | null>(null)
     const [health, setHealth] = useState<HealthReport | null>(null)
@@ -100,12 +66,10 @@ function OverviewContent() {
     const [undoing, setUndoing] = useState<string | null>(null)
     const [detailVersion, setDetailVersion] = useState<VersionRow | null>(null)
     const undoingRef = useRef(false)
-    // D143：空库首启引导——导航站完成态由既有事实派生；关闭标记按账号隔离
-    const [navPublished, setNavPublished] = useState(false)
-    const [guideDismissed, setGuideDismissed] = useState(() => isGuideDismissed(currentUser?.userId))
-    useEffect(() => {
-        setGuideDismissed(isGuideDismissed(currentUser?.userId))
-    }, [currentUser?.userId])
+    const finishOnboarding = useCallback(() => {
+        if (isMock() || !pairedBefore()) return
+        void browserAction(cfg, 'onboarding-done').catch(() => undefined)
+    }, [cfg])
 
     const request = useRef<AbortController | null>(null)
     const load = useCallback(() => {
@@ -130,9 +94,6 @@ function OverviewContent() {
                 .then(apply((list: Bookmark[]) =>
                     setRecent([...list].sort((a, b) => b.added_at.localeCompare(a.added_at)).slice(0, 6))))
                 .catch(apply(() => setRecent([]))),
-            fetchers.navSites(cfg)
-                .then(list => { if (!signal.aborted) setNavPublished(list.some(s => s.published === 1)) })
-                .catch(apply(() => setNavPublished(false))),
         ]
         void Promise.allSettled(jobs).then(results => {
             if (signal.aborted) return
@@ -153,6 +114,62 @@ function OverviewContent() {
         return () => request.current?.abort()
     }, [load])
     useServerChanges(load)
+    useEffect(() => {
+        if (stats && stats.total > 0) finishOnboarding()
+    }, [stats, finishOnboarding])
+    useEffect(() => {
+        if (!stats || stats.total > 0 || browserState !== 'connected' || isMock()) {
+            setImportCount(null)
+            return
+        }
+        let active = true
+        void browserAction(cfg, 'import-preview')
+            .then(result => {
+                if (active) setImportCount((result as FirstImportPreview).count)
+            })
+            .catch(() => {
+                if (active) setImportCount(null)
+            })
+        void browserAction(cfg, 'import-status')
+            .then(result => {
+                if (active) setImportStatus(result as FirstImportStatus)
+            })
+            .catch(() => undefined)
+        return () => {
+            active = false
+        }
+    }, [browserState, cfg, stats])
+    useEffect(() => {
+        if (!importing) return
+        const timer = window.setInterval(() => {
+            void browserAction(cfg, 'import-status')
+                .then(result => {
+                    const next = result as FirstImportStatus
+                    setImportStatus(next)
+                    if (next.phase === 'done' || next.phase === 'error') {
+                        setImportWatching(false)
+                        if (next.phase === 'error') setImportError(next.error || '导入未完成，请重试。')
+                        load()
+                    }
+                })
+                .catch(err => setImportError(err instanceof Error ? err.message : '无法读取导入进度'))
+        }, 800)
+        return () => window.clearInterval(timer)
+    }, [cfg, importing, load])
+    const startImport = async () => {
+        setImportError('')
+        try {
+            const next = (await browserAction(cfg, 'import-start')) as FirstImportStatus
+            setImportStatus(next)
+            setImportWatching(next.phase !== 'done' && next.phase !== 'error')
+            if (next.phase === 'done' || next.phase === 'error') {
+                if (next.phase === 'error') setImportError(next.error || '导入未完成，请重试。')
+                load()
+            }
+        } catch (err) {
+            setImportError(err instanceof Error ? err.message : '无法开始导入')
+        }
+    }
 
     /** 撤销某次自动整理（生成新版本；已经改动的条目会恢复到整理前的位置） */
     const rollback = async (v: VersionRow) => {
@@ -210,6 +227,66 @@ function OverviewContent() {
         })
     }
     const feedSlice = feed.slice(0, 4)
+    const showWelcome = Boolean(stats && stats.total === 0 && importStatus?.phase !== 'done')
+    const showWelcomeResult = importStatus?.phase === 'done'
+
+    if (showWelcome) {
+        return (
+            <PageScroll>
+                <section className="mx-auto max-w-xl py-10 text-center" data-testid="empty-guide">
+                    <BookmarkIcon className="text-primary mx-auto size-10" aria-hidden />
+                    <h1 className="mt-4 text-[22px] font-bold tracking-tight">欢迎使用 my-favorites</h1>
+                    <p className="text-muted-foreground mt-2 text-sm leading-7">
+                        集中管理书签，随时收藏、整理和查找。先把本机书签收进来，大约 1 分钟。
+                    </p>
+                    <div className="border-primary/70 bg-card mt-8 rounded-2xl border-[1.5px] px-6 py-7 shadow-sm">
+                        <p className="text-sm font-semibold">
+                            {browserState === 'connected' ? '导入本机书签' : '先连接当前浏览器'}
+                        </p>
+                        <p className="text-muted-foreground mt-2 text-sm leading-7">
+                            {browserState === 'connected'
+                                ? importCount !== null
+                                    ? `检测到本机可导入 ${importCount.toLocaleString()} 条。导入后会保留浏览器原来的目录。`
+                                    : '正在读取本机可导入条数。'
+                                : '连接后就可以直接导入本机书签，不必先导出文件。'}
+                        </p>
+                        {importing && importStatus && (
+                            <p className="text-muted-foreground mt-4 text-sm" role="status">
+                                {`正在导入 ${Math.min(importStatus.imported + importStatus.skipped + importStatus.invalid, importStatus.total).toLocaleString()} / ${importStatus.total.toLocaleString()} 条`}
+                            </p>
+                        )}
+                        {importError && (
+                            <p className="mt-4 text-sm text-red-600" role="alert">
+                                {importError}
+                            </p>
+                        )}
+                        <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+                            {browserState === 'connected' && (
+                                <Button disabled={importing || importCount === 0} onClick={() => void startImport()}>
+                                    {importing
+                                        ? '正在导入…'
+                                        : importCount
+                                          ? `导入本机 ${importCount.toLocaleString()} 条`
+                                          : '导入本机书签'}
+                                </Button>
+                            )}
+                            {browserState !== 'connected' && browserState !== 'checking' && (
+                                <Button onClick={() => go('settings', {}, 'browser')}>连接浏览器</Button>
+                            )}
+                        </div>
+                    </div>
+                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                        <Button variant="outline" onClick={() => go('bookmarks', { add: '1' })}>
+                            添加第一个书签
+                        </Button>
+                        <Button variant="outline" onClick={() => go('settings', {}, 'data')}>
+                            从文件导入
+                        </Button>
+                    </div>
+                </section>
+            </PageScroll>
+        )
+    }
 
     return (
         <PageScroll>
@@ -230,68 +307,15 @@ function OverviewContent() {
                 </p>
             </header>
 
-            {cfg.token && browserState === 'missing' && currentUser?.userId && <BrowserGuide key={currentUser.userId} userId={currentUser.userId}/>}
-            {/* 空库首启：主路径=添加第一条（规则模式，无需扩展/模型）；整理/发布/主页为可选 */}
-            {stats && stats.total === 0 && !guideDismissed && (
-                <section className="bg-muted/40 mb-8 rounded-xl px-4 py-3.5" data-testid="empty-guide">
-                    <div className="mb-2 flex items-start justify-between gap-3">
-                        <div>
-                            <p className="text-sm font-semibold">先收进第一条链接</p>
-                            <p className="text-muted-foreground mt-0.5 text-xs">
-                                无需扩展或 AI 模型——规则引擎会建议目录；未选目录时先落收纳盒，后台自动归位。
-                            </p>
-                        </div>
-                        <Button
-                            variant="ghost"
-                            size="xs"
-                            className="size-7 shrink-0 p-0"
-                            aria-label="收起引导"
-                            onClick={() => {
-                                persistGuideDismissed(currentUser?.userId, true)
-                                setGuideDismissed(true)
-                            }}
-                        >
-                            <X className="size-3.5" />
-                        </Button>
-                    </div>
-                    <div className="mb-2 flex flex-wrap gap-2">
-                        <Button size="sm" onClick={() => go('bookmarks', { add: '1' })}>
-                            添加第一个书签
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => go('settings', {}, 'data')}>
-                            导入浏览器书签
-                        </Button>
-                    </div>
-                    <ol className="space-y-0.5">
-                        <GuideStep
-                            n={1}
-                            done={false}
-                            title="添加第一个书签"
-                            desc="打开添加表单；规则模式可立刻保存，不配模型也能用"
-                            onClick={() => go('bookmarks', { add: '1' })}
-                        />
-                        <GuideStep
-                            n={2}
-                            done={false}
-                            title="批量导入（可选）"
-                            desc="浏览器导出 HTML 后，在「设置 → 数据」导入，保留映射目录"
-                            onClick={() => go('settings', {}, 'data')}
-                        />
-                        <GuideStep
-                            n={3}
-                            done={(versions?.length ?? 0) > 0}
-                            title="整理（可选）"
-                            desc="有模型时可预览或直接整理；结果可撤销，跳过也不影响日常使用"
-                            onClick={() => go('bookmarks')}
-                        />
-                        <GuideStep
-                            n={4}
-                            done={navPublished}
-                            title="发布导航站 / 设主页（可选）"
-                            desc="不会自动公开或开启同步；公开范围与密码在导航站页自行确认"
-                            onClick={() => go('nav')}
-                        />
-                    </ol>
+            {showWelcomeResult && importStatus && (
+                <section className="border-primary/70 bg-card mb-8 rounded-2xl border-[1.5px] px-6 py-7 text-center shadow-sm" data-testid="import-result">
+                    <CircleCheck className="text-primary mx-auto size-8" aria-hidden />
+                    <h2 className="mt-3 text-lg font-bold">已经帮你导入好了</h2>
+                    <p className="text-muted-foreground mt-2 text-sm leading-7">
+                        入库 {importStatus.imported.toLocaleString()} 条
+                        {importStatus.skipped ? `，跳过重复 ${importStatus.skipped.toLocaleString()} 条` : ''}
+                        ，目录按浏览器原来的结构保留。
+                    </p>
                 </section>
             )}
 
@@ -303,7 +327,7 @@ function OverviewContent() {
                 </span>
                 <span className="flex items-center gap-1.5">
                     <span className="bg-emerald-500 size-1.5 rounded-full" />
-                    失效链接自动检测
+                    失效链接检测
                 </span>
                 <span className="flex items-center gap-1.5">
                     <span className="bg-emerald-500 size-1.5 rounded-full" />
@@ -338,7 +362,7 @@ function OverviewContent() {
                 ) : feedSlice.length === 0 ? (
                     <p className="text-muted-foreground bg-muted/50 rounded-xl px-4 py-5 text-sm leading-relaxed">
                         <CircleCheck aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 一切正常。AI
-                        会在后台自动归位收纳盒、合并重复、定期体检——每一次自动处理都会出现在这里，随时可撤销。
+                        收纳盒会自动归位。失效检测和合并重复在书签库里发起，做完的结果会出现在这里，随时可撤销。
                     </p>
                 ) : (
                     <ul>
@@ -412,7 +436,7 @@ function OverviewContent() {
                         {recent.map(b => (
                             <button
                                 key={b.id}
-                                className="hover:bg-accent/50 flex w-full items-center gap-2.5 px-1.5 py-1.5 text-left transition-colors"
+                                className="data-row flex w-full items-center gap-2.5 px-1.5 py-1.5 text-left transition-colors"
                                 title="在书签库中查看"
                                 onClick={() => {
                                     void fetchers.recordBookmarkClick(cfg, b.id)

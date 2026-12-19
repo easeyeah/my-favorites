@@ -7,22 +7,27 @@
  * 传输：Streamable HTTP 单端点 JSON 模式——POST /api/v1/mcp 收 JSON-RPC 2.0，
  * 以 application/json 应答（规范允许；GET SSE 流不支持 → 405）。无状态：不派发
  * Mcp-Session-Id，客户端每次携带完整请求。
- * 鉴权：随 /api/v1 既有 bearer 中间件（AI 客户端配置 Authorization 头，令牌走
- * 设置页登录/签发）；隐私域/私密书签在资料层即不存在，MCP 侧无需重复判定。
+ * 鉴权：随 /api/v1 既有 bearer 中间件（登录会话令牌或 D237 专用 MCP 令牌）；
+ * 隐私域/私密书签在资料层即不存在，MCP 侧无需重复判定。
  *
  * 工具：
  *  - materials_search  按关键词/类型/标签检索（摘要级，不回全文）
  *  - materials_get     按 id 取详情（含已存全文，供 AI 阅读）
  *  - materials_recent  最近入库 + 类型计数
+ *  - bookmarks_add / search / get  书签收藏、检索、读全文（D143）
+ *  - folders_list / bookmarks_recent / library_status  目录、最近书签、同步状态（D237）
+ *  - bookmarks_list / folders_create|update|move / bookmarks_update|move
+ *    / bookmarks_remove / folders_remove  原生收藏夹工具面（D240；删除只出待确认清单）
  */
 import type { Context } from 'hono'
 import { canonicalizeUrl, INBOX_FOLDER_TITLE, matchCategoryFolderGlobally } from '@mf/shared'
 import type { Store } from '../../db/store'
 import type { Pipeline } from '../pipeline'
 import { SERVER_VERSION } from '../../version'
+import { callLibraryTool, MCP_WRITE_TOOLS } from './mcp-library'
 
-const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-03-26', '2025-06-18'])
-const FALLBACK_PROTOCOL_VERSION = '2025-03-26'
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-03-26', '2025-06-18', '2025-11-25'])
+const FALLBACK_PROTOCOL_VERSION = '2025-11-25'
 
 interface JsonRpcRequest {
     jsonrpc?: string
@@ -41,11 +46,11 @@ const TOOLS: ToolDef[] = [
     {
         name: 'materials_search',
         description:
-            '检索 my-favorites 资料库（AI 自动分类的收藏内容库）。按关键词（标题/URL/摘要/全文）、内容类型（article/video/image）、AI 标签或 AI 分类路径过滤。返回标题、URL、摘要、标签、分类路径、识别信号等元数据——需要全文时用 materials_get。',
+            '检索 my-favorites 资料库（AI 自动分类的收藏内容库）。按关键词（标题/URL/摘要/全文/标签）、内容类型（article/video/image）、AI 标签或 AI 分类路径过滤。返回标题、URL、摘要、标签、分类路径、识别信号等元数据——需要全文时用 materials_get。',
         inputSchema: {
             type: 'object',
             properties: {
-                q: { type: 'string', description: '关键词（标题/URL/摘要/全文模糊匹配），可空' },
+                q: { type: 'string', description: '关键词（标题/URL/摘要/全文/标签模糊匹配），可空' },
                 type: { type: 'string', enum: ['article', 'video', 'image'], description: '内容类型过滤，可空' },
                 tag: { type: 'string', description: 'AI 标签精确匹配（如「前端」「效率工具」），可空' },
                 category: {
@@ -91,6 +96,7 @@ const TOOLS: ToolDef[] = [
                 url: { type: 'string', description: '要收藏的 http(s) 网址' },
                 title: { type: 'string', description: '标题（可空；留空由服务端抓取页面标题回填）' },
                 folder: { type: 'string', description: '目标目录名（可空；按名称在现有目录中唯一解析，解析不到或歧义时落收纳盒自动归位）' },
+                folder_id: { type: 'string', description: '目标目录 id（可空；优先于 folder 名）' },
                 description: { type: 'string', description: '备注（可空）' },
             },
             required: ['url'],
@@ -125,6 +131,150 @@ const TOOLS: ToolDef[] = [
             additionalProperties: false,
         },
     },
+    {
+        name: 'folders_list',
+        description:
+            '列出书签目录树（D237）：每条含 id、名称、完整路径、是否收纳盒，以及不含私密书签的直接/子树计数。可先看目录再按 folder 检索。',
+        inputSchema: {
+            type: 'object',
+            properties: {},
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'bookmarks_recent',
+        description:
+            '最近收藏的书签（D237）：按收藏时间倒序返回摘要级元数据，不含私密与已转资料条目。适合「最近收藏了什么」。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                limit: { type: 'number', description: '返回条数上限（默认 10，最大 50）' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'library_status',
+        description:
+            '收藏夹概况（D237）：非私密书签数、目录数、资料计数，以及是否有浏览器设备开启双向同步。同步关闭时，MCP 新收藏只进入服务端书签库，不会写回浏览器收藏夹。',
+        inputSchema: {
+            type: 'object',
+            properties: {},
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'bookmarks_list',
+        description:
+            '列出指定目录下的直接子书签（D240，对应 chrome.bookmarks.getChildren）。按收藏夹顺序返回，不含私密与已转资料。先 folders_list 取目录 id。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                folder_id: { type: 'string', description: '目录 id' },
+                folder: { type: 'string', description: '目录名（唯一解析；与 folder_id 二选一）' },
+                limit: { type: 'number', description: '返回条数上限（默认 50，最大 200）' },
+                offset: { type: 'number', description: '偏移，默认 0' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'folders_create',
+        description: '新建书签目录（D240）。可指定父目录 id 或唯一父目录名；不传则建在根级。写入可撤销版本。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '目录名' },
+                parent_id: { type: 'string', description: '父目录 id，可空' },
+                parent: { type: 'string', description: '父目录名，可空' },
+            },
+            required: ['name'],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'folders_update',
+        description: '重命名目录（D240）。系统收纳盒不可改。写入可撤销版本。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '目录 id' },
+                folder: { type: 'string', description: '当前目录名（唯一解析）' },
+                name: { type: 'string', description: '新目录名' },
+            },
+            required: ['name'],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'folders_move',
+        description: '移动目录到新的父目录（D240）。parent_id 为空则移到根级。系统收纳盒不可移。写入可撤销版本。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '目录 id' },
+                folder: { type: 'string', description: '目录名（唯一解析）' },
+                parent_id: { type: ['string', 'null'], description: '新父目录 id；null 表示根级' },
+                parent: { type: 'string', description: '新父目录名' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'bookmarks_update',
+        description: '修改书签标题、URL 或备注（D240）。私密书签不可改。URL 冲突失败。写入可撤销版本。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '书签 id' },
+                title: { type: 'string', description: '新标题，可空' },
+                url: { type: 'string', description: '新 URL，可空' },
+                description: { type: 'string', description: '新备注，可空' },
+            },
+            required: ['id'],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'bookmarks_move',
+        description: '把一条或多条书签移到目标目录（D240）。写入可撤销版本。私密书签跳过。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '单条书签 id' },
+                ids: { type: 'array', items: { type: 'string' }, description: '多条书签 id' },
+                folder_id: { type: 'string', description: '目标目录 id' },
+                folder: { type: 'string', description: '目标目录名（唯一解析）' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'bookmarks_remove',
+        description:
+            '建议删除书签（D240）。不会立刻删除，只生成待确认清单；用户须在管理台「能力 → MCP」确认后才执行。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '单条书签 id' },
+                ids: { type: 'array', items: { type: 'string' }, description: '多条书签 id' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'folders_remove',
+        description:
+            '建议删除目录及其内容（D240）。不会立刻删除，只生成待确认清单；用户须在管理台确认。系统收纳盒不可删。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '目录 id' },
+                folder: { type: 'string', description: '目录名（唯一解析）' },
+            },
+            additionalProperties: false,
+        },
+    },
 ]
 
 /** 目录完整路径（名称数组）——MCP 展示口径与管理台目录树一致 */
@@ -140,6 +290,24 @@ function folderPathOf(store: Store, folderId: string | null): string[] {
         cur = cur.parent_id ? byId.get(cur.parent_id) : undefined
     }
     return path
+}
+
+function slimBookmark(
+    store: Store,
+    r: { id: string; title: string; url_canonical: string; folder_id: string; status: string; added_at: string },
+): Record<string, unknown> {
+    const cache = store.getCache(r.id)
+    return {
+        id: r.id,
+        title: r.title,
+        url: r.url_canonical,
+        folder_path: folderPathOf(store, r.folder_id),
+        status: r.status,
+        summary: cache?.l1_summary ?? null,
+        tags: cache?.l1_tags ?? [],
+        has_full_text: typeof cache?.l2_text === 'string' && cache.l2_text.length > 0,
+        collected_at: r.added_at,
+    }
 }
 
 /** 摘要级行（materials_search/recent 返回）：不含全文——全文走 get，控制 token 体量 */
@@ -227,7 +395,11 @@ async function callTool(
         }
         let folderId: string | undefined
         let note: string | undefined
-        if (typeof args.folder === 'string' && args.folder.trim()) {
+        if (typeof args.folder_id === 'string' && args.folder_id.trim()) {
+            const hit = store.getFolder(args.folder_id.trim())
+            if (hit) folderId = hit.id
+            else note = `目录 id「${args.folder_id.trim()}」不存在，已收藏到收纳盒，将按内容自动归位`
+        } else if (typeof args.folder === 'string' && args.folder.trim()) {
             const hit = matchCategoryFolderGlobally(store.listFolders(), args.folder.trim())
             if (hit) folderId = hit.id
             else note = `目录「${args.folder.trim()}」不存在或无法唯一解析，已收藏到收纳盒，将按内容自动归位`
@@ -284,21 +456,65 @@ async function callTool(
             includePrivate: false,
             limit: num(args.limit, 10, 50),
         })
-        const bookmarks = rows.map(r => {
-            const cache = store.getCache(r.id)
-            return {
-                id: r.id,
-                title: r.title,
-                url: r.url_canonical,
-                folder_path: folderPathOf(store, r.folder_id),
-                status: r.status,
-                summary: cache?.l1_summary ?? null,
-                tags: cache?.l1_tags ?? [],
-                has_full_text: typeof cache?.l2_text === 'string' && cache.l2_text.length > 0,
-                collected_at: r.added_at,
-            }
-        })
+        const bookmarks = rows.map(r => slimBookmark(store, r))
         return { ok: true, payload: { count: bookmarks.length, bookmarks } }
+    }
+
+    if (name === 'folders_list') {
+        const folders = store.folderTree(true).map(f => ({
+            id: f.id,
+            name: f.name,
+            path: folderPathOf(store, f.id),
+            parent_id: f.parent_id,
+            is_inbox: f.is_system_inbox === 1,
+            direct_count: f.directCount,
+            total_count: f.totalCount,
+        }))
+        return { ok: true, payload: { count: folders.length, folders } }
+    }
+
+    if (name === 'bookmarks_recent') {
+        const rows = store.listBookmarks({
+            includePrivate: false,
+            recent: true,
+            limit: num(args.limit, 10, 50),
+        })
+        const bookmarks = rows.map(r => slimBookmark(store, r))
+        return {
+            ok: true,
+            payload: {
+                count: bookmarks.length,
+                total: store.countBookmarksPage({ includePrivate: false }),
+                bookmarks,
+            },
+        }
+    }
+
+    const library = callLibraryTool(store, name, args)
+    if (library) return library
+
+    if (name === 'library_status') {
+        const devices = store.listDevices().map(d => ({
+            label: d.label,
+            sync_enabled: d.sync_enabled === 1,
+            last_seen_at: d.last_seen_at,
+        }))
+        const syncEnabled = devices.some(d => d.sync_enabled)
+        return {
+            ok: true,
+            payload: {
+                bookmarks: store.countBookmarksPage({ includePrivate: false }),
+                folders: store.listFolders().length,
+                materials: store.countMaterials(),
+                browser_sync: {
+                    enabled: syncEnabled,
+                    devices,
+                    note: syncEnabled
+                        ? '已有设备开启双向同步：MCP 新收藏会写回该浏览器的收藏夹'
+                        : '当前没有设备开启双向同步：MCP 读写的是服务端书签库，浏览器收藏夹不会跟着变',
+                },
+            },
+        }
     }
 
     if (name === 'bookmarks_get') {
@@ -364,7 +580,7 @@ export async function handleMcpRequest(store: Store, pipeline: Pipeline, c: Cont
                 capabilities: { tools: { listChanged: false } },
                 serverInfo: { name: 'my-favorites', version: SERVER_VERSION },
                 instructions:
-                    'my-favorites 个人书签与资料库：书签面用 bookmarks_search/bookmarks_get（书签库元数据与已存全文），收藏用 bookmarks_add；内容型收藏在资料库，先 materials_search/materials_recent 定位，再 materials_get 读取全文。',
+                    'my-favorites 个人书签与资料库：先用 library_status 看同步是否开启、folders_list 看目录、bookmarks_list 看目录内书签；检索用 bookmarks_search/bookmarks_recent/bookmarks_get，收藏用 bookmarks_add；改、移、建目录用 bookmarks_update/bookmarks_move/folders_create/folders_update/folders_move；删除用 bookmarks_remove/folders_remove，须用户在管理台确认。内容型收藏在资料库，先 materials_search/materials_recent 定位，再 materials_get 读取全文。',
             }),
         )
     }
@@ -376,7 +592,7 @@ export async function handleMcpRequest(store: Store, pipeline: Pipeline, c: Cont
     if (method === 'tools/call') {
         const name = typeof params.name === 'string' ? params.name : ''
         const args = (params.arguments ?? {}) as Record<string, unknown>
-        if (name === 'bookmarks_add') {
+        if (MCP_WRITE_TOOLS.has(name)) {
             const denied = await authorizeWrite()
             if (denied) return denied
         }
@@ -389,4 +605,9 @@ export async function handleMcpRequest(store: Store, pipeline: Pipeline, c: Cont
     }
 
     return c.json(rpcError(id, -32601, `method not found: ${method}`), 405)
+}
+
+/** GET /api/v1/mcp：本端点不提供 SSE 流（Streamable HTTP 允许 405） */
+export function handleMcpGet(): Response {
+    return new Response(null, { status: 405, headers: { Allow: 'POST' } })
 }

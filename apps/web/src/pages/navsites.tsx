@@ -1,6 +1,6 @@
 /**
- * 导航站管理（navsite 模块，单站点心智；D169 简化为单页表单）：
- * 顶部站点状态条 + 一张设置表单（内容 / 外观 / 访问常显，其余进「高级设置」折叠）+ 页尾站点化投影。
+ * 导航站管理（navsite 模块，单站点心智）：
+ * 顶部站点状态条和双栏设置。各栏目共用一份草稿。
  * 全页一个保存按钮：公开范围变了（或站点未发布）走发布，否则走配置更新——不重新发布，
  * 已通过密码进入的访客凭证不失效。无改动时按钮置灰显示「已保存」。
  * 公开页仅元数据 + 摘要，快照内容永不可见（红线④）；不点发布不公开。
@@ -8,13 +8,12 @@
  * 按真实发布口径现算（lib/nav-scope-preview.ts：/nav/scope/preview + 防抖）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ExternalLink, Copy, Globe, RotateCcw } from 'lucide-react'
+import { Copy, ExternalLink, FolderOpen, Globe, Lock, Network, Palette, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { PRIVATE_FOLDER_NAME } from '@mf/shared'
 import { Badge } from '@/components/ui/badge'
-import { NavProjectionPanel } from '@/components/nav-projection-panel'
-import { NavSiteForm } from '@/components/nav-site-form'
+import { NavSiteForm, type NavSiteSection } from '@/components/nav-site-form'
 import { PageHeader, PageScroll, toast } from '@/components/shared'
-import { useShell } from '@/components/layout'
+import { useRoute, useShell } from '@/components/layout'
 import {
     ApiError,
     apiCall,
@@ -39,6 +38,14 @@ import {
     type NavScopeForm,
 } from '@/lib/nav-config'
 import { useNavScopePreview } from '@/lib/nav-scope-preview'
+
+const SECTIONS = [
+    { id: 'content', title: '内容', icon: FolderOpen },
+    { id: 'appearance', title: '外观', icon: Palette },
+    { id: 'access', title: '访问', icon: Lock },
+    { id: 'advanced', title: '高级设置', icon: SlidersHorizontal },
+    { id: 'projection', title: '站点化投影', icon: Network },
+] as const satisfies readonly { id: NavSiteSection; title: string; icon: typeof Globe }[]
 
 /** 「已保存」基线：详情加载与每次保存成功后更新，脏判定逐项比较 */
 interface SiteSnapshot {
@@ -113,6 +120,13 @@ function subtreeOfRoots(tree: FolderTreeNode[], isRoot: (f: FolderTreeNode) => b
 }
 
 export function NavSites() {
+    const { sub, go } = useRoute()
+    const active = SECTIONS.find(section => section.id === sub) ?? SECTIONS[0]
+
+    useEffect(() => {
+        window.scrollTo(0, 0)
+    }, [active.id])
+
     const { cfg, refreshBadges } = useShell()
     const [sites, setSites] = useState<NavSite[]>([])
     const [ready, setReady] = useState(false)
@@ -403,35 +417,55 @@ export function NavSites() {
             )}
             {ready && !site && (
                 <p className="text-muted-foreground mb-3 text-xs">
-                    还没有发布站点——默认公开全部目录（私密内容除外），点「发布导航站」；只想公开部分目录，在下方把公开范围切到「指定目录」。
+                    还没有发布站点——默认公开全部目录（私密内容除外），点「发布导航站」；只想公开部分目录，在「内容」里把公开范围切到「指定目录」。
                 </p>
             )}
 
-            <NavSiteForm
-                candidates={candidates}
-                scope={scope}
-                onScope={setScope}
-                lockedIds={lockedIds}
-                preview={preview}
-                title={title}
-                onTitle={setTitle}
-                hasPassword={detail?.hasPassword ?? false}
-                password={password}
-                onPassword={setPassword}
-                template={template}
-                onTemplate={setTemplate}
-                config={config}
-                onConfig={setConfig}
-                saveLabel={saveLabel}
-                saveDisabled={busy || !canSave}
-                busy={busy}
-                onSave={() => void save()}
-                onPreview={() => void openPreview()}
-                previewBusy={previewBusy}
-                noScopeHint={noScopeHint}
-            />
-
-            <NavProjectionPanel />
+            <div className="settings-layout">
+                <aside>
+                    <nav aria-label="导航站设置分类" className="settings-nav">
+                        {SECTIONS.map(({ id, title, icon: Icon }) => (
+                            <button
+                                key={id}
+                                type="button"
+                                className="settings-nav-item"
+                                aria-current={active.id === id ? 'page' : undefined}
+                                onClick={() => go('nav', undefined, id === 'content' ? undefined : id)}
+                            >
+                                <Icon aria-hidden className="hidden size-4 shrink-0 md:inline-flex" />
+                                {title}
+                            </button>
+                        ))}
+                    </nav>
+                </aside>
+                <section aria-labelledby="nav-settings-title" className="settings-panel min-w-0 text-sm">
+                    <h3 id="nav-settings-title" className="settings-page-title">{active.title}</h3>
+                    <NavSiteForm
+                        section={active.id}
+                        candidates={candidates}
+                        scope={scope}
+                        onScope={setScope}
+                        lockedIds={lockedIds}
+                        preview={preview}
+                        title={title}
+                        onTitle={setTitle}
+                        hasPassword={detail?.hasPassword ?? false}
+                        password={password}
+                        onPassword={setPassword}
+                        template={template}
+                        onTemplate={setTemplate}
+                        config={config}
+                        onConfig={setConfig}
+                        saveLabel={saveLabel}
+                        saveDisabled={busy || !canSave}
+                        busy={busy}
+                        onSave={() => void save()}
+                        onPreview={() => void openPreview()}
+                        previewBusy={previewBusy}
+                        noScopeHint={noScopeHint}
+                    />
+                </section>
+            </div>
         </PageScroll>
     )
 }

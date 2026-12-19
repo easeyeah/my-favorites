@@ -145,9 +145,7 @@ export function invalidateExtensionAnalyticsConsent(): void {
 
 /** D217：自建本地硬停——不依赖往返 settings；缺省按自建处理。 */
 function isCloudAnalyticsTarget(cfg: ExtensionAnalyticsConfig): boolean {
-    if (cfg.deployment === 'cloud' || cfg.serverMode === 'cloud') return true
-    if (cfg.deployment === 'selfhosted' || cfg.serverMode === 'self') return false
-    return false
+    return (cfg.deployment ?? cfg.serverMode) === 'cloud'
 }
 
 export async function trackExtensionEvent(

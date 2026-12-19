@@ -23,7 +23,7 @@
     body { background: #19191f; }
 }
 body { width: 336px; color: var(--ink); font-size: 13px; }
-.popup { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-height: 548px; }
+.popup { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-height: 620px; }
 header, footer { flex-shrink: 0; }
 header { min-height: 38px; }
 .muted, .tool { color: var(--muted); }

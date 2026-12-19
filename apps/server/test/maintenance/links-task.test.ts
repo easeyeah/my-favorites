@@ -228,4 +228,82 @@ describe('POST /maintenance/links/run（D105 后台任务）', () => {
         expect(status).toBe(404)
         expect((body as unknown as { error: string }).error).toBe('folder_not_found')
     })
+
+    it('D231：摘要与新写入的检测报告都不含归档建议清单', async () => {
+        env = makeEnv()
+        const alive = await startAliveServer(31813)
+        await ingest(env, 'links-task-d231', [{ url: 'http://127.0.0.1:31813/ok', title: '可达' }])
+
+        const before = await env.app.request('/api/v1/maintenance/links/summary')
+        expect(before.status).toBe(200)
+        const beforeBody = (await before.json()) as Record<string, unknown>
+        expect(beforeBody).toEqual({ dead: 0, suspect: 0, lastCheck: null, scopeChecked: false })
+        expect(beforeBody).not.toHaveProperty('archiveCandidates')
+
+        const { status } = await startTask(env)
+        expect(status).toBe(202)
+        const st = await waitForTaskDone(env)
+        expect(st.task?.status).toBe('done')
+
+        const after = await env.app.request('/api/v1/maintenance/links/summary')
+        const afterBody = (await after.json()) as {
+            dead: number
+            suspect: number
+            lastCheck: { at: string; checked: number } | null
+        }
+        expect(afterBody.dead).toBe(0)
+        expect(afterBody.suspect).toBe(0)
+        expect(afterBody.lastCheck?.checked).toBe(1)
+        expect(afterBody).toHaveProperty('scopeChecked', true)
+        expect(afterBody).not.toHaveProperty('archiveCandidates')
+
+        const reportRes = await env.app.request('/api/v1/maintenance/report/latest?type=link_check')
+        expect(reportRes.status).toBe(200)
+        const report = (await reportRes.json()) as { findings: Record<string, unknown> }
+        expect(report.findings).not.toHaveProperty('archiveCandidates')
+        alive.close()
+    })
+
+    it('D246：选中目录时失效摘要、列表和一键归档与检测同为子树', async () => {
+        env = makeEnv()
+        await ingest(env, 'links-task-d246', [
+            { url: 'http://127.0.0.1:59997/parent-ok', title: '父目录正常', folderPath: ['教育'] },
+            { url: 'http://127.0.0.1:59997/child-dead', title: '子目录失效', folderPath: ['教育', 'K12'] },
+            { url: 'http://127.0.0.1:59997/other-dead', title: '其他目录失效', folderPath: ['开发'] },
+        ])
+        const folders = await foldersByName(env)
+        const eduId = folders.get('教育')
+        const k12Id = folders.get('K12')
+        const devId = folders.get('开发')
+        expect(eduId && k12Id && devId).toBeTruthy()
+
+        const child = env.store.listBookmarks({ folderId: k12Id, limit: 10 }).find(b => b.title === '子目录失效')
+        const other = env.store.listBookmarks({ folderId: devId, limit: 10 }).find(b => b.title === '其他目录失效')
+        expect(child && other).toBeTruthy()
+        env.store.updateBookmark(child!.id, { status: 'dead' })
+        env.store.updateBookmark(other!.id, { status: 'dead' })
+
+        const summary = (await (
+            await env.app.request(`/api/v1/maintenance/links/summary?folderId=${eduId}`)
+        ).json()) as { dead: number; suspect: number; scopeChecked: boolean }
+        expect(summary.dead).toBe(1)
+        expect(summary.suspect).toBe(0)
+
+        const page = (await (
+            await env.app.request(`/api/v1/bookmarks/page?status=invalid&folderId=${eduId}&limit=20`)
+        ).json()) as { total: number; items: Array<{ title: string }> }
+        expect(page.total).toBe(1)
+        expect(page.items.map(b => b.title)).toEqual(['子目录失效'])
+
+        const archived = (await (
+            await env.app.request('/api/v1/bookmarks/archive-dead', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ folderId: eduId }),
+            })
+        ).json()) as { archived: number }
+        expect(archived.archived).toBe(1)
+        expect(env.store.getBookmark(child!.id)?.status).toBe('archived')
+        expect(env.store.getBookmark(other!.id)?.status).toBe('dead')
+    })
 })

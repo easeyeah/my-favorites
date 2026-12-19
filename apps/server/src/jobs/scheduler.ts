@@ -20,6 +20,8 @@ import { runAnalyticsDailyJob } from '../services/analytics-report'
 import { analyticsProductCollectionAllowed, trackFeatureDailySnapshot } from '../services/analytics'
 import { pushAnalyticsRollupToOps } from '../services/analytics-ops-push'
 import type { OpsTransport } from '../deployment/entitlements'
+import { sweepBaseUrlReports } from '../services/base-url-report'
+import type { Pipeline } from '../services/pipeline'
 
 /**
  * D58：增长表保留裁剪（常驻，不依赖 MF_MAINTENANCE_INTERVAL_HOURS——
@@ -429,4 +431,38 @@ export function startAnalyticsJob(
     }
     kick()
     setInterval(kick, 86400_000)
+}
+
+/** D245：云端存量书签补报基础网址。自建直接跳过。 */
+export function startBaseUrlReportSweep(
+    store: Store,
+    pipeline: Pipeline,
+    registry: Registry | undefined,
+    opts: { cloud: boolean; ops?: OpsTransport },
+): void {
+    if (!opts.cloud || !registry) {
+        console.log('[base-url] skipped on selfhosted (D245)')
+        return
+    }
+    let running = false
+    const kick = (): void => {
+        if (running) return
+        running = true
+        void sweepBaseUrlReports({
+            cloud: true,
+            store,
+            pipeline,
+            ops: opts.ops,
+            registry,
+        })
+            .then(n => {
+                if (n > 0) console.log(`[base-url] swept ${n} hosts`)
+            })
+            .catch(err => console.error('[base-url] sweep failed:', String(err).slice(0, 200)))
+            .finally(() => {
+                running = false
+            })
+    }
+    kick()
+    setInterval(kick, 30 * 60_000)
 }

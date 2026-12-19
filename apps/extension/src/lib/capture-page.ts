@@ -9,7 +9,7 @@
  * MV3 隔离世界禁 eval，@mozilla/readability 不能经 executeScript func 序列化。
  */
 import { Readability } from '@mozilla/readability'
-import { decodeHtmlEntities, isNoiseImage, mdImageMarker, MAX_PAGE_IMAGES } from '@mf/shared'
+import { decodeHtmlEntities, imageReference, isNoiseImage, isPeripheralImageRegion, mdImageMarker, MAX_PAGE_IMAGES } from '@mf/shared'
 
 export interface PageCaptureResult {
     title: string
@@ -42,7 +42,16 @@ export function extractCapture(doc: Document): PageCaptureResult {
     // 主干提取：克隆文档（Readability.parse 会改写 DOM，不能动 live 页面）
     try {
         const clone = doc.cloneNode(true) as Document
-        const article = new Readability(clone).parse()
+        // Readability 默认序列化为 HTML 字符串。保留节点才能在剥离 DOM 前读到图注及邻段。
+        for (const img of Array.from(clone.querySelectorAll?.('img') ?? [])) {
+            for (let el: Element | null = img; el; el = el.parentElement) {
+                if (isPeripheralImageRegion([el.localName, el.id, el.className, el.getAttribute('role')].join(' '))) {
+                    img.remove()
+                    break
+                }
+            }
+        }
+        const article = new Readability(clone, { serializer: node => node }).parse()
         // D166：链接保留——textContent 会丢掉全部 <a href>（资源类页面的下载地址/网盘链接
         // 是核心内容），锚点转 Markdown 链接后再取文本；实体解码（源站常输出 &#NNNN; 字面量）。
         const content = (article?.content ?? null) as Element | null
@@ -56,15 +65,19 @@ export function extractCapture(doc: Document): PageCaptureResult {
                 return Number.isFinite(n) ? n : undefined
             }
             for (const img of Array.from(content.querySelectorAll('img'))) {
+                const src = img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('src') || ''
+                const caption = img.closest?.('figure')?.querySelector('figcaption')?.textContent?.trim() ?? ''
+                const paragraph = img.closest?.('p,figure,li')
+                const nearby = [paragraph?.textContent, paragraph?.previousElementSibling?.textContent?.slice(-160)].join(' ')
                 const marker = mdImageMarker(
-                    img.getAttribute('src') ?? img.getAttribute('data-src') ?? '',
-                    img.getAttribute('alt') ?? '',
+                    src,
+                    caption || img.getAttribute('alt') || '',
                     base,
                 )
-                const drop = !marker || seenImages.has(marker) || imageCount >= MAX_PAGE_IMAGES || isNoiseImage(img.getAttribute('src') ?? '', img.getAttribute('alt') ?? '', num(img.getAttribute('width')), num(img.getAttribute('height')))
-                img.replaceWith((img.ownerDocument ?? doc).createTextNode(drop ? ' ' : marker))
+                const drop = !marker || seenImages.has(src) || imageCount >= MAX_PAGE_IMAGES || isNoiseImage(src, img.getAttribute('alt') ?? '', num(img.getAttribute('width')), num(img.getAttribute('height')), caption || (img.closest?.('figure') ? '正文配图' : '') || (imageReference(nearby) ? nearby : ''))
+                img.replaceWith((img.ownerDocument ?? doc).createTextNode(drop ? ' ' : '\n\n' + marker + '\n\n'))
                 if (marker && !drop) {
-                    seenImages.add(marker)
+                    seenImages.add(src)
                     imageCount += 1
                 }
             }
@@ -72,12 +85,14 @@ export function extractCapture(doc: Document): PageCaptureResult {
                 const href = a.getAttribute('href')
                 const text = (a.textContent ?? '').replace(/\s+/g, ' ').trim()
                 if (!href) continue
-                const md = text ? `[${text}](${href})` : href
+                const md = text.startsWith('![') ? text : text ? `[${text}](${href})` : href
                 a.replaceWith((a.ownerDocument ?? doc).createTextNode(md))
             }
+            for (const block of Array.from(content.querySelectorAll('p,li,figure,figcaption,h1,h2,h3,h4,pre,br'))) {
+                block.after('\n\n')
+            }
         }
-        const text = decodeHtmlEntities((content?.textContent ?? article?.textContent ?? '').replace(/\s+/g, ' ').trim())
-        console.log('[capture-debug] 锚点替换后含 md 链接:', text.includes('[夸克网盘]'), '| content 类型:', (content as unknown)?.constructor?.name ?? 'null')
+        const text = decodeHtmlEntities((content?.textContent ?? article?.textContent ?? '').replace(/[^\S\n]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim())
         if (text.length >= MIN_ARTICLE_CHARS) {
             return {
                 title: article?.title || doc.title,

@@ -9,6 +9,11 @@ import { fetchers, type AdminConfig, type OrganizeTask } from '@/lib/api'
 import { subscribeMockTask, subscribeTasks } from '@/lib/events'
 import { isMock } from '@/lib/mock'
 
+/** D229：整库与所选范围都没有来源目录，预览树与落点按整库口径 */
+export function isUnrootedOrganizeScope(scope: string | null | undefined): boolean {
+    return scope === 'library' || scope === 'selection'
+}
+
 /** 进行中（含撤销进行中）：需要继续观察 */
 export function isTaskActive(t: OrganizeTask | null | undefined): boolean {
     return (
@@ -55,6 +60,10 @@ const REASON_LABEL: Record<string, string> = {
     folder_modified_by_user: '目录已被修改，保留',
     folder_in_use: '目录已有内容，保留',
     // 整理预览（待评估）
+    user_retarget: '已按你的选择改到这个目录',
+    user_keep: '已按你的选择留在原目录',
+    reclassify_unsure: '拿不准该放哪里，先留在原目录',
+    fresh_unclassified: '拿不准该放哪里，先留在原目录',
     rejected_in_preview: '评估时标了「不对」，应用时保留原位',
     folder_rejected_in_preview: '所在目录已标记不建 / 不放，保留原位',
     convert_skipped_in_preview: '开启了「保留为书签」，本次不转资料',

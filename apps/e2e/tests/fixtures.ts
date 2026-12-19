@@ -148,7 +148,14 @@ export async function startCloudServer(ops: { url: string; instanceId: string; s
     await startFixtureOnPort(SECONDARY_PORT, false, ops)
 }
 
-async function startFixtureOnPort(port: number, auth: boolean, ops?: { url: string; instanceId: string; serviceToken: string }): Promise<void> {
+export async function startSetupServer(setupToken: string): Promise<void> {
+    await startFixtureOnPort(PORT, false, undefined, setupToken)
+}
+
+async function startFixtureOnPort(
+    port: number, auth: boolean,
+    ops?: { url: string; instanceId: string; serviceToken: string }, setupToken?: string,
+): Promise<void> {
     if (servers.has(port)) return
     const base = `http://127.0.0.1:${port}`
     console.log(`[fixture] startServer begin (port ${port}, auth=${auth})`)
@@ -182,9 +189,10 @@ async function startFixtureOnPort(port: number, auth: boolean, ops?: { url: stri
             NODE_ENV: 'production',
             // A4-1 安全默认值：E2E 服务端按 test 语义启动（不触发生产 setup 门槛）。
             // 如需验证生产语义，单独用 MF_ENV=production 启动并走 /admin/setup 流程。
-            MF_ENV: process.env.E2E_MF_ENV ?? 'test',
+            MF_ENV: setupToken ? 'production' : process.env.E2E_MF_ENV ?? 'test',
+            MF_SETUP_TOKEN: setupToken,
             // D81：鉴权实例启用 ADMIN_PASSWORD（owner 自动 provisioning → admin/123456 统一登录）
-            ...(auth ? { ADMIN_PASSWORD: FIXTURE_ADMIN.password } : {}),
+            ADMIN_PASSWORD: auth ? FIXTURE_ADMIN.password : undefined,
             // 管理台静态产物（web-dist 已移出版本库，本地 E2E 指向 web 构建产物）
             WEB_DIST_DIR: path.resolve(__dirname, '../../web/dist'),
             MF_SKIP_SERVE: undefined,

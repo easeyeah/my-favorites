@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { VIRTUAL_BOOKMARK_ROOT_TITLES, classifyBookmarkRoot, filterItemsByRootScope, isVirtualBookmarkRootTitle, normalizeFolderPath } from '../index'
+import {
+    VIRTUAL_BOOKMARK_ROOT_TITLES,
+    classifyBookmarkRoot,
+    filterItemsByRootScope,
+    isBrowserPermanentFolderId,
+    isVirtualBookmarkRootTitle,
+    isVirtualLibraryFolderName,
+    normalizeFolderPath,
+    stripVirtualRootPrefix,
+} from '../index'
 
 describe('D55 书签树虚拟顶层（浏览器平台差异回归锁）', () => {
     it('Chrome/Edge 中英文第一层虚拟名全部识别', () => {
@@ -18,6 +27,13 @@ describe('D55 书签树虚拟顶层（浏览器平台差异回归锁）', () => 
             'Links',
             'Other bookmarks',
             'Other favorites',
+            '移动收藏夹',
+            '移动书签',
+            '手机书签',
+            'Mobile Bookmarks',
+            'Mobile bookmarks',
+            'Mobile favorites',
+            '书签工具栏',
             '',
         ]) {
             expect(isVirtualBookmarkRootTitle(t, 0)).toBe(true)
@@ -46,6 +62,7 @@ describe('D55 书签树虚拟顶层（浏览器平台差异回归锁）', () => 
 describe('normalizeFolderPath（D116：Netscape 文件通道剥虚拟根，与树通道同一语义）', () => {
     it('剥掉开头连续的虚拟根：收藏夹栏/书签栏链式剥净', () => {
         expect(normalizeFolderPath(['收藏夹栏', '待阅读'])).toEqual(['待阅读'])
+        expect(normalizeFolderPath(['移动收藏夹', '手机同步'])).toEqual(['手机同步'])
         expect(normalizeFolderPath(['Bookmarks Bar', '技术', '前端'])).toEqual(['技术', '前端'])
         expect(normalizeFolderPath(['收藏夹栏', '其他书签', '开发'])).toEqual(['开发']) // 连续虚拟根链
         expect(normalizeFolderPath(['收藏夹栏'])).toEqual([])
@@ -68,9 +85,17 @@ describe('classifyBookmarkRoot / filterItemsByRootScope（D145 导入范围）',
         expect(classifyBookmarkRoot({ id: '1' })).toBe('bar')
         expect(classifyBookmarkRoot({ id: '2' })).toBe('other')
         expect(classifyBookmarkRoot({ id: '3' })).toBe('other')
+        expect(classifyBookmarkRoot({ id: '3', title: '移动收藏夹' })).toBe('other')
         expect(classifyBookmarkRoot({ title: '收藏夹栏' })).toBe('bar')
         expect(classifyBookmarkRoot({ title: 'Other bookmarks' })).toBe('other')
+        expect(classifyBookmarkRoot({ title: '移动收藏夹' })).toBe('other')
         expect(classifyBookmarkRoot({ title: '我的项目' })).toBeNull() // 真实用户目录不归任何标准根
+        expect(isBrowserPermanentFolderId('0')).toBe(true)
+        expect(isBrowserPermanentFolderId('3')).toBe(true)
+        expect(isBrowserPermanentFolderId('12')).toBe(false)
+        expect(isVirtualLibraryFolderName('移动收藏夹')).toBe(true)
+        expect(isVirtualLibraryFolderName('开发')).toBe(false)
+        expect(stripVirtualRootPrefix(['移动收藏夹', '开发'])).toEqual({ path: ['开发'], dropped: 1 })
     })
 
     it('filterItemsByRootScope：all 全保；收窄只留对应段；无容器裸链接只在 all 保留', () => {

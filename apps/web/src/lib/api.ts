@@ -7,7 +7,6 @@ export {
     defaultServerUrl,
     loadConfig,
     saveServerUrl,
-    OFFICIAL_CLOUD_URL,
     loadServerList,
     saveServerList,
     tokenFor,

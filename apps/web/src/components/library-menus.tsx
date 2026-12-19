@@ -43,7 +43,7 @@ export function BookmarkContextMenu({
         >
             <button
                 role="menuitem"
-                className="hover:bg-accent flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
+                className="hover:font-semibold focus-visible:font-semibold flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
                 onClick={() => {
                     window.open(menu.b.url_canonical, '_blank', 'noreferrer')
                     onClose()
@@ -55,7 +55,7 @@ export function BookmarkContextMenu({
                 <button
                     key={a.label}
                     role="menuitem"
-                    className="hover:bg-accent flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
+                    className="hover:font-semibold focus-visible:font-semibold flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
                     onClick={() => {
                         onClose()
                         a.run()
@@ -115,7 +115,7 @@ export function FolderContextMenu({
                     role="menuitem"
                     disabled={a.disabled}
                     className={cn(
-                        'hover:bg-accent flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors',
+                        'hover:font-semibold focus-visible:font-semibold flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors',
                         a.disabled && 'pointer-events-none opacity-40',
                     )}
                     onClick={() => {

@@ -1,7 +1,7 @@
 /**
  * D92 目录整理任务 · ?mock 演示桩
  *
- * 与服务端同契约（创建受理 / 快照 / 明细分页 / 目录与资料分类变化 / 停止 / 继续 / 撤销 / 门铃，
+ * 与服务端同契约（创建受理 / 快照 / 任务明细 / 目录与资料分类变化 / 停止 / 继续 / 撤销 / 门铃，
  * 以及整理预览的待评估态：预览树 / 节点明细 / 抽检 / 就绪度 / 评估 / 应用 / 放弃），
  * 用定时器模拟「规划 → 分批提交 → 汇总」的真实推进：每个批次真正移动书签、建目录、转资料，
  * 不是只播一段永远成功的动画。停止只在批次边界生效（已提交的保留）；撤销恢复书签、资料保留；
@@ -136,6 +136,9 @@ const REUSE_BY_TOPIC: Record<string, string> = {
     设计资源: '设计灵感',
     阅读与参考: '阅读清单',
     远程控制: '远程控制',
+    开发: '开发工具',
+    前端开发: '前端',
+    部署运维: '后端与运维',
 }
 
 /** 名称的粗粒度词元（与服务端兜底判断同口径）：中文取相邻两字，英文/数字取长度 ≥2 的词 */
@@ -152,7 +155,10 @@ function nameTokens(s: string): Set<string> {
  * 按标题/网址归纳主题；教程/文章类内容页转资料。
  * 落点（D94）：库内已有对应目录 → 跨根复用；没有且与来源目录名称无关 → 新建顶级目录；否则建在来源目录之下。
  */
-function planOf(b: MockBm, ctx: { db: MockTaskDb; rootName: string; preferExistingDirs: boolean }): Plan {
+function planOf(
+    b: MockBm,
+    ctx: { db: MockTaskDb; rootName: string; preferExistingDirs: boolean; selection?: boolean },
+): Plan {
     const hit = TOPICS.find(([re]) => re.test(b.title) || re.test(b.url_canonical))
     const topic = hit?.[1] ?? '阅读与参考'
     if (CONTENT_RE.test(b.title) || CONTENT_RE.test(b.url_canonical)) {
@@ -166,8 +172,14 @@ function planOf(b: MockBm, ctx: { db: MockTaskDb; rootName: string; preferExisti
         }
     }
     const sub = hit?.[2] && /rust\b|typescript|react|vue|css|前端|javascript/i.test(b.title) ? hit[2] : ''
-    const reuseName = ctx.preferExistingDirs ? REUSE_BY_TOPIC[topic] : undefined // D120：默认全新分类不复用
-    const reuse = sub || !reuseName ? undefined : ctx.db.folders.find(f => f.name === reuseName && !f.is_system_inbox)
+    const reuseName =
+        ctx.preferExistingDirs || ctx.selection
+            ? (REUSE_BY_TOPIC[sub] ?? REUSE_BY_TOPIC[topic] ?? sub ?? topic)
+            : undefined
+    const catchAll = new Set(['其他', '待整理', '未分类', '杂项', '未归类'])
+    const reuse = !reuseName
+        ? undefined
+        : ctx.db.folders.find(f => f.name === reuseName && !f.is_system_inbox && !(ctx.selection && catchAll.has(f.name)))
     const sourceTokens = nameTokens(ctx.rootName)
     const related = [...nameTokens(topic)].some(t => sourceTokens.has(t))
     return {
@@ -182,7 +194,7 @@ function planOf(b: MockBm, ctx: { db: MockTaskDb; rootName: string; preferExisti
 
 /** 落点是否在来源目录之外（已创建/复用看目录 ID；未创建的看规划与父节点） */
 function outsideOf(t: MockTask, n: Node): boolean {
-    if (t.scope === 'library') return false
+    if (t.scope === 'library' || t.scope === 'selection') return false
     if (n.id) return !t.sourceIds.includes(n.id)
     if (n.parentKey) {
         const parent = t.nodes.find(x => x.key === n.parentKey)
@@ -234,7 +246,7 @@ function view(t: MockTask): OrganizeTask {
     const usedCats = new Set(t.items.filter(it => it.decision === 'converted').map(it => it.plan?.category))
     // 整库范围没有「目录之外」
     const movedOutside =
-        t.scope === 'library'
+        t.scope === 'library' || t.scope === 'selection'
             ? 0
             : t.items.filter(it => {
                   if (it.decision !== 'moved' || !it.plan?.key) return false
@@ -823,7 +835,7 @@ function mockPreviewTree(t: MockTask, env: MockTaskEnv): OrganizePreviewTree & {
     const outside: OrganizePreviewNode[] = []
     for (const n of t.nodes) {
         if (n.parentKey || n.reuseId || ctx.merged.has(n.key)) continue
-        if (t.scope === 'library') {
+        if (t.scope === 'library' || t.scope === 'selection') {
             tree.push(newNode(n.key))
             continue
         }
@@ -969,7 +981,9 @@ export function mockOrganizeTask(
     if (seg[0] !== 'organize' || seg[1] !== 'tasks') return null
 
     const offset = Math.max(0, Number(ctx.query.get('offset')) || 0)
-    const limit = Math.min(50, Math.max(1, Number(ctx.query.get('limit')) || PAGE))
+    // 终态明细与服务端同口径：一次可拉全量（上限 10000）；其余列表仍上限 50
+    const itemsList = method === 'GET' && seg[3] === 'items' && seg.length === 4
+    const limit = Math.min(itemsList ? 10_000 : 50, Math.max(1, Number(ctx.query.get('limit')) || PAGE))
     const id = seg[2]
     const t = id ? tasks.get(id) : undefined
     if (id && !t) return { error: 'task_not_found' }
@@ -982,12 +996,13 @@ export function mockOrganizeTask(
             requestId?: string
             preview?: boolean
             categoryCount?: number
+            bookmarkIds?: string[]
         }
         const scope = body.scope ?? 'folder'
         // D125：与服务端同口径（5–15；非法值忽略）——演示态主题量少，数量主要作为「用户选择」透传
         const rawCount = body.categoryCount === undefined ? 0 : Math.trunc(Number(body.categoryCount))
         const categoryCount = Number.isFinite(rawCount) && rawCount >= 5 && rawCount <= 15 ? rawCount : 0
-        if (scope !== 'folder' && scope !== 'library') return { error: 'invalid_scope' }
+        if (scope !== 'folder' && scope !== 'library' && scope !== 'selection') return { error: 'invalid_scope' }
         const db = env.db()
         // D110：整库范围没有来源目录；范围 = 全部有效书签，收纳盒与「私人收藏」及其后代不参与
         const root = scope === 'folder' ? db.folders.find(f => f.id === body.folderId && !f.is_system_inbox) : null
@@ -1013,12 +1028,19 @@ export function mockOrganizeTask(
 
         // 范围快照：目录整理 = 目录及全部后代；整库整理 = 全部有效书签（收纳盒、私人收藏除外）。已转资料/归档排除，私密只计数
         const library = scope === 'library'
-        const ids = library ? new Set<string>() : subtreeOf(f => f.id === root!.id)
+        const selection = scope === 'selection'
+        const unrooted = library || selection
+        const selectionIds = new Set((body.bookmarkIds ?? []).map(id => String(id)))
+        if (selection && selectionIds.size === 0) return { error: 'bookmark_ids_required', hint: '请选择要重新归类的书签' }
+        if (selection && selectionIds.size > 5000)
+            return { error: 'selection_too_large', hint: '一次最多重新归类 5000 条，请缩小选择或改用重新归类全部书签' }
+        const ids = unrooted ? new Set<string>() : subtreeOf(f => f.id === root!.id)
         const excludedFolderIds = library
             ? subtreeOf(f => f.is_system_inbox === 1 || f.name === '私人收藏')
             : new Set<string>()
         const inboxIds = library ? subtreeOf(f => f.is_system_inbox === 1) : new Set<string>()
-        const inScope = (b: MockBm): boolean => (library ? !excludedFolderIds.has(b.folder_id) : ids.has(b.folder_id))
+        const inScope = (b: MockBm): boolean =>
+            selection ? selectionIds.has(b.id) : library ? !excludedFolderIds.has(b.folder_id) : ids.has(b.folder_id)
         const isLive = (b: MockBm): boolean => !b.materialized && b.status !== 'archived'
         const excludedInbox = library ? db.bookmarks.filter(b => isLive(b) && inboxIds.has(b.folder_id)).length : 0
         const ts = env.now()
@@ -1037,7 +1059,12 @@ export function mockOrganizeTask(
                 protectedCount++
                 continue
             }
-            const plan = planOf(b, { db, rootName: root?.name ?? '', preferExistingDirs: env.preferExistingDirs })
+            const plan = planOf(b, {
+                db,
+                rootName: root?.name ?? '',
+                preferExistingDirs: env.preferExistingDirs,
+                selection,
+            })
             if (plan.key) {
                 nodeKeys.add(plan.key)
                 if (plan.key.startsWith('s:')) nodeKeys.add(`t:${plan.key.slice(2).split('/')[0]}`)
@@ -1059,7 +1086,14 @@ export function mockOrganizeTask(
             })
         }
         if (items.length === 0)
-            return { error: 'empty_scope', hint: library ? '书签库里没有可整理的书签' : '目录内没有可整理的书签' }
+            return {
+                error: 'empty_scope',
+                hint: selection
+                    ? '所选书签里没有可整理的书签'
+                    : library
+                      ? '书签库里没有可整理的书签'
+                      : '目录内没有可整理的书签',
+            }
         const nodes: Node[] = [...nodeKeys].map(key => {
             const isSub = key.startsWith('s:')
             const name = isSub ? key.slice(2).split('/')[1]! : key.slice(2)
@@ -1095,9 +1129,37 @@ export function mockOrganizeTask(
             if (!key || alive.has(key)) continue
             const parent = nodes.find(n => n.key === key)?.parentKey
             if (parent && alive.has(parent)) it.plan = { ...it.plan!, key: parent }
-            else {
+            else if (selection) {
+                const topic = key.startsWith('s:') ? key.slice(2).split('/')[1] : key.slice(2)
+                const reuseName = REUSE_BY_TOPIC[topic ?? ''] ?? topic
+                const catchAll = new Set(['其他', '待整理', '未分类', '杂项', '未归类'])
+                const hit = db.folders.find(f => f.name === reuseName && !f.is_system_inbox && !catchAll.has(f.name))
+                if (hit && hit.id !== it.fromFolder) {
+                    const reuseKey = `e:${hit.id}`
+                    if (!nodes.some(n => n.key === reuseKey)) {
+                        nodes.push({ key: reuseKey, name: hit.name, parentKey: null, reuseId: hit.id, id: hit.id })
+                    }
+                    alive.add(reuseKey)
+                    it.plan = { ...it.plan!, key: reuseKey, reuseId: hit.id, reason: 'fallback_category' }
+                } else {
+                    it.plan = null
+                    it.reason = 'too_few_to_group'
+                }
+            } else {
                 it.plan = null
                 it.reason = 'too_few_to_group'
+            }
+        }
+        if (selection) {
+            const catchAll = new Set(['其他', '待整理', '未分类', '杂项', '未归类'])
+            for (const it of items) {
+                if (!it.plan || it.plan.decision !== 'move' || !it.plan.key) continue
+                const node = nodes.find(n => n.key === it.plan!.key)
+                const folder = node?.reuseId ? db.folders.find(f => f.id === node.reuseId) : undefined
+                const name = folder?.name ?? node?.name ?? ''
+                if (!catchAll.has(name) && it.plan.key !== 't:未归类') continue
+                it.plan = null
+                it.reason = 'reclassify_unsure'
             }
         }
         const keptNodes = nodes.filter(n => alive.has(n.key))
@@ -1120,11 +1182,17 @@ export function mockOrganizeTask(
             requestId: String(body.requestId ?? ''),
             scope,
             folder_id: root?.id ?? '',
-            folder_name: root?.name ?? '全部书签',
+            folder_name:
+                root?.name ??
+                (selection
+                    ? items.length === 1
+                        ? items[0]!.title || '所选书签'
+                        : `所选 ${items.length} 条书签`
+                    : '全部书签'),
             excluded_inbox: excludedInbox,
             status: 'running',
             phase: 'plan',
-            phase_note: `${library ? '正在归纳全库内容主题' : '正在归纳内容主题'} · 0 / ${items.length}`,
+            phase_note: `${unrooted ? '正在归纳内容主题' : '正在归纳内容主题'} · 0 / ${items.length}`,
             mode: 'ai',
             total: items.length + protectedCount,
             checked: 0,
@@ -1188,12 +1256,13 @@ export function mockOrganizeTask(
             if (planned < x.items.length) schedule(x, planStep, 420)
             else if (
                 x.preview &&
-                x.items.some(
-                    it =>
-                        it.decision === 'remaining' &&
-                        it.plan &&
-                        (it.plan.decision === 'move' || it.plan.decision === 'convert'),
-                )
+                (x.scope === 'selection' ||
+                    x.items.some(
+                        it =>
+                            it.decision === 'remaining' &&
+                            it.plan &&
+                            (it.plan.decision === 'move' || it.plan.decision === 'convert'),
+                    ))
             ) {
                 x.status = 'review'
                 x.phase = 'done'
@@ -1224,6 +1293,83 @@ export function mockOrganizeTask(
     if (!t) return undefined
 
     if (method === 'GET' && seg.length === 3) return { task: view(t) }
+
+    if (method === 'GET' && seg[3] === 'reclassify') {
+        if (t.scope !== 'selection') return { error: 'reclassify_scope_required', hint: '只有重新归类任务提供逐条建议' }
+        if (t.status !== 'review' || !t.preview) return { error: 'task_not_in_review' }
+        const db = env.db()
+        const rc = reviewContext(t, db)
+        const rows = t.items
+            .filter(it => it.decision === 'remaining')
+            .map(it => {
+                const bm = db.bookmarks.find(b => b.id === it.bookmark_id)
+                const e = effective(t, it, db, rc)
+                let action: 'move' | 'keep' | 'convert' = 'keep'
+                let toPath: string | null = null
+                if (e.execute && it.plan?.decision === 'convert') {
+                    action = 'convert'
+                    toPath = `资料 / ${(it.plan.category ?? '').split('/').join(' / ')}`
+                } else if (e.execute && it.plan?.decision === 'move' && it.plan.key) {
+                    action = 'move'
+                    const node = t.nodes.find(n => n.key === it.plan!.key)
+                    toPath = node?.reuseId ? pathOf(db, node.reuseId, '') : newMockPath(t, db, it.plan.key)
+                }
+                return {
+                    itemId: it.id,
+                    bookmarkId: it.bookmark_id,
+                    title: bm?.title ?? it.title ?? '',
+                    host: bm ? bm.url_canonical.replace(/^https?:\/\//, '').split('/')[0] ?? '' : '',
+                    action,
+                    fromPath: bm ? pathOf(db, bm.folder_id, '') : it.from_path,
+                    toPath,
+                    reason: it.verdict === 0 ? 'user_keep' : (e.reason ?? it.plan?.reason ?? it.reason),
+                    verdict: it.verdict ?? null,
+                    stale: mockStale(t, it, db),
+                }
+            })
+        const applicable = rows.filter(r => r.action !== 'keep').length
+        return { items: rows.slice(offset, offset + limit), total: rows.length, applicable }
+    }
+
+    if (method === 'PATCH' && seg[3] === 'items' && seg[5] === 'target') {
+        if (t.scope !== 'selection') return { error: 'reclassify_scope_required', hint: '只有重新归类任务可以改去向' }
+        if (t.status !== 'review') return { error: 'task_not_in_review' }
+        const it = t.items.find(x => x.id === seg[4])
+        if (!it) return { error: 'item_not_found' }
+        const db = env.db()
+        const folderId = (ctx.body as { folderId?: string | null } | undefined)?.folderId ?? null
+        if (!folderId) {
+            it.verdict = 0
+            recountVerdicts(t)
+            touch(t)
+            return { task: view(t) }
+        }
+        const folder = db.folders.find(f => f.id === folderId)
+        if (!folder) return { error: 'folder_not_found', hint: '目标目录不存在' }
+        if (folder.is_system_inbox === 1 || folder.name === '私人收藏') {
+            return { error: 'invalid_target', hint: '不能归入收纳盒或私人收藏' }
+        }
+        if (['其他', '待整理', '未分类', '杂项', '未归类'].includes(folder.name)) {
+            return { error: 'invalid_target', hint: '重新归类不能放到未归类这类兜底目录' }
+        }
+        const bm = db.bookmarks.find(b => b.id === it.bookmark_id)
+        if (bm && bm.folder_id === folder.id) {
+            it.plan = null
+            it.reason = 'already_placed'
+            it.verdict = null
+            touch(t)
+            return { task: view(t) }
+        }
+        const key = `e:${folder.id}`
+        if (!t.nodes.some(n => n.key === key)) {
+            t.nodes.push({ key, name: folder.name, parentKey: null, reuseId: folder.id, id: folder.id })
+        }
+        it.plan = { decision: 'move', key, category: null, reason: 'user_retarget', reuseId: folder.id, top: false }
+        it.reason = 'user_retarget'
+        it.verdict = null
+        touch(t)
+        return { task: view(t) }
+    }
 
     // ---------- 整理预览（待评估；节点 key 走 query 参数，与服务端同口径） ----------
     if (method === 'GET' && seg[3] === 'preview' && seg.length === 4) {
@@ -1475,7 +1621,9 @@ export function mockOrganizeTask(
         const plannedPath = (n: Node): string => {
             if (n.id) return pathOf(env.db(), n.id, t.folder_id)
             if (!n.parentKey)
-                return n.placement === 'top' || t.scope === 'library' ? n.name : `${t.folder_name} / ${n.name}`
+                return n.placement === 'top' || t.scope === 'library' || t.scope === 'selection'
+                    ? n.name
+                    : `${t.folder_name} / ${n.name}`
             const parent = t.nodes.find(x => x.key === n.parentKey)
             return parent ? `${plannedPath(parent)} / ${n.name}` : n.name
         }

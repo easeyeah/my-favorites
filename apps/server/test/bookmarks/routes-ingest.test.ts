@@ -29,7 +29,8 @@ describe('POST /bookmarks/ingest（F1.1）', () => {
         expect(body.imported).toBe(2)
 
         const folders = (await (await env.app.request('/api/v1/folders')).json()) as Array<{ name: string }>
-        expect(folders.map(f => f.name)).toEqual(expect.arrayContaining(['书签栏', '开发', '未整理']))
+        expect(folders.map(f => f.name)).toEqual(expect.arrayContaining(['开发', '未整理']))
+        expect(folders.map(f => f.name)).not.toContain('书签栏')
     })
 
     it('去重（DEV-13 保守键 v2）：tracking 差异仍合并；scheme/www/hash 差异不再误吞', async () => {
@@ -141,6 +142,37 @@ describe('Netscape HTML 导入与导出（F1.1 通道2 / F1.6）', () => {
         expect(tech).toBeDefined()
         const links = folderRows.find(f => f.name === '链接')
         expect(links?.parent_id).toBe(tech!.id) // 第 2 层同名「链接」是用户目录，保留（D55 语义一致）
+    })
+
+    it('HTML 导入剥掉「移动收藏夹」（D233）：不建壳目录，内容落到其他根下的真实目录', async () => {
+        env = makeEnv()
+        const html = [
+            '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+            '<DL><p>',
+            '<DT><H3>移动收藏夹</H3>',
+            '<DL><p>',
+            '<DT><H3>手机同步</H3>',
+            '<DL><p>',
+            '<DT><A HREF="https://m.example/1" ADD_DATE="1690000021">移动一条</A>',
+            '</DL><p>',
+            '</DL><p>',
+            '</DL><p>',
+        ].join('\n')
+        const res = await env.app.request('/api/v1/bookmarks/ingest/html', {
+            method: 'POST',
+            headers: { 'content-type': 'text/html' },
+            body: html,
+        })
+        expect(((await res.json()) as { imported: number }).imported).toBe(1)
+        const folderRows = (await (await env.app.request('/api/v1/folders')).json()) as Array<{
+            name: string
+            parent_id: string | null
+            root?: string
+        }>
+        expect(folderRows.find(f => f.name === '移动收藏夹')).toBeUndefined()
+        const mobile = folderRows.find(f => f.name === '手机同步')
+        expect(mobile?.parent_id).toBeNull()
+        expect(mobile?.root).toBe('other')
     })
 
     it('D145 导入范围：?scope=bar 只收收藏夹栏段，其他收藏夹整段不进库', async () => {

@@ -44,6 +44,17 @@ export interface MockDb {
     siteDetail: Record<string, NavSiteDetail>
     providers: ProviderConfigRow[]
     tokens: TokenRow[]
+    /** D240：MCP 待确认删除清单（演示态） */
+    mcpPendingDeletes: Array<{
+        id: string
+        kind: 'bookmark' | 'folder'
+        target_id: string
+        title: string
+        url: string | null
+        folder_path: string[]
+        bookmark_count: number
+        created_at: string
+    }>
     registrationOpen: boolean
     users: SystemUser[]
     /** D28 整理通知方式（管理台侧演示态） */
@@ -456,6 +467,28 @@ export function seed(): MockDb {
                 expires_at: null,
                 revoked_at: null,
                 last_used_at: h(4),
+            },
+        ],
+        mcpPendingDeletes: [
+            {
+                id: 'mcp-del-1',
+                kind: 'bookmark',
+                target_id: 'b-6',
+                title: 'Can I Use',
+                url: 'https://caniuse.com/',
+                folder_path: ['开发工具', '前端'],
+                bookmark_count: 1,
+                created_at: h(2),
+            },
+            {
+                id: 'mcp-del-2',
+                kind: 'folder',
+                target_id: 'f-design',
+                title: '设计灵感',
+                url: null,
+                folder_path: ['设计灵感'],
+                bookmark_count: 5,
+                created_at: h(5),
             },
         ],
         registrationOpen: true,

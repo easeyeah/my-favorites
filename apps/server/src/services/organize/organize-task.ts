@@ -13,7 +13,7 @@
  */
 import { z } from 'zod'
 import { PRIVATE_SCOPE_HINT, PRIVATE_SCOPE_REQUIRED, versionHasHiddenActions } from './version-view'
-import { classifyMaterialKind } from '@mf/shared'
+import { classifyMaterialKind, PRIVATE_FOLDER_NAME } from '@mf/shared'
 import { isLlmContentModeration, type LlmClient } from '@mf/ai/llm-client'
 import type {
     BookmarkRow,
@@ -26,11 +26,17 @@ import type {
 } from '../../db/store'
 import type { Pipeline } from '../pipeline'
 import { bookmarkGate } from '../sensitive/sensitive'
+import { isCatchAllFolderName } from '../pipeline/purpose'
 import { SensitiveSemanticIndex } from '../sensitive/sensitive-semantic'
 import type { OrganizeService } from './organize'
 import { enqueueMirrorMoves } from './organize'
 import { trackFeatureUsed, trackPlacements, trackPreviewRated } from '../analytics'
 import { isFirstOrganizePending, runWithAiCall, runWithAiTask } from '../ai-usage'
+import {
+    isUnrootedOrganizeScope,
+    SELECTION_RECLASSIFY_MAX,
+    SELECTION_SCOPE_NAME,
+} from './organize-scope'
 import { newId, now } from '../../db/connection'
 import { currentUserId, runAsUser } from '../../db/tenancy'
 import {
@@ -55,8 +61,10 @@ import {
     previewReadiness,
     previewSample,
     readTaskPlan,
+    reclassifyItems,
     type PreviewItemRow,
     type PreviewTree,
+    type ReclassifyItemRow,
 } from './organize-task-review'
 
 /** 模型请求整体等待的租约心跳窗口：超过它没有心跳即视为 worker 已失联，可被接管 */
@@ -149,7 +157,7 @@ export interface OrganizeTaskCategoryView {
 
 export interface OrganizeTaskView {
     id: string
-    /** folder = 目录及全部后代（D92）；library = 全库有效书签（D110，此时 folder_id 为空串） */
+    /** folder = 目录及全部后代（D92）；library = 全库有效书签（D110）；selection = 所选书签（D229）。后两者 folder_id 为空串 */
     scope: OrganizeTaskScope
     folder_id: string
     folder_name: string
@@ -284,14 +292,26 @@ export class OrganizeTaskService {
      * 任务带抽检种子，规划完成后停在 review（runTask 分流）。
      */
     create(
-        target: { folderId?: string; scope?: OrganizeTaskScope },
+        target: { folderId?: string; scope?: OrganizeTaskScope; bookmarkIds?: string[] },
         requestId: string,
         options: { preview?: boolean; categoryCount?: number } = {},
     ): { task: OrganizeTaskRow; created: boolean; existing: boolean } {
-        const scope: OrganizeTaskScope = target.scope === 'library' ? 'library' : 'folder'
-        const folder = scope === 'library' ? null : this.store.getFolder(String(target.folderId ?? ''))
+        const scope: OrganizeTaskScope =
+            target.scope === 'library' ? 'library' : target.scope === 'selection' ? 'selection' : 'folder'
+        const folder = scope === 'folder' ? this.store.getFolder(String(target.folderId ?? '')) : null
         if (scope === 'folder' && (!folder || folder.is_system_inbox === 1)) {
             throw new OrganizeTaskError('folder_not_found', '目录不存在或不能整理', 404)
+        }
+        const selectionIds = scope === 'selection' ? normalizeSelectionIds(target.bookmarkIds) : []
+        if (scope === 'selection' && selectionIds.length === 0) {
+            throw new OrganizeTaskError('bookmark_ids_required', '请选择要重新归类的书签', 400)
+        }
+        if (scope === 'selection' && selectionIds.length > SELECTION_RECLASSIFY_MAX) {
+            throw new OrganizeTaskError(
+                'selection_too_large',
+                `一次最多重新归类 ${SELECTION_RECLASSIFY_MAX} 条，请缩小选择或改用重新归类全部书签`,
+                400,
+            )
         }
         const key = String(requestId ?? '').trim()
         if (!key) throw new OrganizeTaskError('request_id_required', '缺少请求标识', 400)
@@ -303,7 +323,9 @@ export class OrganizeTaskService {
         const rows =
             scope === 'library'
                 ? this.store.libraryBookmarks(this.excludedLibraryFolderIds())
-                : this.store.subtreeBookmarks(folder!.id)
+                : scope === 'selection'
+                  ? selectionRows(this.store, selectionIds)
+                  : this.store.subtreeBookmarks(folder!.id)
         let excludedInbox = 0
         if (scope === 'library') {
             const inbox = this.store.inboxFolder()
@@ -360,7 +382,7 @@ export class OrganizeTaskService {
             })
         }
         if (items.length === 0) {
-            const where = scope === 'library' ? '书签库里' : '目录内'
+            const where = scope === 'library' ? '书签库里' : scope === 'selection' ? '所选书签里' : '目录内'
             throw new OrganizeTaskError(
                 'empty_scope',
                 protectedCount > 0
@@ -398,7 +420,9 @@ export class OrganizeTaskService {
             request_id: key,
             scope,
             folder_id: folder?.id ?? '',
-            folder_name: folder?.name ?? LIBRARY_SCOPE_NAME,
+            folder_name:
+                folder?.name ??
+                (scope === 'selection' ? selectionScopeName(items) : LIBRARY_SCOPE_NAME),
             excluded_inbox: excludedInbox,
             status: 'queued',
             phase: 'scope',
@@ -631,6 +655,101 @@ export class OrganizeTaskService {
     readiness(taskId: string): ReturnType<typeof previewReadiness> {
         const task = this.requireReview(taskId)
         return previewReadiness(this.store, task)
+    }
+
+    /** D230：所选重新归类的逐条建议。仅 selection + 待评估。 */
+    reclassifyItems(
+        taskId: string,
+        limit: number,
+        offset: number,
+    ): { items: ReclassifyItemRow[]; total: number; applicable: number } {
+        const current = this.get(taskId)
+        if (current.scope !== 'selection') {
+            throw new OrganizeTaskError('reclassify_scope_required', '只有重新归类任务提供逐条建议', 400)
+        }
+        const task = this.requireReview(taskId)
+        return reclassifyItems(this.store, task, limit, offset)
+    }
+
+    /**
+     * D230：待评估期间改一条的去向。folderId 为空 = 保持原位；否则改到该现有目录。
+     * 只改方案，不移动书签。
+     */
+    retargetItem(taskId: string, itemId: string, folderId: string | null): { task: OrganizeTaskView } {
+        const current = this.get(taskId)
+        if (current.scope !== 'selection') {
+            throw new OrganizeTaskError('reclassify_scope_required', '只有重新归类任务可以改去向', 400)
+        }
+        const task = this.requireReview(taskId)
+        const item = this.store.getOrganizeTaskItem(itemId)
+        if (!item || item.task_id !== task.id) throw new OrganizeTaskError('item_not_found', '条目不存在', 404)
+        const plan = readTaskPlan(task)
+        if (!plan) throw new OrganizeTaskError('preview_expired', '方案已不存在，请重新预览', 409)
+        const bm = this.store.getBookmark(item.bookmark_id)
+        if (!bm) throw new OrganizeTaskError('bookmark_unavailable', '书签已不存在', 409)
+
+        if (!folderId) {
+            if (item.plan_decision === 'move' || item.plan_decision === 'convert') {
+                this.store.setOrganizeTaskItemVerdict(itemId, 0)
+                this.refreshVerdicts(taskId)
+            }
+            this.emit(taskId)
+            return { task: this.view(this.store.getOrganizeTask(taskId)!) }
+        }
+
+        const folder = this.store.getFolder(folderId)
+        if (!folder) throw new OrganizeTaskError('folder_not_found', '目标目录不存在', 404)
+        if (folder.is_system_inbox === 1 || folder.name === PRIVATE_FOLDER_NAME) {
+            throw new OrganizeTaskError('invalid_target', '不能归入收纳盒或私人收藏', 400)
+        }
+        if (isCatchAllFolderName(folder.name)) {
+            throw new OrganizeTaskError('invalid_target', '重新归类不能放到未归类这类兜底目录', 400)
+        }
+        const blocked = new Set<string>()
+        const inbox = this.store.inboxFolder()
+        if (inbox) for (const sid of this.store.folderSubtreeIds(inbox.id)) blocked.add(sid)
+        const privateRoot = this.store.listFolders().find(f => f.name === PRIVATE_FOLDER_NAME)
+        if (privateRoot) for (const sid of this.store.folderSubtreeIds(privateRoot.id)) blocked.add(sid)
+        if (blocked.has(folder.id)) {
+            throw new OrganizeTaskError('invalid_target', '不能归入收纳盒或私人收藏', 400)
+        }
+
+        if (bm.folder_id === folder.id) {
+            this.store.updateOrganizeTaskItem(itemId, {
+                plan_decision: 'keep',
+                plan_target_key: null,
+                plan_category: null,
+                plan_material_type: null,
+                plan_reason: 'already_placed',
+                retryable: 0,
+            })
+            this.store.setOrganizeTaskItemVerdict(itemId, null)
+            this.emit(taskId)
+            return { task: this.view(this.store.getOrganizeTask(taskId)!) }
+        }
+
+        const key = `e:${folder.id}`
+        if (!plan.folderNodes.some(n => n.key === key)) {
+            plan.folderNodes.push({
+                key,
+                name: folder.name,
+                parentKey: null,
+                reuseId: folder.id,
+                id: folder.id,
+            })
+        }
+        this.store.bumpOrganizeTask(taskId, { plan_json: JSON.stringify(plan) }, false)
+        this.store.updateOrganizeTaskItem(itemId, {
+            plan_decision: 'move',
+            plan_target_key: key,
+            plan_category: null,
+            plan_material_type: null,
+            plan_reason: 'user_retarget',
+            retryable: 0,
+        })
+        this.store.setOrganizeTaskItemVerdict(itemId, null)
+        this.emit(taskId)
+        return { task: this.view(this.store.getOrganizeTask(taskId)!) }
     }
 
     /** 逐条评估（§4/§5.1）：决定一经操作即落库；verdict null = 撤销标记。仅待评估态、仅拟移动 / 拟转资料条目 */
@@ -886,7 +1005,7 @@ export class OrganizeTaskService {
             remaining,
             planned: pruned ? 0 : this.store.countOrganizeTaskPlanned(task.id),
             // D110：整库没有「目录之外」——不给 moved_outside
-            ...(pruned || task.scope === 'library'
+            ...(pruned || isUnrootedOrganizeScope(task.scope)
                 ? {}
                 : { moved_outside: this.countMovedOutside(task, plan ?? undefined) }),
             moved: c.moved,
@@ -929,7 +1048,7 @@ export class OrganizeTaskService {
 
     /** D94：已移动条目里落到来源目录之外的数量——按规划节点判定，不依赖条目当前是否又被用户移动（整库范围恒为 0） */
     private countMovedOutside(task: OrganizeTaskRow, plan: TaskPlan | undefined): number {
-        if (!plan || plan.scope === 'library') return 0
+        if (!plan || isUnrootedOrganizeScope(plan.scope)) return 0
         const subtree = new Set(this.store.folderSubtreeIds(plan.rootFolderId))
         const byKey = new Map(plan.folderNodes.map(n => [n.key, n]))
         let count = 0
@@ -965,7 +1084,7 @@ export class OrganizeTaskService {
         if (!plan) return []
         const items = this.store.organizeTaskItemsByDecision(task.id, [])
         // D110：整库范围没有来源目录——路径一律从顶级写起，也不存在「目录之外」
-        const library = plan.scope === 'library'
+        const library = isUnrootedOrganizeScope(plan.scope)
         const root = library ? null : this.store.getFolder(plan.rootFolderId)
         const planned = new Map<string, number>()
         const actual = new Map<string, number>()
@@ -1137,7 +1256,8 @@ export class OrganizeTaskService {
             }
             if (task.preview === 1 && planned) {
                 const proposed = this.store.organizeTaskProposedCounts(taskId)
-                if (proposed.move + proposed.convert > 0) {
+                // D232：所选重新归类即使全部留在原处，也要停在待评估，让用户看见原因
+                if (task.scope === 'selection' || proposed.move + proposed.convert > 0) {
                     this.store.bumpOrganizeTask(
                         taskId,
                         {
@@ -1215,7 +1335,9 @@ export class OrganizeTaskService {
         if (llm) {
             mode = 'ai'
             // D120：已有目录优先（prefs organize_prefer_existing_dirs，默认关 = 按内容重新规划精简分类）
-            const preferExistingDirs = this.store.getPref('organize_prefer_existing_dirs') === true
+            // D232：所选重新归类不受该开关影响，始终对照已有目录
+            const preferExistingDirs =
+                task.scope === 'selection' || this.store.getPref('organize_prefer_existing_dirs') === true
             outcome = await runWithAiTask(
                 this.store,
                 {
@@ -1235,6 +1357,24 @@ export class OrganizeTaskService {
         return true
     }
 
+    /** D232：所选重新归类的落点若是兜底目录，改成留在原处。AI 与规则降级都走这里。 */
+    private guardSelectionTarget(task: OrganizeTaskRow, nodes: FolderNode[], plan: ItemPlan): ItemPlan {
+        if (task.scope !== 'selection' || plan.decision !== 'move' || !plan.targetKey) return plan
+        const node = nodes.find(n => n.key === plan.targetKey)
+        const folderId = node?.reuseId ?? node?.id ?? (plan.targetKey.startsWith('e:') ? plan.targetKey.slice(2) : null)
+        const name = (folderId ? this.store.getFolder(folderId)?.name : null) ?? node?.name ?? ''
+        if (plan.targetKey !== 't:未归类' && !isCatchAllFolderName(name)) return plan
+        return {
+            ...plan,
+            decision: 'keep',
+            targetKey: null,
+            category: null,
+            materialType: null,
+            reason: 'reclassify_unsure',
+            kind: 'bookmark',
+        }
+    }
+
     private persistPlan(task: OrganizeTaskRow, outcome: PlanOutcome, mode: 'ai' | 'rule_only'): void {
         const taskId = task.id
         const staleOf = itemStaleChecker(this.store)
@@ -1246,11 +1386,11 @@ export class OrganizeTaskService {
             if (!p) continue
             const bm = this.store.getBookmark(it.bookmark_id)
             const stale = bm ? staleOf(bm, it) : 'deleted_during_task'
-            fresh.push(
+            const plannedItem =
                 stale && p.decision !== 'skip'
                     ? {
                           ...p,
-                          decision: 'skip',
+                          decision: 'skip' as const,
                           reason: stale,
                           retryable: 0,
                           kind: null,
@@ -1258,8 +1398,8 @@ export class OrganizeTaskService {
                           category: null,
                           materialType: null,
                       }
-                    : p,
-            )
+                    : p
+            fresh.push(this.guardSelectionTarget(task, outcome.plan.folderNodes, plannedItem))
         }
         this.store.inSavepoint('mf_organize_task_plan', () => {
             const ts = now()
@@ -1342,7 +1482,7 @@ export class OrganizeTaskService {
                 topics: [],
             }
             // D110：整库范围没有来源目录；目录范围的根目录被删 → 范围失效，停止剩余（未处理项保留 remaining，不按同名复建）
-            const library = plan.scope === 'library'
+            const library = isUnrootedOrganizeScope(plan.scope)
             const root = library ? null : this.store.getFolder(plan.rootFolderId)
             if (!library && !root) throw new BatchAbort(true)
             const versionActions: unknown[] = []
@@ -1521,7 +1661,7 @@ export class OrganizeTaskService {
         const node = plan.folderNodes.find(n => n.key === key)
         if (!node) return undefined
         if (node.id) return this.store.getFolder(node.id)
-        const library = plan.scope === 'library'
+        const library = isUnrootedOrganizeScope(plan.scope)
         const source = library ? null : this.store.getFolder(plan.rootFolderId)
         if (!library && !source) return undefined
         const browserRootOf = (f: FolderRow): 'bar' | 'other' => (f.root === 'other' ? 'other' : 'bar')
@@ -1771,4 +1911,33 @@ export class OrganizeTaskService {
     private readPlan(task: OrganizeTaskRow): TaskPlan | null {
         return readTaskPlan(task)
     }
+}
+
+function normalizeSelectionIds(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return []
+    const seen = new Set<string>()
+    const ids: string[] = []
+    for (const value of raw) {
+        const id = String(value ?? '').trim()
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        ids.push(id)
+    }
+    return ids
+}
+
+function selectionRows(store: Store, ids: string[]): BookmarkRow[] {
+    const found = store.getBookmarksByIds(ids)
+    const rows: BookmarkRow[] = []
+    for (const id of ids) {
+        const row = found.get(id)
+        if (!row || row.archived_into || row.materialized_at) continue
+        rows.push(row)
+    }
+    return rows
+}
+
+function selectionScopeName(items: OrganizeTaskItemRow[]): string {
+    if (items.length === 1) return (items[0]!.title ?? '').slice(0, 40) || SELECTION_SCOPE_NAME
+    return `所选 ${items.length} 条书签`
 }

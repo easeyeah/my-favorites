@@ -2,7 +2,7 @@
  * D214 部署能力与缓存：按连接的服务渲染；切换实例或账号必须清空旧能力缓存。
  * 旧服务缺少 deployment/capabilities 字段时保留原登录与书签能力，隐藏未知特权。
  */
-import type { AuthCapabilities, DeploymentKind, PreLoginCapabilities } from '@mf/shared'
+import { reportedDeployment, type AuthCapabilities, type DeploymentKind, type PreLoginCapabilities } from '@mf/shared'
 import type { AdminConfig, AuthIdentity, HealthInfo } from './api/types'
 
 export interface PreLoginView {
@@ -17,7 +17,7 @@ export function derivePreLoginCapabilities(info: HealthInfo | null): PreLoginVie
     if (!info) return { deployment: 'selfhosted', setup: false, register: false, legacy: true }
     const legacy = info.deployment === undefined && info.capabilities === undefined
     const deployment: DeploymentKind =
-        info.deployment ?? (info.deployMode === 'cloud' ? 'cloud' : 'selfhosted')
+        reportedDeployment(info) ?? 'selfhosted'
     const fallback: PreLoginCapabilities = {
         setup: info.setupRequired === true,
         register: info.registrationOpen !== false,
@@ -36,7 +36,7 @@ export function deriveAuthCapabilities(me: AuthIdentity | null): AuthCapabilitie
             officialAi: false,
         }
     }
-    const deployment: DeploymentKind = me.deployment ?? (me.deployMode === 'cloud' ? 'cloud' : 'selfhosted')
+    const deployment: DeploymentKind = reportedDeployment(me) ?? 'selfhosted'
     const fallback: AuthCapabilities = {
         // D218：实例管理面已拆除；旧服务缺字段也不再按 isAdmin 放开
         manageInstance: false,
@@ -46,13 +46,6 @@ export function deriveAuthCapabilities(me: AuthIdentity | null): AuthCapabilitie
         officialAi: deployment === 'cloud' && me.capabilities !== undefined,
     }
     return me.capabilities ? { ...fallback, ...me.capabilities } : fallback
-}
-
-export function deploymentOf(me: AuthIdentity | null, info: HealthInfo | null): DeploymentKind {
-    if (me?.deployment) return me.deployment
-    if (info?.deployment) return info.deployment
-    if (me?.deployMode === 'cloud' || info?.deployMode === 'cloud') return 'cloud'
-    return 'selfhosted'
 }
 
 // ---------- 内存能力缓存（按服务地址 + 账号令牌隔离） ----------

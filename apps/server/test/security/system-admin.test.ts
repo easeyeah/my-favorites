@@ -84,7 +84,7 @@ describe('D218 自建单用户与实例管理拆除', () => {
         const reg = await env.app.request('/auth/register', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ username: 'nope', password: fixturePassword('x') }),
+            body: JSON.stringify({ username: 'nope', password: fixturePassword('b') }),
         })
         expect([403, 400, 404]).toContain(reg.status)
     })

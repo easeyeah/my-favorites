@@ -1,3 +1,4 @@
+import { deploymentLabel, reportedDeployment } from '@mf/shared'
 import { LOGOUT_NOTICE } from '@/lib/browser-link'
 /**
  * 应用壳：探活 → 鉴权探测 → 登录门 / 管理台。
@@ -17,7 +18,7 @@ import { NavSites } from '@/pages/navsites'
 import { Settings } from '@/pages/settings'
 import { Capabilities } from '@/pages/capabilities'
 import { MODULES, type ModuleId } from '@/lib/modules'
-import { loadConfig, probeAuthorized, probeHealth, saveServerUrl, type AdminConfig } from '@/lib/api'
+import { loadConfig, probeAuthorized, probeHealth, saveServerUrl, type AdminConfig, type HealthInfo } from '@/lib/api'
 
 type Phase = 'probe' | 'login' | 'ready' | 'offline'
 
@@ -25,6 +26,10 @@ export function App() {
     // 身份资料晚到不能重建正在输入的表单。连接变更时才换会话，令牌不进入 React key。
     const [{ cfg, session }, setCfgState] = useState(() => ({ cfg: loadConfig(), session: 0 }))
     const [phase, setPhase] = useState<Phase>('probe')
+    const [service, setService] = useState<{ url: string; health: HealthInfo }>()
+    const [attempt, setAttempt] = useState(0)
+    const initialHealth = service?.url === cfg.serverUrl ? service.health : null
+    const deployment = reportedDeployment(initialHealth)
 
     const setCfg = useCallback((c: AdminConfig) => {
         saveServerUrl(c.serverUrl)
@@ -35,19 +40,25 @@ export function App() {
         )
     }, [])
 
-    const probe = useCallback(async () => {
-        const health = await probeHealth(cfg.serverUrl)
-        if (!health) {
-            setPhase('offline')
-            return
-        }
-        const authz = await probeAuthorized(cfg)
-        setPhase(authz === 'authed' ? 'ready' : 'login')
-    }, [cfg])
+    const retry = () => setAttempt(value => value + 1)
 
     useEffect(() => {
+        let active = true
+        const probe = async () => {
+            const health = await probeHealth(cfg.serverUrl)
+            if (!active) return
+            if (!health) {
+                setService(undefined)
+                setPhase('offline')
+                return
+            }
+            setService({ url: cfg.serverUrl, health })
+            const authz = await probeAuthorized(cfg)
+            if (active) setPhase(authz === 'authed' ? 'ready' : authz === 'offline' ? 'offline' : 'login')
+        }
         void probe()
-    }, [probe])
+        return () => { active = false }
+    }, [cfg, attempt])
 
     if (phase === 'probe') {
         return (
@@ -66,22 +77,20 @@ export function App() {
                     <WifiOff aria-hidden size={24} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" />
                 </div>
                 <div>
-                    <p className="font-semibold">连不上服务端</p>
+                    <p className="font-semibold">无法连接{deploymentLabel(deployment)}</p>
                     {notice && <p role="alert" className="mx-auto mt-2 max-w-sm text-sm text-amber-700">{notice}</p>}
                     <p className="text-muted-foreground mx-auto mt-1.5 max-w-sm text-xs leading-relaxed">
-                        确认服务端已启动（自建端：
-                        <code className="font-mono">docker compose -f docker/docker-compose.dev.yml up</code>），
-                        或者检查一下服务端地址。也可以先去{' '}
-                        <a className="text-primary hover:underline" href="?mock">
-                            演示模式
-                        </a>{' '}
-                        逛逛界面。
+                        {deployment === 'selfhosted'
+                            ? '请确认自部署服务正在运行，并检查服务器地址。'
+                            : deployment === 'cloud'
+                              ? '暂时无法连接官方云。请检查网络，稍后重试。'
+                              : '请检查服务地址和网络连接。'}
                     </p>
                 </div>
                 <div className="flex gap-2">
                     <button
                         className="hover:bg-accent rounded-lg border px-3 py-1.5 text-sm transition-colors"
-                        onClick={() => void probe()}
+                        onClick={retry}
                     >
                         重试
                     </button>
@@ -92,6 +101,7 @@ export function App() {
                         修改连接
                     </button>
                 </div>
+                <a className="text-muted-foreground text-xs hover:underline" href="?mock">体验演示</a>
             </div>
         )
     }
@@ -100,17 +110,16 @@ export function App() {
         return (
             <LoginPage
                 cfg={cfg}
+                initialHealth={initialHealth}
                 onSaveConfig={setCfg}
-                onAuthed={() => {
-                    void probe()
-                }}
+                onAuthed={retry}
             />
         )
     }
 
     return (
-        <Shell cfg={cfg} setCfg={setCfg}>
-            <RoutePages key={session} />
+        <Shell key={session} cfg={cfg} setCfg={setCfg}>
+            <RoutePages />
         </Shell>
     )
 }

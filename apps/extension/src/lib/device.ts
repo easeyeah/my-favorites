@@ -7,7 +7,13 @@
  *  - 监听循环保护：自己执行的移动不再触发收件箱处理（mirrorGuard）
  */
 import { browser } from 'wxt/browser'
-import { isVirtualBookmarkRootTitle } from '@mf/shared'
+import {
+    INBOX_FOLDER_TITLE,
+    classifyBookmarkRoot,
+    isBrowserPermanentFolderId,
+    isVirtualBookmarkRootTitle,
+    isVirtualLibraryFolderName,
+} from '@mf/shared'
 import { api, getConfig, saveConfig } from './api'
 import { withBrowserExecutor } from './executor'
 import { assertConnectionIdentity, type ConnectionIdentity } from './browser-write-pause'
@@ -172,16 +178,167 @@ export async function isMirrorMove(): Promise<boolean> {
     return t !== undefined && Date.now() - t < 5000
 }
 
-/** 镜像目录节点：与「my-favorites 同步」根平级，按应用库目录名建文件夹 */
-async function ensureMirrorFolder(folderName: string): Promise<string> {
-    const barChildren = await browser.bookmarks.getChildren('1')
-    const prefix = 'mf-整理-'
-    let root = barChildren.find(n => !n.url && n.title === 'mf-整理')
-    if (!root) root = await browser.bookmarks.create({ parentId: '1', title: 'mf-整理' })
-    void prefix
-    const children = await browser.bookmarks.getChildren(root.id)
-    const existing = children.find(n => !n.url && n.title === folderName)
-    return existing?.id ?? (await browser.bookmarks.create({ parentId: root.id, title: folderName })).id
+interface MirrorMovePayload {
+    folderName?: string
+    appFolderId?: string
+    folderPath?: string[]
+    folderRoot?: string
+    url?: string
+    title?: string
+    order?: string[]
+}
+
+interface LibFolderRow {
+    id: string
+    name: string
+    parent_id: string | null
+    root?: string
+    is_system_inbox?: number
+}
+
+interface FolderIdentityRow {
+    browser_folder_id: string
+    app_folder_id: string
+    app_exists: boolean
+}
+
+const MIRROR_FOLDER_TITLE = 'mf-整理'
+const SYNC_FOLDER_TITLE = 'my-favorites 同步'
+
+const browserRootIdOf = (root: string | undefined): string => (root === 'other' ? '2' : '1')
+
+async function otherBrowserRootId(): Promise<string> {
+    const tree = await browser.bookmarks.getTree().catch(() => [])
+    const top = tree[0]?.children ?? tree
+    return top.some(n => n.id === '3') ? '3' : '2'
+}
+
+interface BookmarkIdentityRow {
+    browser_bookmark_id: string
+    app_bookmark_id: string
+    app_exists: boolean
+    folder_id?: string | null
+}
+
+/** 在真实浏览器根下按完整路径找/建业务目录。优先目录身份，永不创建 mf-整理。 */
+async function ensureLibraryFolderOnBrowser(
+    path: string[],
+    root: string | undefined,
+    folders?: LibFolderRow[],
+    identities?: FolderIdentityRow[],
+): Promise<string> {
+    let parentId = browserRootIdOf(root)
+    const names = path.map(n => n.trim()).filter(Boolean)
+    if (names.length === 0) return parentId
+    let libraryParentId: string | null = null
+    for (const name of names) {
+        const libFolder = folders?.find(
+            f => f.name === name && (f.parent_id ?? null) === libraryParentId && f.is_system_inbox !== 1,
+        )
+        const children = await browser.bookmarks.getChildren(parentId)
+        const boundId = libFolder
+            ? identities?.find(i => i.app_folder_id === libFolder.id && i.app_exists)?.browser_folder_id
+            : undefined
+        const byIdentity = boundId ? children.find(n => n.id === boundId && !n.url) : undefined
+        const existing = byIdentity ?? children.find(n => !n.url && n.title === name)
+        parentId = existing?.id ?? (await browser.bookmarks.create({ parentId, title: name })).id
+        libraryParentId = libFolder?.id ?? libraryParentId
+    }
+    return parentId
+}
+
+function folderPathFromLibrary(folders: LibFolderRow[], folderId: string): { path: string[]; root: string } | undefined {
+    const byId = new Map(folders.map(f => [f.id, f]))
+    const path: string[] = []
+    let cur = byId.get(folderId)
+    const seen = new Set<string>()
+    while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id)
+        path.unshift(cur.name)
+        cur = cur.parent_id ? byId.get(cur.parent_id) : undefined
+    }
+    const row = byId.get(folderId)
+    if (!row || path.length === 0) return undefined
+    return { path, root: row.root === 'other' ? 'other' : 'bar' }
+}
+
+async function resolveMirrorDestination(
+    target: string,
+    payload: MirrorMovePayload | null,
+    folders: LibFolderRow[] | undefined,
+): Promise<string> {
+    const appFolderId = payload?.appFolderId ?? (target.startsWith('app-folder:') ? target.slice('app-folder:'.length) : undefined)
+    if (appFolderId && Array.isArray(folders)) {
+        const resolved = folderPathFromLibrary(folders, appFolderId)
+        if (resolved) {
+            const identities = await loadFolderIdentities()
+            return ensureLibraryFolderOnBrowser(resolved.path, resolved.root, folders, identities)
+        }
+    }
+    if (payload?.folderPath?.length) {
+        return ensureLibraryFolderOnBrowser(payload.folderPath, payload.folderRoot, folders)
+    }
+    const folderName = payload?.folderName ?? (target.startsWith('mf-folder:') ? target.slice('mf-folder:'.length) : '')
+    if (folderName && Array.isArray(folders)) {
+        const matched = uniqueLibraryFolderByName(folders, folderName)
+        const resolved = matched ? folderPathFromLibrary(folders, matched.id) : undefined
+        if (resolved) {
+            const identities = await loadFolderIdentities()
+            return ensureLibraryFolderOnBrowser(resolved.path, resolved.root, folders, identities)
+        }
+    }
+    throw new Error(`mirror_destination_unresolved:${folderName || target}`)
+}
+
+function uniqueLibraryFolderByName(folders: LibFolderRow[], name: string): LibFolderRow | undefined {
+    const hits = folders.filter(f => f.name === name && f.is_system_inbox !== 1)
+    return hits.length === 1 ? hits[0] : undefined
+}
+
+function libraryRootNames(folders: LibFolderRow[]): Set<string> {
+    return new Set(folders.filter(f => !f.parent_id && f.is_system_inbox !== 1).map(f => f.name))
+}
+
+async function loadLibraryFolders(): Promise<LibFolderRow[] | undefined> {
+    return api<LibFolderRow[]>('/folders').catch(() => undefined)
+}
+
+async function loadFolderIdentities(): Promise<FolderIdentityRow[]> {
+    const deviceId = await getDeviceId({ register: false })
+    const result = await api<{ identities: FolderIdentityRow[] }>(
+        `/browser/folder-identities?deviceId=${encodeURIComponent(deviceId)}`,
+        {},
+    ).catch(() => ({ identities: [] as FolderIdentityRow[] }))
+    return result.identities ?? []
+}
+
+function resolveLibraryFolderForBrowserNode(
+    node: { id: string; title?: string },
+    folders: LibFolderRow[],
+    identities: FolderIdentityRow[],
+): LibFolderRow | undefined {
+    const bound = identities.find(i => i.browser_folder_id === node.id && i.app_exists)
+    if (bound) {
+        const row = folders.find(f => f.id === bound.app_folder_id)
+        if (row) return row
+    }
+    return uniqueLibraryFolderByName(folders, (node.title ?? '').trim())
+}
+
+/** 把浏览器目录放到库内完整路径下。只合并/搬家，不删书签叶子。 */
+async function placeFolderAtLibraryPath(
+    folder: { id: string; title?: string },
+    libFolder: LibFolderRow,
+    folders: LibFolderRow[],
+): Promise<boolean> {
+    const resolved = folderPathFromLibrary(folders, libFolder.id)
+    if (!resolved || resolved.path.length === 0) return false
+    const parentPath = resolved.path.slice(0, -1)
+    const identities = await loadFolderIdentities()
+    const parentId = await ensureLibraryFolderOnBrowser(parentPath, resolved.root, folders, identities)
+    if (parentId === folder.id) return false
+    await mergeFolderInto(folder.id, parentId, (folder.title ?? libFolder.name).trim())
+    return true
 }
 
 /** 拉取并执行浏览器镜像操作（每条回执）。D81 §3-D-1：统一执行器排队（与同步引擎串行） */
@@ -210,7 +367,7 @@ async function runMirrorOpsInner(): Promise<{
         op: string
         browser_bookmark_id: string | null
         target_browser_parent_id: string | null
-        payload: { folderName?: string; url?: string; title?: string; order?: string[] } | null
+        payload: MirrorMovePayload | null
     }>
     try {
         ops = (await api<{ ops: typeof ops }>(`/browser/ops?deviceId=${encodeURIComponent(deviceId)}`, {})).ops
@@ -238,6 +395,10 @@ async function runMirrorOpsInner(): Promise<{
         }
         return { executed: 0, failed: 0, cancelled, reorderedNodes: 0 }
     }
+    let folders: LibFolderRow[] | undefined
+    if (ops.some(o => o.op === 'move')) {
+        folders = await api<LibFolderRow[]>('/folders').catch(() => undefined)
+    }
     for (const o of ops) {
         try {
             // 总开关开启时，放置/排序由同步引擎负责——旧镜像 move/reorder 操作直接终结，
@@ -251,10 +412,14 @@ async function runMirrorOpsInner(): Promise<{
                 cancelled++
                 continue
             }
-            if (o.op === 'move' && o.browser_bookmark_id && o.target_browser_parent_id?.startsWith('mf-folder:')) {
-                const folderName = o.payload?.folderName ?? o.target_browser_parent_id.slice('mf-folder:'.length)
+            const moveTarget = o.target_browser_parent_id ?? ''
+            if (
+                o.op === 'move' &&
+                o.browser_bookmark_id &&
+                (moveTarget.startsWith('app-folder:') || moveTarget.startsWith('mf-folder:'))
+            ) {
                 await withMirrorGuard(async () => {
-                    const targetParent = await ensureMirrorFolder(folderName)
+                    const targetParent = await resolveMirrorDestination(moveTarget, o.payload, folders)
                     const node = await browser.bookmarks.get(o.browser_bookmark_id!).catch(() => [])
                     if (node[0]) {
                         await browser.bookmarks.move(o.browser_bookmark_id!, { parentId: targetParent })
@@ -317,48 +482,181 @@ async function runMirrorOpsInner(): Promise<{
             }).catch(() => undefined)
         }
     }
+    await pruneEmptyMirrorFolders().catch(err => {
+        console.warn('[mirror] prune failed', err)
+        return 0
+    })
     return { executed, failed, cancelled, reorderedNodes }
 }
 
+async function moveChildren(fromId: string, toId: string): Promise<void> {
+    const children = await browser.bookmarks.getChildren(fromId).catch(() => [])
+    for (const child of children) {
+        await browser.bookmarks.move(child.id, { parentId: toId }).catch(() => undefined)
+    }
+}
+
+async function mergeFolderInto(fromId: string, toParentId: string, title: string): Promise<void> {
+    const siblings = await browser.bookmarks.getChildren(toParentId).catch(() => [])
+    const existing = siblings.find(n => !n.url && n.id !== fromId && n.title === title)
+    if (existing) {
+        await moveChildren(fromId, existing.id)
+        const leftover = await browser.bookmarks.getChildren(fromId).catch(() => [])
+        if (leftover.length === 0) await browser.bookmarks.removeTree(fromId).catch(() => undefined)
+        return
+    }
+    await browser.bookmarks.move(fromId, { parentId: toParentId }).catch(() => undefined)
+}
+
 /**
- * D45 清理：删除扩展落地点文件夹中「没有任何内容」的空壳——
- *  - mf-整理 下的空子文件夹（历史 reorder 空跑会误建）；mf-整理 根全空则连根删；
- *  - 「my-favorites 同步」空根（F1.7 反向同步旧实现先建文件夹后判断，0 条也留壳）。
- * 只删真空文件夹，真实归位/同步书签所在目录不受影响。
+ * D233 返工：永久根只认 Chromium id `0/1/2/3`。
+ * 栏上的业务目录即使叫「收藏夹」也不得拆开。处理过程目录按库路径归位，禁止摊到书签栏。
+ * 不删除书签叶子。同步开关关闭时也要跑。
  */
 export async function pruneEmptyMirrorFolders(): Promise<number> {
-    const barChildren = await browser.bookmarks.getChildren('1').catch(() => [])
     let pruned = 0
     const isEmptyFolder = async (id: string): Promise<boolean> =>
         (await browser.bookmarks.getChildren(id).catch(() => [])).length === 0
-    // D55：清理引擎误建的虚拟根名空壳（如顶层「收藏夹栏」文件夹——正常浏览器不存在此物）
-    for (const n of barChildren) {
-        if (!n.url && n.id !== '1' && n.id !== '2' && (n.title ?? '').trim() && (await isEmptyFolder(n.id))) {
-            // 与 sync walk 同口径：大小写不敏感（Edge「Favorites bar」）
-            if (isVirtualBookmarkRootTitle(n.title, 0)) {
-                await browser.bookmarks.removeTree(n.id).catch(() => undefined)
-                pruned++
-            }
-        }
-    }
-    const syncRoot = barChildren.find(n => !n.url && n.title === 'my-favorites 同步')
-    if (syncRoot && (await isEmptyFolder(syncRoot.id))) {
-        await browser.bookmarks.removeTree(syncRoot.id).catch(() => undefined)
+
+    const removeIfEmpty = async (id: string): Promise<boolean> => {
+        if (!(await isEmptyFolder(id))) return false
+        await browser.bookmarks.removeTree(id).catch(() => undefined)
         pruned++
+        return true
     }
-    const root = barChildren.find(n => !n.url && n.title === 'mf-整理')
-    if (root) {
-        const children = await browser.bookmarks.getChildren(root.id).catch(() => [])
+
+    const relocateOtherRootCopies = async (parentId: string): Promise<void> => {
+        const children = await browser.bookmarks.getChildren(parentId).catch(() => [])
+        for (const n of children) {
+            if (n.url || isBrowserPermanentFolderId(n.id) || !(n.title ?? '').trim()) continue
+            if (classifyBookmarkRoot({ title: n.title }) !== 'other') continue
+            const destRoot = await otherBrowserRootId()
+            if (n.id === destRoot) continue
+            await moveChildren(n.id, destRoot)
+            await removeIfEmpty(n.id)
+        }
+    }
+
+    const removeEmptyVirtualShells = async (parentId: string): Promise<void> => {
+        const children = await browser.bookmarks.getChildren(parentId).catch(() => [])
+        for (const n of children) {
+            if (n.url || isBrowserPermanentFolderId(n.id) || !(n.title ?? '').trim()) continue
+            if (!isVirtualBookmarkRootTitle(n.title, 0) && !isVirtualLibraryFolderName(n.title)) continue
+            await removeIfEmpty(n.id)
+        }
+    }
+
+    await relocateOtherRootCopies('1')
+    await relocateOtherRootCopies('2')
+    await removeEmptyVirtualShells('1')
+    await removeEmptyVirtualShells('2')
+
+    const barChildren = await browser.bookmarks.getChildren('1').catch(() => [])
+    const syncRoot = barChildren.find(n => !n.url && n.title === SYNC_FOLDER_TITLE)
+    if (syncRoot) await removeIfEmpty(syncRoot.id)
+
+    const folders = await loadLibraryFolders()
+    const identities = folders ? await loadFolderIdentities() : []
+    const mirrorRoot = (await browser.bookmarks.getChildren('1').catch(() => [])).find(
+        n => !n.url && n.title === MIRROR_FOLDER_TITLE,
+    )
+    if (mirrorRoot && folders) {
+        const children = await browser.bookmarks.getChildren(mirrorRoot.id).catch(() => [])
         for (const child of children) {
-            if (child.url) continue
-            if (await isEmptyFolder(child.id)) {
-                await browser.bookmarks.removeTree(child.id).catch(() => undefined)
-                pruned++
+            if (child.url) {
+                const untidy = await ensureLibraryFolderOnBrowser(['未整理'], 'bar', folders, identities)
+                await browser.bookmarks.move(child.id, { parentId: untidy }).catch(() => undefined)
+                continue
             }
+            const libFolder = resolveLibraryFolderForBrowserNode(child, folders, identities)
+            if (!libFolder) continue
+            await placeFolderAtLibraryPath(child, libFolder, folders)
         }
-        if (await isEmptyFolder(root.id)) {
-            await browser.bookmarks.removeTree(root.id).catch(() => undefined)
-        }
+        await removeIfEmpty(mirrorRoot.id)
     }
+
+    await repairFlattenedBarFolders(folders, identities)
     return pruned
+}
+
+async function loadBookmarkIdentities(): Promise<BookmarkIdentityRow[]> {
+    const deviceId = await getDeviceId({ register: false })
+    const result = await api<{ identities: BookmarkIdentityRow[] }>(
+        `/browser/identities?deviceId=${encodeURIComponent(deviceId)}`,
+        {},
+    ).catch(() => ({ identities: [] as BookmarkIdentityRow[] }))
+    return result.identities ?? []
+}
+
+function isLibraryRootFolder(folder: LibFolderRow): boolean {
+    return !folder.parent_id && folder.is_system_inbox !== 1
+}
+
+/**
+ * 把误摊到书签栏的目录收回库内完整路径。
+ * 先认目录身份；同名不再作为放弃理由。栏上不是库内根目录的文件夹，
+ * 把书签按书签身份送回各自原目录，避免同名合并后无法拆开。
+ */
+async function repairFlattenedBarFolders(
+    folders: LibFolderRow[] | undefined,
+    identities: FolderIdentityRow[],
+): Promise<void> {
+    if (!folders) return
+    const bookmarkIdentities = await loadBookmarkIdentities()
+    const bookmarkFolderByBrowserId = new Map(
+        bookmarkIdentities
+            .filter(i => i.app_exists && i.folder_id)
+            .map(i => [i.browser_bookmark_id, i.folder_id!]),
+    )
+    const rootIds = new Set(folders.filter(isLibraryRootFolder).map(f => f.id))
+    const rootNames = libraryRootNames(folders)
+
+    const dissolveBarFolder = async (folder: { id: string; title?: string }): Promise<void> => {
+        const children = await browser.bookmarks.getChildren(folder.id).catch(() => [])
+        for (const child of children) {
+            if (child.url) {
+                const folderId = bookmarkFolderByBrowserId.get(child.id)
+                const resolved = folderId ? folderPathFromLibrary(folders, folderId) : undefined
+                if (!resolved) continue
+                const dest = await ensureLibraryFolderOnBrowser(resolved.path, resolved.root, folders, identities)
+                if (dest !== folder.id) await browser.bookmarks.move(child.id, { parentId: dest }).catch(() => undefined)
+                continue
+            }
+            const libFolder = resolveLibraryFolderForBrowserNode(child, folders, identities)
+            if (libFolder) await placeFolderAtLibraryPath(child, libFolder, folders)
+        }
+        const leftover = await browser.bookmarks.getChildren(folder.id).catch(() => [])
+        if (leftover.length === 0) await browser.bookmarks.removeTree(folder.id).catch(() => undefined)
+    }
+
+    const barChildren = await browser.bookmarks.getChildren('1').catch(() => [])
+    const candidates = barChildren.filter(n => {
+        const title = (n.title ?? '').trim()
+        if (n.url || !title || isBrowserPermanentFolderId(n.id)) return false
+        if (title === MIRROR_FOLDER_TITLE || title === SYNC_FOLDER_TITLE) return false
+        if (title === INBOX_FOLDER_TITLE || title === '收纳盒') return false
+        const libFolder = resolveLibraryFolderForBrowserNode(n, folders, identities)
+        if (libFolder && rootIds.has(libFolder.id)) return false
+        if (!libFolder) {
+            const nameHits = folders.filter(f => f.name === title && f.is_system_inbox !== 1)
+            if (nameHits.length === 0) return false
+            if (rootNames.has(title) && nameHits.length === 1 && isLibraryRootFolder(nameHits[0]!)) return false
+        }
+        return true
+    })
+    candidates.sort((a, b) => {
+        const depth = (node: { id: string; title?: string }) => {
+            const lib = resolveLibraryFolderForBrowserNode(node, folders, identities)
+            return lib ? (folderPathFromLibrary(folders, lib.id)?.path.length ?? 99) : 99
+        }
+        return depth(b) - depth(a)
+    })
+    for (const child of candidates) {
+        const libFolder = resolveLibraryFolderForBrowserNode(child, folders, identities)
+        if (libFolder?.parent_id) {
+            await placeFolderAtLibraryPath(child, libFolder, folders)
+            continue
+        }
+        await dissolveBarFolder(child)
+    }
 }

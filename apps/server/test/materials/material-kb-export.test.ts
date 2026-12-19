@@ -168,7 +168,7 @@ describe('D167 查看访问：Cookie 凭证 + 稳定文档 URL', () => {
         expect(html).toContain('&lt;b&gt;加粗&lt;/b&gt;')
         expect(html).not.toContain('<b>加粗')
         // D164 补：CSP meta 引号必须闭合（引号丢失会吞掉 <style> → 样式全丢，用户实测回归锁）
-        expect(html).toContain('img-src https: data:">')
+        expect(html).toContain("img-src 'self' https: data:\">")
 
         // 无 Cookie / 篡改 Cookie → 403 人话提示页（含回资料库入口）
         const noCookie = await env.app.request(link.url)
@@ -255,6 +255,56 @@ describe('D162 正文提纯（AI 清洗，查看时触发、视觉可见）', ()
         return decode(new Uint8Array(await (await env.app.request(url)).arrayBuffer()))
     }
 
+    it('按存量原文重排，模型只能选原图，重试失败可继续读旧版', async () => {
+        let fail = false
+        let calls = 0
+        const llm = makeCleanLlm()
+        const chat = llm.chat.bind(llm)
+        llm.chat = async (messages, opts) => {
+            if (!messages[0]?.content.includes('正文提纯助手')) return chat(messages, opts)
+            calls++
+            if (fail) throw Error('测试模型离线')
+            const source = JSON.parse(messages.at(-1)!.content)
+            expect(source.article).toContain('〔配图1〕')
+            expect(source.article).not.toContain('images.example.org')
+            expect(messages[0]?.content).toContain('为各部分选择适合的结构')
+            return '## 安装步骤\n\n### 准备\n\n1. 核对配置\n\n〔配图1〕\n\n2. 保存配置\n\n### 校验\n\n' +
+                longText + '\n\n〔配图2〕'
+        }
+        const previous = env
+        env = makeEnv(llm, true)
+        try {
+            const chart = '![步骤截图](https://images.example.org/setup.png)'
+            const raw = longText + '\n' + chart + '\n推广区域\n![banner](https://images.example.org/banner.png)'
+            const item = await seedMaterial({ title: '虚构安装教程', url: 'https://example.org/setup', text: raw })
+            env.store.setContentCleanText(item.id, '已有的阅读版')
+            const link = await env.app.request(`/api/v1/materials/${item.materialId}/view-link`)
+            const cookie = link.headers.get('set-cookie')!.split(';')[0]!
+            const { url } = await link.json() as { url: string }
+            const post = () => env.app.request(`/api/v1/materials/${item.materialId}/reformat`, { method: 'POST' })
+            expect((await post()).status).toBe(202)
+            const html = await waitCleaned(url, cookie)
+            expect(html).toContain('<summary>文章目录</summary>')
+            expect(html).toContain('<a href="#kb-section-2">准备</a>')
+            expect(html).toContain('<h3 id="kb-section-2">准备</h3>')
+            expect(html).toContain('<ol start="2"><li>保存配置</li>')
+            expect(html).toContain('<figure>')
+            expect(html).toContain('其他原文图片（1）')
+            expect(html).not.toContain('<img src="https://images.example.org/banner')
+            const saved = env.store.getCache(item.id)
+            expect(saved?.l2_text).toBe(raw)
+            expect(saved?.l2_clean_text).toContain(chart)
+            fail = true
+            await post()
+            expect(await waitCleaned(url, cookie)).toContain('以下保留上次阅读版')
+            expect(env.store.getCache(item.id)?.l2_clean_text).toBe(saved?.l2_clean_text)
+            expect(calls).toBe(2)
+        } finally {
+            env.cleanup()
+            env = previous
+        }
+    })
+
     it('查看触发提纯：首开等待页（视觉可见）→ 提纯完成后同链接变为干净版；导出优先提纯版', async () => {
         env = makeEnv(makeCleanLlm(), true)
         const seeded = await seedMaterial({ title: '噪声文档', url: 'https://noise.example.com/a', text: '导航 首页 菜单 登录 正文核心内容第一段 侧栏 广告 页脚 版权声明 正文核心内容第二段。' })
@@ -268,7 +318,7 @@ describe('D162 正文提纯（AI 清洗，查看时触发、视觉可见）', ()
         const setCookie = linkRes.headers.get('set-cookie') ?? ''
         const cookie = setCookie.split(';')[0]!
         const html = await waitCleaned(link.url, cookie)
-        expect(html).toContain('<h2>接口说明</h2>')
+        expect(html).toContain('<h2 id="kb-section-1">接口说明</h2>')
         expect(html).toContain('<strong>发起商家转账接口。</strong>')
         expect(html).toContain('<table>')
         expect(html).toContain('<ul><li>批次受理成功后，无需出资确认的明细单预计在1小时内处理完成。</li>')

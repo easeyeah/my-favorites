@@ -34,6 +34,7 @@ import {
     startFolderSynonymPatrol,
     startSnapshotTextIndex,
     startAnalyticsJob,
+    startBaseUrlReportSweep,
 } from './jobs/scheduler'
 import { LinkCheckTaskService } from './services/maintenance/links-task'
 import { backfillMaterials, sweepOrphanCovers, makeCoverExistsAnywhere } from './services/materials/materials'
@@ -209,6 +210,10 @@ startAnalyticsJob(store, registry, {
     instanceId: runtimeDeployment.instanceId,
     dataDir,
 }) // D213/D217：日汇总；云端再推运营聚合
+startBaseUrlReportSweep(store, pipeline, registry, {
+    cloud: runtimeDeployment.kind === 'cloud',
+    ops: runtimeDeployment.ops,
+}) // D245：云端基础网址补扫
 // D127：每日全实例备份（VACUUM INTO + gzip + integrity_check + 7 天轮转），启动补跑
 startBackupJob({ dataDir, userIds: () => registry.listUserIds(), dbFor: uid => userDbs.dbFor(uid) })
 

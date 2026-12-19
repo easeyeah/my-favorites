@@ -269,7 +269,7 @@ describe('D61 资料库：识别入库与读取面', () => {
         env.store.upsertCache({
             bookmarkId: bm.id,
             l1Summary: '分面统计演示。',
-            l1Tags: ['前端', 'react'],
+            l1Tags: ['前端', 'react', 'tag_only%225'],
             keywords: [],
             fetchedVia: 'extension_capture',
         })
@@ -288,6 +288,9 @@ describe('D61 资料库：识别入库与读取面', () => {
         expect(facets.categories).toContainEqual({ category: '技术开发/前端', count: 1 })
         expect(facets.tags).toContainEqual({ tag: 'react', count: 1 })
         expect(facets.tags).toContainEqual({ tag: '前端', count: 1 })
+
+        const byTagText = await json(await env.app.request('/api/v1/materials?q=TAG_ONLY%25225')) as { items: { id: string }[] }
+        expect(byTagText.items.map(r => r.id)).toEqual([mat.id])
 
         // 子树筛选：点一级「技术开发」命中其子树（前缀匹配）
         const byTop = (await json(await env.app.request('/api/v1/materials?category=技术开发'))) as {

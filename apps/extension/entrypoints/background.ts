@@ -13,7 +13,7 @@ import { api, fetchWeeklyReport, getConfig, getServerNotifyStyle, saveConfig, se
 import { clearExtensionAnalyticsQueue, invalidateExtensionAnalyticsConsent } from '../src/lib/analytics'
 import type { BookmarkDto, ExtensionConfig, SuggestDto } from '../src/lib/api'
 import { decidePrivacy } from '../src/lib/privacy'
-import { drainQueue, pendingOpsCount, enqueueOp, getDeviceId, isMirrorMove, runMirrorOps } from '../src/lib/device'
+import { drainQueue, pendingOpsCount, enqueueOp, getDeviceId, isMirrorMove, pruneEmptyMirrorFolders, runMirrorOps } from '../src/lib/device'
 import {
     getSyncInfo,
     markSyncError,
@@ -34,6 +34,8 @@ import {
     type ConnectionIdentity,
 } from '../src/lib/browser-write-pause'
 import { createSuggestCache, SUGGEST_CACHE_KEY, type SuggestCacheStore } from '../src/lib/suggest-cache'
+import { beginOnboarding, continueOnboarding, markOnboardingComplete, promptOnboardingIfNeeded } from '../src/lib/onboarding'
+import { beginFirstImport, firstImportStatus, previewFirstImport } from '../src/lib/first-import'
 
 const MENU_SAVE_ID = 'mf-save'
 const MENU_INBOX_ID = 'mf-save-inbox'
@@ -655,6 +657,13 @@ export default defineBackground((): void => {
             })
             return { ok: true }
         }
+        if (action === 'import-preview') return previewFirstImport()
+        if (action === 'import-start') return beginFirstImport()
+        if (action === 'import-status') return firstImportStatus()
+        if (action === 'onboarding-done') {
+            await markOnboardingComplete()
+            return { ok: true }
+        }
         if (action === 'status') {
             const node = cfg.inboxExtId ? (await browser.bookmarks.get(cfg.inboxExtId).catch(() => []))[0] : null
             const { mfInboxLastError, mfInboxSetupError } = await browser.storage.local.get([
@@ -727,17 +736,19 @@ export default defineBackground((): void => {
             const { syncPrivacyRules } = await import('../src/lib/privacy')
             await syncPrivacyRules()
         })()
-        // 原型 01：安装引导（每设备一次；Aha 流程 = 导入 → 快整理 → 使用引导）
+        // 原型 01：安装引导。完成前不写完成标记，关掉欢迎页后仍会继续提示。
         if (details.reason === 'install') {
             void (async () => {
-                const { onboarded } = await browser.storage.local.get(['onboarded'])
-                if (!onboarded) {
-                    await browser.storage.local.set({ onboarded: true })
-                    void browser.tabs.create({ url: 'welcome.html' })
-                }
+                await beginOnboarding()
+                await promptOnboardingIfNeeded(true)
             })()
         }
     })
+
+    browser.runtime.onStartup.addListener(() => {
+        void promptOnboardingIfNeeded(true)
+    })
+    void promptOnboardingIfNeeded(false)
 
     // 原型 02：Ctrl+Shift+S / Cmd+Shift+S 快速收藏
     browser.commands?.onCommand.addListener(command => {
@@ -931,6 +942,9 @@ export default defineBackground((): void => {
             void flushInbox() // D72：SW 启动期活跃，直接 flush（原 setTimeout(0) 同样不可靠）
         }
         await runMirrorOps()
+        await pruneEmptyMirrorFolders().catch(err => {
+            console.warn('[mirror] prune failed', err)
+        }) // D233：同步关闭时也要清理残留，且不得把子目录摊到书签栏
         void maybeSweepInbox() // 启动即补扫一遍（含上次 SW 被杀时卡 pending 的条目）
         // D46/D50：开关开着但告警/SSE 循环丢了（SW 重启、浏览器重启）→ 补挂 + 重连 + 延迟补一轮
         const { favoritesSync } = await getConfig()
@@ -954,6 +968,9 @@ export default defineBackground((): void => {
                     // 弹窗在标签切换时销毁，创建和导航必须由后台连续完成。
                     await openAdminPage(msg.sync ? 'settings/browser' : 'overview')
                     sendResponse({ok:true})
+                } else if (msg.type === 'open-welcome') {
+                    await continueOnboarding()
+                    sendResponse({ ok: true })
                 } else if (msg.type === 'save-current') {
                     const tab = (await browser.tabs.query({ active: true, currentWindow: true }))[0]
                     // 原型 02 变体 A：popup 指定目录 + 备注 + 快照开关

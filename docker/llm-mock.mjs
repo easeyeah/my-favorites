@@ -61,7 +61,11 @@ const server = http.createServer((req, res) => {
             // D162 正文提纯（纯文本输出，非 JSON）：确定性伪提纯——剔除常见噪音行 + 自标注演示字样
             const isClean = messages.some(m => String(m.content).includes('正文提纯助手'))
             if (isClean) {
-                const raw = messages.find(m => m.role === 'user')?.content ?? ''
+                const input = messages.findLast(m => m.role === 'user')?.content ?? ''
+                let raw = Array.isArray(input) ? input[0]?.text ?? '' : input
+                if (raw.startsWith('{"article":')) {
+                    try { raw = JSON.parse(raw).article ?? raw } catch { /* ordinary source text */ }
+                }
                 console.log(`[llm-mock] clean request: system=${messages.find(m => m.role === 'system')?.content.slice(0, 20)} userLen=${raw.length}`)
                 const noise = /(首页|登录|注册|版权|©|copyright|导航|菜单|页脚|搜索|关注|扫码|订阅|广告|跳转|返回顶部|分享到|复制给 LLM|问 AI|安装 Skill|文档是否有帮助|Powered By)/i
                 // 句级过滤（真实提取常是单行巨段）：按句读切分，丢噪音句与超短句，其余按段重组

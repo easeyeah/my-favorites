@@ -155,7 +155,7 @@ export function AuditCard({
                     onPageChange={setPage}
                 />
             )}
-            <p className="text-muted-foreground mt-2 text-[11px]">
+            <p className="settings-help mt-2">
                 {scope === 'personal'
                     ? '仅显示当前账号的安全与数据记录；旧记录与匿名失败不归入个人记录。各日志库保留最近 1000 条，不记录密码或令牌内容。'
                     : '实例审计含实例管理与受限审计（无法可靠归属的旧记录、匿名失败）；不含其他用户的个人记录。'}

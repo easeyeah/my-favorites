@@ -32,6 +32,7 @@ async function apply(mutations: unknown[], deviceId = DEV) {
             appBookmarkId?: string
             appFolderId?: string
             status: string
+            error?: string
             current?: { id: string; title: string; content_revision?: number }
         }>
         cursor: number
@@ -68,6 +69,27 @@ describe('D81 §3-A 目录身份与树结构同步', () => {
         expect(r2.results[0]?.status).toBe('bound')
         expect(r2.results[0]?.appFolderId).toBe(fid)
         expect(env.store.listFolders().filter(f => f.name === '空目录').length).toBe(1)
+    })
+
+    it('D233：永久根 id 3 / 根级「移动收藏夹」不得入库或绑定身份', async () => {
+        env = makeEnv()
+        const byId = await apply([
+            { kind: 'folder.create', name: '移动收藏夹', browserFolderId: '3', parentBrowserFolderId: '0', root: 'other' },
+        ])
+        expect(byId.results[0]?.status).toBe('skipped')
+        expect(byId.results[0]?.error).toBe('virtual_root')
+        const byName = await apply([
+            { kind: 'folder.create', name: '移动收藏夹', browserFolderId: 'bf-mobile', parentBrowserFolderId: '2', root: 'other' },
+        ])
+        expect(byName.results[0]?.status).toBe('skipped')
+        expect(env.store.listFolders().some(f => f.name === '移动收藏夹')).toBe(false)
+        expect(env.store.findAppFolderId(DEV, '3')).toBeUndefined()
+        const created = await env.app.request('/api/v1/folders', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: '移动收藏夹' }),
+        })
+        expect(created.status).toBe(400)
     })
 
     it('folder.move reparent：按浏览器身份解析被移目录与目标父；成环/缺父拒绝', async () => {

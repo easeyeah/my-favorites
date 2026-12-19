@@ -48,7 +48,6 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
     Btn,
     EmptyState,
@@ -65,6 +64,7 @@ import {
 import { CheckupSection, DupSection, HistorySection, HistoryTrigger, OrganizeAllButton } from '@/components/TidyPanel'
 import { OrganizeTaskDialog, OrganizeTaskEntry, type OrganizeTaskTarget } from '@/components/OrganizeTaskDialog'
 import { OrganizePreview } from '@/components/OrganizePreview'
+import { ReclassifyDialog } from '@/components/ReclassifyDialog'
 import { useRoute, useShell } from '@/components/layout'
 import { subscribeMockTask, subscribeTasks, useServerChanges } from '@/lib/events'
 import { useLiveRefresh } from '@/lib/live-refresh'
@@ -197,6 +197,7 @@ export function Library() {
     const searching = searchTerm !== ''
     // D108：「失效」页实时摘要（数字与列表同口径）——头部计数 / 分组计数 / 空态文案都取自它
     const [invalidSummary, setInvalidSummary] = useState<LinkSummary | null>(null)
+    const [linkCheckActive, setLinkCheckActive] = useState(false)
     const [pendingDelete, setPendingDelete] = useState<Bookmark | null>(null)
     // ---- 多选批量（框选 / 复选框 / 目录多选）----
     const [checked, setChecked] = useState<Set<string>>(new Set())
@@ -494,19 +495,6 @@ export function Library() {
 
     // ---- 目录树多选（Ctrl/Cmd 切换、Shift 区间）----
     const flatFolderIds = useMemo(() => tree.filter(f => f.is_system_inbox !== 1).map(f => f.id), [tree])
-    // 扁平目录列表（含完整路径，批量移动下拉用）
-    const flatFolders = useMemo(() => {
-        const byId = new Map(tree.map(f => [f.id, f]))
-        return tree.map(f => {
-            const parts = [f.is_system_inbox === 1 ? inboxLabel(f.name) : f.name]
-            let p = f.parent_id ? byId.get(f.parent_id) : undefined
-            while (p) {
-                parts.unshift(p.is_system_inbox === 1 ? inboxLabel(p.name) : p.name)
-                p = p.parent_id ? byId.get(p.parent_id) : undefined
-            }
-            return { id: f.id, path: parts.join(' / ') }
-        })
-    }, [tree])
     const applyMulti = (cur: Set<string>) => {
         if (cur.size <= 1) {
             setMultiFolders(new Set())
@@ -688,6 +676,15 @@ export function Library() {
                 setBatchMoveOpen(true)
             },
         },
+        ...(modules.ai && b.status !== 'archived'
+            ? [
+                  {
+                      label: 'AI 重新归类',
+                      icon: <Sparkles className="size-3.5" />,
+                      run: () => startSelectionOrganize([b.id]),
+                  },
+              ]
+            : []),
         {
             label: b.pinned === 1 ? '取消置顶' : '置顶',
             icon: <Sparkles className="size-3.5" />,
@@ -933,6 +930,47 @@ export function Library() {
     const startPreviewLibrary = () => {
         setOrganizeTarget({ mode: 'start', scope: 'library', requestId: crypto.randomUUID(), preview: true })
     }
+    /** D230：对点名的书签重新归类；先出建议，确认后才改库 */
+    const startSelectionOrganize = (bookmarkIds: string[]) => {
+        if (!modules.ai) {
+            toast.info('请先在能力页启用 AI，才能重新归类书签')
+            return
+        }
+        if (activeTaskId) {
+            openTaskSurface(activeTaskId)
+            return
+        }
+        const ids = [...new Set(bookmarkIds.filter(Boolean))]
+        if (ids.length === 0) {
+            toast.info('请先选择要重新归类的书签')
+            return
+        }
+        void fetchers
+            .organizeTaskCreate(cfg, { scope: 'selection', bookmarkIds: ids }, crypto.randomUUID(), { preview: true })
+            .then(r => openTaskSurface(r.task.id, r.task))
+            .catch(e => toast.err(e instanceof Error ? e.message : String(e)))
+    }
+    const restartOrganize = (task: { scope: string; id: string; folder_id: string; folder_name: string }) => {
+        if (task.scope === 'library') {
+            startLibraryOrganize()
+            return
+        }
+        if (task.scope === 'selection') {
+            void fetchers
+                .organizeTaskItems(cfg, task.id, { limit: 10_000 })
+                .then(page => {
+                    const ids = page.items.map(item => item.bookmark_id)
+                    if (ids.length === 0) {
+                        toast.err('这次重新归类的明细已过期，请重新选择书签')
+                        return
+                    }
+                    startSelectionOrganize(ids)
+                })
+                .catch(() => toast.err('无法读取上次选择的书签，请重新选择'))
+            return
+        }
+        startOrganize(task.folder_id, task.folder_name)
+    }
     /** D125：预览里调整顶层大类数量 → 用新数量重新预览（主题走缓存，只重跑合并+大类+映射） */
     const repreviewLibrary = (categoryCount: number) => {
         setOrganizeTarget({
@@ -955,6 +993,7 @@ export function Library() {
     }
     /** 地址即状态：进行中的预览任务 id 写在地址里，刷新回到同一份预览（§3.8） */
     const previewTaskId = useRoute().params.get('preview') ?? ''
+    const reclassifyTaskId = useRoute().params.get('reclassify') ?? ''
     /** 待评估预览（树底状态行 / 入口合并指向 / 直接整理误触确认的数据源）；不同范围可并存，树底只露最近一份 */
     const [organizeReviews, setOrganizeReviews] = useState<OrganizeTask[]>([])
     const [confirmDirect, setConfirmDirect] = useState<'folder' | 'library' | null>(null)
@@ -973,8 +1012,58 @@ export function Library() {
         organizeReviews.find(t => t.scope === 'folder' && t.folder_id === folderId) ?? null
     const reviewLibrary = organizeReviews.find(t => t.scope === 'library') ?? null
     const latestReview = organizeReviews[0] ?? null
-    const openPreview = (taskId: string) => go('bookmarks', { preview: taskId })
+    const openTaskSurface = (taskId: string, known?: OrganizeTask) => {
+        const route = (task: OrganizeTask) => {
+            if (task.scope === 'selection') {
+                go('bookmarks', { reclassify: task.id })
+                return
+            }
+            if (task.status === 'review') {
+                go('bookmarks', { preview: task.id })
+                return
+            }
+            setOrganizeTarget({ mode: 'task', taskId: task.id })
+        }
+        if (known) {
+            route(known)
+            return
+        }
+        const review = organizeReviews.find(t => t.id === taskId)
+        if (review) {
+            route(review)
+            return
+        }
+        void fetchers
+            .organizeTask(cfg, taskId)
+            .then(r => route(r.task))
+            .catch(e => toast.err(e instanceof Error ? e.message : String(e)))
+    }
+    const openPreview = (taskId: string) => openTaskSurface(taskId)
     const exitPreview = () => go('bookmarks')
+    const closeReclassify = () => go('bookmarks')
+    const [previewGate, setPreviewGate] = useState<'idle' | 'checking' | 'ok'>('idle')
+    useEffect(() => {
+        if (!previewTaskId) {
+            setPreviewGate('idle')
+            return
+        }
+        const controller = new AbortController()
+        setPreviewGate('checking')
+        fetchers
+            .organizeTask(cfg, previewTaskId, controller.signal)
+            .then(r => {
+                if (controller.signal.aborted) return
+                if (r.task.scope === 'selection') {
+                    go('bookmarks', { reclassify: previewTaskId })
+                    return
+                }
+                setPreviewGate('ok')
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) setPreviewGate('ok')
+            })
+        return () => controller.abort()
+    }, [cfg, previewTaskId, go])
     const activeOrganize = activeTaskId !== null || organizeTarget?.mode === 'start'
     const clearActiveTask = useCallback(() => setActiveTaskId(null), [])
 
@@ -1293,7 +1382,7 @@ export function Library() {
                 disabled: processing,
                 run: () =>
                     activeTaskId
-                        ? setOrganizeTarget({ mode: 'task', taskId: activeTaskId })
+                        ? openTaskSurface(activeTaskId)
                         : startOrganize(folder.id, folder.name),
             },
             {
@@ -1428,6 +1517,9 @@ export function Library() {
         openDetail,
         archiveBookmark,
         convertMaterial,
+        reclassifyBookmark: modules.ai
+            ? (b: Bookmark) => startSelectionOrganize([b.id])
+            : undefined,
         patch,
         openSnapshot,
         folderPath,
@@ -1450,7 +1542,7 @@ export function Library() {
         checked,
         batchTarget,
         setBatchTarget,
-        flatFolders,
+        tree,
         batchPatch,
         batchDelete,
     }
@@ -1459,6 +1551,13 @@ export function Library() {
     // 整理预览模式（§3.4）：替换书签库的表头和正文（左树 + 右列表），顶部导航不变；
     // 刷新回到同一份预览（地址参数）；退出（Esc 同义）回正常视图，预览保留为待评估
     if (previewTaskId) {
+        if (previewGate !== 'ok') {
+            return (
+                <PageScroll data-page="library-preview">
+                    <p className="text-muted-foreground py-8 text-center text-[13px]">正在打开整理方案…</p>
+                </PageScroll>
+            )
+        }
         return (
             <PageScroll data-page="library-preview">
                 <OrganizePreview
@@ -1493,11 +1592,7 @@ export function Library() {
                         setOrganizeTarget(null)
                         activateHistory()
                     }}
-                    onRestart={task =>
-                        task.scope === 'library'
-                            ? startLibraryOrganize()
-                            : startOrganize(task.folder_id, task.folder_name)
-                    }
+                    onRestart={restartOrganize}
                     onEnterPreview={taskId => {
                         setOrganizeTarget(null)
                         openPreview(taskId)
@@ -1549,16 +1644,24 @@ export function Library() {
                 refreshError={refreshError}
                 onRetryRefresh={retryRefresh}
                 hasOrganizable={organizable !== null}
+                libraryOrganizable={
+                    selected === 'all' && !searching && !historyActive && !synonymActive
+                }
                 aiEnabled={modules.ai}
                 activeTaskId={activeTaskId}
                 reviewActive={organizable ? Boolean(reviewFolder(organizable.id)) : false}
+                libraryReviewActive={Boolean(reviewLibrary)}
                 confirmDirect={confirmDirect === 'folder'}
+                confirmLibraryDirect={confirmDirect === 'library'}
                 processing={processing}
                 organizableId={organizable?.id ?? null}
                 organizableCount={organizable?.totalCount ?? 0}
                 onOpenPreview={() => organizable && openPreview(reviewFolder(organizable.id)!.id)}
                 onStartPreview={() => organizable && startPreviewOrganize(organizable.id, organizable.name)}
-                onOpenTask={() => setOrganizeTarget({ mode: 'task', taskId: activeTaskId! })}
+                onOpenLibraryPreview={() => reviewLibrary && openPreview(reviewLibrary.id)}
+                onStartLibraryPreview={startPreviewLibrary}
+                onStartLibraryOrganize={startLibraryOrganizeConfirmed}
+                onOpenTask={() => activeTaskId && openTaskSurface(activeTaskId)}
                 onStartOrganize={() => {
                     if (!organizable) return
                     if (reviewFolder(organizable.id) && confirmDirect !== 'folder') {
@@ -1589,6 +1692,14 @@ export function Library() {
                     setBatchTarget('')
                     setBatchMoveOpen(true)
                 }}
+                onBatchReclassify={
+                    modules.ai
+                        ? () =>
+                              void runBatch(async ids => {
+                                  startSelectionOrganize(ids)
+                              })
+                        : undefined
+                }
                 onBatchArchive={() => void batchPatch({ status: 'archived' }, n => `已归档 ${n} 条（软归档可恢复）`)}
                 onBatchDelete={() => setBatchDeleteOpen(true)}
                 onStatusChange={value => {
@@ -1660,7 +1771,7 @@ export function Library() {
                             className={cn(
                                 'mb-0.5 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors',
                                 selected === 'all' && !searching
-                                    ? 'bg-accent font-medium'
+                                    ? 'bg-accent font-semibold'
                                     : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
                             )}
                             onClick={() => selectFolder('all')}
@@ -1673,7 +1784,7 @@ export function Library() {
                                 className={cn(
                                     'mb-1 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors',
                                     'text-primary hover:bg-primary/5',
-                                    selected === inboxNode.id && !searching && 'bg-primary/10 font-medium',
+                                    selected === inboxNode.id && !searching && 'bg-primary/10 font-semibold',
                                 )}
                                 onClick={() => selectFolder(inboxNode.id)}
                                 onContextMenu={e => {
@@ -1738,7 +1849,7 @@ export function Library() {
                             <button
                                 className={cn(
                                     'text-muted-foreground hover:bg-accent/50 hover:text-foreground flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors',
-                                    synonymActive && 'bg-accent/60 font-medium text-foreground',
+                                    synonymActive && 'bg-accent/60 font-semibold text-foreground',
                                 )}
                                 data-synonym-trigger
                                 onClick={activateSynonym}
@@ -1756,11 +1867,13 @@ export function Library() {
                                           label:
                                               latestReview.scope === 'library'
                                                   ? '全部书签'
-                                                  : `「${latestReview.folder_name}」`,
+                                                  : latestReview.scope === 'selection'
+                                                    ? latestReview.folder_name
+                                                    : `「${latestReview.folder_name}」`,
                                       }
                                     : null
                             }
-                            onView={() => activeTaskId && setOrganizeTarget({ mode: 'task', taskId: activeTaskId })}
+                            onView={() => activeTaskId && openTaskSurface(activeTaskId)}
                             onOpenPreview={openPreview}
                             onList={() => setOrganizeTarget({ mode: 'list' })}
                             onChanged={onOrganizeChanged}
@@ -1873,8 +1986,9 @@ export function Library() {
                                     scopeFolderName={tree.find(f => f.id === selected)?.name ?? '所选目录'}
                                     // D108：摘要数字取实时、与列表同口径——回传给本页做头部计数 / 分组计数 / 空态文案
                                     onSummary={setInvalidSummary}
+                                    onActive={setLinkCheckActive}
                                     onChecked={() => {
-                                        void loadPage()
+                                        void loadPage(undefined, { beforeApply: () => undefined })
                                         reloadFindings()
                                     }}
                                 />
@@ -1887,7 +2001,7 @@ export function Library() {
                                 <div className="py-6 text-center">
                                     <p className="text-sm text-red-600">列表加载失败：{listError}</p>
                                     <p className="text-muted-foreground mt-1 text-xs">
-                                        数据仍安全存放在服务端——这通常是网络或服务端临时问题
+                                        书签还在，请稍后重试
                                     </p>
                                     <Button
                                         size="xs"
@@ -1908,7 +2022,9 @@ export function Library() {
                                             searching
                                                 ? '没有找到匹配的书签'
                                                 : statusFilter === 'dead'
-                                                  ? '没有失效链接'
+                                                  ? linkCheckActive
+                                                      ? '正在检测'
+                                                      : '没有失效链接'
                                                   : inboxView
                                                     ? '收纳盒是空的'
                                                     : '这里还没有书签'
@@ -1917,9 +2033,13 @@ export function Library() {
                                             searching
                                                 ? '换个关键词试试，或检查一下目录 / 状态筛选'
                                                 : statusFilter === 'dead'
-                                                  ? invalidSummary?.lastCheck
-                                                      ? `最近一次检测 ${fmtDate(invalidSummary.lastCheck.at)}，共检 ${invalidSummary.lastCheck.checked} 条——当前没有失效或疑似的书签`
-                                                      : '还没检测过——点上方「检测」跑一遍'
+                                                  ? linkCheckActive
+                                                      ? '已发现的失效会列在这里'
+                                                      : (invalidSummary?.scopeChecked ?? Boolean(invalidSummary?.lastCheck))
+                                                        ? invalidSummary?.lastCheck
+                                                            ? `最近一次检测 ${fmtDate(invalidSummary.lastCheck.at)}，共检 ${invalidSummary.lastCheck.checked} 条——当前没有失效或疑似的书签`
+                                                            : '当前没有失效或疑似的书签'
+                                                        : '还没检测过——点上方「检测」跑一遍'
                                                   : inboxView
                                                     ? '丢进来的增量已全部自动归位——最近的归位记录见下方，可随时撤销'
                                                     : '点右上角「添加书签」，或在浏览器里随手收藏'
@@ -2061,6 +2181,18 @@ export function Library() {
             />
 
             {/* D92 目录整理任务：进度/结果/停止/继续/撤销；关闭即收起，任务继续 */}
+            <ReclassifyDialog
+                cfg={cfg}
+                taskId={reclassifyTaskId || null}
+                onClose={closeReclassify}
+                onChanged={() => {
+                    onOrganizeChanged()
+                    loadOrganizeReviews()
+                    loadTree()
+                    void loadPage()
+                }}
+            />
+
             <OrganizeTaskDialog
                 target={organizeTarget}
                 onOpenChange={setOrganizeTarget}
@@ -2078,9 +2210,7 @@ export function Library() {
                     setOrganizeTarget(null)
                     activateHistory()
                 }}
-                onRestart={task =>
-                    task.scope === 'library' ? startLibraryOrganize() : startOrganize(task.folder_id, task.folder_name)
-                }
+                onRestart={restartOrganize}
                 onEnterPreview={taskId => {
                     // 预览任务规划完成：对话框移交预览模式（§3.3）；从整理记录打开待评估同样走这里
                     setOrganizeTarget(null)

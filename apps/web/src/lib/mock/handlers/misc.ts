@@ -1,3 +1,4 @@
+import { mockDeploymentView } from '../../mock-mode'
 import type { HealthReport, Stats } from '../../api'
 import { type DemoBookmark, d, demoFavicon, db, nid, type MockCtx } from '../db'
 import { dupSuggestions } from '../helpers'
@@ -51,10 +52,13 @@ export function handleMisc(method: string, path: string, seg: string[], ctx: Moc
         const marks = db.bookmarks.length
         const sqliteMb = +(0.4 + marks * 0.02).toFixed(1)
         const snapshotsMb = +(db.bookmarks.filter(b => b.status !== 'archived').length * 0.35).toFixed(1)
+        if (mockDeploymentView() !== 'selfhosted')
+            return { scope: 'account', snapshotBytes: Math.round(snapshotsMb * 1_000_000),
+                snapshotsMb, totalMb: snapshotsMb, sqliteMb: 0, iconsMb: 0, backupsMb: 0 }
         const iconsMb = +(marks * 0.015).toFixed(2)
         const backupsMb = 12.5
         const totalMb = +(sqliteMb + snapshotsMb + iconsMb + backupsMb).toFixed(1)
-        return { sqliteMb, snapshotsMb, iconsMb, backupsMb, totalMb }
+        return { scope: 'instance', sqliteMb, snapshotsMb, iconsMb, backupsMb, totalMb }
     }
 
     if (method === 'GET' && path === '/snapshots' && ctx.query.get('bookmarkId')) {

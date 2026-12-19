@@ -1,4 +1,4 @@
-import { isMock, MOCK_SERVER_INFO } from '../mock'
+import { isMock, mockServerInfo } from '../mock'
 import { rememberCapabilitiesHealth } from '../capabilities'
 import { ApiError, api, apiUrl } from './client'
 import type { AdminConfig, AuthIdentity, HealthInfo } from './types'
@@ -22,6 +22,7 @@ async function rootPost<T>(
     }
     const res = await fetch(apiUrl(cfg, path), {
         method: 'POST',
+        redirect: 'error',
         signal: AbortSignal.timeout(15_000),
         headers: { 'content-type': 'application/json', ...extraHeaders },
         body: JSON.stringify(body),
@@ -36,13 +37,16 @@ async function rootPost<T>(
 }
 
 export async function probeHealth(serverUrl: string): Promise<HealthInfo | null> {
-    if (isMock()) return MOCK_SERVER_INFO
+    if (isMock()) return mockServerInfo()
     try {
         const res = await fetch(`${serverUrl.replace(/\/$/, '')}/healthz`, {
             signal: AbortSignal.timeout(5000),
+            redirect: 'error',
+            cache: 'no-store',
         })
         if (!res.ok) return null
         const info = (await res.json()) as HealthInfo
+        if (info?.ok !== true) return null
         rememberCapabilitiesHealth(serverUrl, info)
         return info
     } catch {

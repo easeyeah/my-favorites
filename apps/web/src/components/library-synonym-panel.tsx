@@ -159,7 +159,7 @@ export function SynonymPanel({
                         const samples = dir ? evidence?.sampleA : evidence?.sampleB
                         const otherSamples = dir ? evidence?.sampleB : evidence?.sampleA
                         return (
-                            <div key={s.id} className="data-row rounded-xl bg-muted/50 p-3">
+                            <div key={s.id} className="data-row library-row rounded-xl p-3">
                                 <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
                                     <span className="font-medium">{fromName}</span>
                                     <span className="text-muted-foreground tabular text-[11px]">({fromCount})</span>

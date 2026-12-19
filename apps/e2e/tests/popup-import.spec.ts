@@ -44,7 +44,7 @@ test.afterAll(async () => {
     } catch {}
 })
 
-test('D204 引导保留导入，弹窗不含密码表单，清单移除选项入口', async () => {
+test('D204 未连接引导先连接，弹窗不含密码表单，清单移除选项入口', async () => {
     let sw = context.serviceWorkers().find(w => w.url().startsWith('chrome-extension://'))
     for (let i = 0; i < 120 && !sw; i++) {
         await new Promise(r => setTimeout(r, 500))
@@ -55,7 +55,9 @@ test('D204 引导保留导入，弹窗不含密码表单，清单移除选项入
     await page.goto(`chrome-extension://${extId}/welcome.html`)
     await page.waitForLoadState()
     await page.waitForTimeout(400)
-    await expect(page.getByText('直接读取浏览器书签')).toBeVisible()
+    await expect(page.getByRole('button', { name: '连接服务' })).toBeVisible()
+    await expect(page.getByText('直接读取浏览器书签')).toHaveCount(0)
+    await expect(page.getByText('导入范围')).toHaveCount(0)
     await page.goto(`chrome-extension://${extId}/popup.html`)
     await page.waitForLoadState()
     await page.waitForTimeout(400)

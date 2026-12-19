@@ -1,4 +1,13 @@
-import { INBOX_FOLDER_TITLE, PRIVATE_FOLDER_NAME, sortFoldersByName, type BookmarkRootScope } from '@mf/shared'
+import {
+    INBOX_FOLDER_TITLE,
+    PRIVATE_FOLDER_NAME,
+    isBrowserPermanentFolderId,
+    isVirtualLibraryFolderName,
+    normalizeFolderPath,
+    sortFoldersByName,
+    stripVirtualRootPrefix,
+    type BookmarkRootScope,
+} from '@mf/shared'
 import { newId, now } from '../connection'
 import { BrowserReimportError } from '../reimport-guard'
 import { type FolderRow, folderChangePayload } from './rows'
@@ -28,7 +37,7 @@ export function createImportedFolderSourceValidator(deviceId?: string): (input: 
         }
         if (
             root === undefined || !Array.isArray(ids) || ids.length !== folderPath.length || ids.length > 16 ||
-            ids.some(id => typeof id !== 'string' || id.length < 1 || id.length > 64 || ['1', '2', '3'].includes(id)) ||
+            ids.some(id => typeof id !== 'string' || id.length < 1 || id.length > 64 || isBrowserPermanentFolderId(id)) ||
             folderPath.some(name => typeof name !== 'string' || name.length === 0 || name.length > 256)
         ) {
             throw new BrowserReimportError('invalid_folder_source', '来源目录 ID 链必须与目录路径逐级对齐并带 root，且不能包含浏览器平台根，请重新读取。', 400)
@@ -102,6 +111,7 @@ export const foldersMethods = {
     renameFolder(this: Store, id: string, name: string): FolderRow | undefined {
         const row = this.getFolder(id)
         if (!row || row.is_system_inbox === 1) return undefined
+        if (!row.parent_id && isVirtualLibraryFolderName(name)) return undefined
         this.db.prepare('UPDATE folders SET name = ?, rev = rev + 1 WHERE id = ?').run(name, id)
         const after = this.getFolder(id)!
         this.recordChange('folder', id, 'upsert', folderChangePayload(after))
@@ -194,6 +204,9 @@ export const foldersMethods = {
         isSystemInbox = false,
         root = 'bar',
     ): FolderRow {
+        if (!parentId && !isSystemInbox && isVirtualLibraryFolderName(name)) {
+            throw new Error('virtual_root_folder')
+        }
         const row: FolderRow = {
             id: newId(),
             parent_id: parentId,
@@ -218,7 +231,7 @@ export const foldersMethods = {
     ensurePath(this: Store, path: string[], root = 'bar'): FolderRow {
         let parentId: string | null = null
         let current: FolderRow | null = null
-        for (const name of path) {
+        for (const name of normalizeFolderPath(path)) {
             // D79：根级匹配含「悬空父」目录（parent_id 指向不存在的 id，如传入浏览器根 "1"）——
             // 扩展 fetchAppFolders 的路径构造把悬空父视同根级，ensurePath 必须同口径，
             // 否则同名根目录被重复创建（create 绑定尊重目录后暴露：绑定把书签移进重复目录）
@@ -246,17 +259,23 @@ export const foldersMethods = {
      * 目录创建与身份写入共用 SAVEPOINT，可嵌入 D151 的整库提交事务。
      */
     ensureImportedPath(this: Store, input: ImportedFolderPathInput, deviceId?: string): FolderRow {
-        createImportedFolderSourceValidator(deviceId)(input)
-        const root = input.root ?? 'bar'
+        const stripped = stripVirtualRootPrefix(input.folderPath)
+        const normalized: ImportedFolderPathInput = {
+            ...input,
+            folderPath: stripped.path,
+            ...(input.browserFolderIds ? { browserFolderIds: input.browserFolderIds.slice(stripped.dropped) } : {}),
+        }
+        createImportedFolderSourceValidator(deviceId)(normalized)
+        const root = normalized.root ?? 'bar'
         try {
             return this.inSavepoint('mf_imported_path', () => {
                 // 浏览器原生投递口即使位于另一根/服务端尚未 setup，也不能绑定为普通目录。
-                if (input.folderPath.includes(INBOX_FOLDER_TITLE)) throw SYSTEM_IMPORT_PATH
-                const ids = input.browserFolderIds
+                if (normalized.folderPath.includes(INBOX_FOLDER_TITLE)) throw SYSTEM_IMPORT_PATH
+                const ids = normalized.browserFolderIds
                 const bound = ids?.map(id => this.resolveBoundFolderId(deviceId!, id))
                 if (bound?.some(id => id && isSystemBranch(this, this.getFolder(id)!))) throw SYSTEM_IMPORT_PATH
                 let current: FolderRow | undefined
-                for (let i = 0; i < input.folderPath.length; i++) {
+                for (let i = 0; i < normalized.folderPath.length; i++) {
                     const appId = bound?.[i]
                     if (appId) {
                         current = this.getFolder(appId)!
@@ -270,7 +289,7 @@ export const foldersMethods = {
                         // 已绑定父目录可能被用户跨根搬家：新子目录继承其应用 root，绝不搬回旧来源位置。
                         const targetRoot = current?.root === 'other' ? 'other' : current ? 'bar' : root
                         const parentId = current?.id ?? null
-                        const name = input.folderPath[i]!
+                        const name = normalized.folderPath[i]!
                         const candidates = importedCandidates(this, name, parentId, targetRoot)
                         if (candidates.some(folder => isSystemBranch(this, folder))) throw SYSTEM_IMPORT_PATH
                         current = (ids
@@ -304,6 +323,7 @@ export const foldersMethods = {
     moveFolder(this: Store, id: string, newParentId: string | null, newRoot?: string): FolderRow | undefined {
         const row = this.getFolder(id)
         if (!row || row.is_system_inbox === 1) return undefined
+        if (newParentId === null && isVirtualLibraryFolderName(row.name)) return undefined
         const curRoot = row.root === 'other' ? 'other' : 'bar'
         let targetRoot = curRoot
         if (newParentId !== null) {

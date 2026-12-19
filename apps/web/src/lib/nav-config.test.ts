@@ -5,7 +5,6 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-    countNonDefault,
     defaultNavConfig,
     defaultNavScope,
     navConfigDiffers,
@@ -56,16 +55,6 @@ describe('navConfigDiffers：脏判定', () => {
         const swapped = { ...two, customCards: [...two.customCards].reverse() }
         expect(navConfigDiffers(swapped, two)).toBe(true)
         expect(navConfigDiffers(one, { ...one, customCards: [...one.customCards] })).toBe(false)
-    })
-})
-
-describe('countNonDefault：高级区非默认项数', () => {
-    it('缺省 0；基础区（主题色 / 明暗）不计入；高级区每键计 1，卡片有内容计 1', () => {
-        const base = defaultNavConfig()
-        expect(countNonDefault(base)).toBe(0)
-        expect(countNonDefault({ ...base, themeColor: '#059669', themeMode: 'dark' })).toBe(0)
-        expect(countNonDefault({ ...base, groupSort: 'click', semanticSearch: true })).toBe(2)
-        expect(countNonDefault({ ...base, customCards: [{ title: 'A', url: 'https://a.example' }] })).toBe(1)
     })
 })
 

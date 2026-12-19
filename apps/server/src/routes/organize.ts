@@ -5,6 +5,7 @@
  */
 import type { Context, Hono } from 'hono'
 import { OrganizeTaskError } from '../services/organize/organize-task'
+import { parseOrganizeTaskScope } from '../services/organize/organize-scope'
 import { ORGANIZE_CATEGORY_COUNT_MAX, ORGANIZE_CATEGORY_COUNT_MIN } from '../services/organize/organize-task-plan'
 import {
     PRIVATE_SCOPE_HINT,
@@ -326,8 +327,10 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
     })
 
     // ---------- D92 目录整理任务（《书签目录自动整理重设计》§7.2） ----------
-    const taskPaging = (c: Context): { limit: number; offset: number } => ({
-        limit: Math.min(50, Math.max(1, Math.trunc(Number(c.req.query('limit')) || 10))),
+    // 任务列表 / 目录·分类变化：默认 10、上限 50；终态明细一次拉全量（管理台区内滚动），上限单独放宽
+    const TASK_ITEMS_LIMIT_MAX = 10_000
+    const taskPaging = (c: Context, max = 50): { limit: number; offset: number } => ({
+        limit: Math.min(max, Math.max(1, Math.trunc(Number(c.req.query('limit')) || 10))),
         offset: Math.min(1_000_000_000, Math.max(0, Math.trunc(Number(c.req.query('offset')) || 0))),
     })
     const taskFailure = (c: Context, err: unknown): Response => {
@@ -348,12 +351,16 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
             requestId?: string
             preview?: boolean
             categoryCount?: number
+            bookmarkIds?: unknown
         }
         try {
-            const scope = body.scope ?? 'folder'
-            if (scope !== 'folder' && scope !== 'library') {
+            const scope = parseOrganizeTaskScope(body.scope)
+            if (!scope) {
                 return c.json(
-                    { error: 'invalid_scope', hint: 'scope 只能是 folder（整理所选目录）或 library（整理全部书签）' },
+                    {
+                        error: 'invalid_scope',
+                        hint: 'scope 只能是 folder（整理所选目录）、library（整理全部书签）或 selection（重新归类所选书签）',
+                    },
                     400,
                 )
             }
@@ -374,10 +381,18 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
                     )
                 }
             }
-            const r = organizeTasks.create({ folderId: body.folderId, scope }, String(body.requestId ?? ''), {
-                preview: body.preview === true,
-                ...(categoryCount !== undefined ? { categoryCount } : {}),
-            })
+            const r = organizeTasks.create(
+                {
+                    folderId: body.folderId,
+                    scope,
+                    bookmarkIds: Array.isArray(body.bookmarkIds) ? body.bookmarkIds.map(id => String(id)) : undefined,
+                },
+                String(body.requestId ?? ''),
+                {
+                    preview: body.preview === true,
+                    ...(categoryCount !== undefined ? { categoryCount } : {}),
+                },
+            )
             return c.json(
                 { task: organizeTasks.view(r.task), created: r.created, existing: r.existing },
                 r.created ? 202 : 200,
@@ -408,7 +423,7 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
         }
     })
 
-    // 明细分页：受保护条目不落明细也不返回，只以 protectedCount 聚合（分页按可展示数计算）
+    // 任务明细：受保护条目不落明细也不返回，只以 protectedCount 聚合；管理台终态一次拉全量（上限 TASK_ITEMS_LIMIT_MAX）
     api.get('/organize/tasks/:id/items', c => {
         try {
             const task = organizeTasks.get(c.req.param('id'))
@@ -423,7 +438,7 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
                 changed: ['moved', 'converted'],
             }
             const decisions = decisionMap[result]
-            const { limit, offset } = taskPaging(c)
+            const { limit, offset } = taskPaging(c, TASK_ITEMS_LIMIT_MAX)
             const items = store.listOrganizeTaskItems(task.id, { decisions, limit, offset })
             return c.json({
                 items: items.map(it => organizeTasks.itemView(it)),
@@ -524,6 +539,27 @@ export function mountOrganize(api: Hono, ctx: RouteContext): void {
     api.get('/organize/tasks/:id/readiness', c => {
         try {
             return c.json(organizeTasks.readiness(c.req.param('id')))
+        } catch (err) {
+            return taskFailure(c, err)
+        }
+    })
+
+    api.get('/organize/tasks/:id/reclassify', c => {
+        try {
+            const { limit, offset } = taskPaging(c)
+            return c.json(organizeTasks.reclassifyItems(c.req.param('id'), limit, offset))
+        } catch (err) {
+            return taskFailure(c, err)
+        }
+    })
+
+    api.patch('/organize/tasks/:id/items/:itemId/target', async c => {
+        try {
+            const body = (await c.req.json().catch(() => ({}))) as { folderId?: string | null }
+            const folderId = body.folderId === undefined || body.folderId === null || body.folderId === ''
+                ? null
+                : String(body.folderId)
+            return c.json(organizeTasks.retargetItem(c.req.param('id'), c.req.param('itemId'), folderId))
         } catch (err) {
             return taskFailure(c, err)
         }

@@ -19,6 +19,9 @@ import type { AuditScope, EntitlementSnapshot } from '@mf/shared'
 /** 令牌死行（已撤销/已过期）保留窗口：与令牌默认 30 天 TTL 同口径，留一个月审计痕迹后删除（D107） */
 export const TOKEN_DEAD_RETENTION_DAYS = 30
 
+/** D237：专用 MCP 令牌标签。此类令牌不过期，且只能访问 /mcp。 */
+export const MCP_TOKEN_LABEL = 'mcp'
+
 export type UserRole = 'admin' | 'user'
 
 export interface UserRow {
@@ -321,9 +324,28 @@ export class Registry {
         return Number(
             this.db
                 .prepare(
-                    'UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND token_id != ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)',
+                    `UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND token_id != ? AND revoked_at IS NULL
+                     AND (expires_at IS NULL OR expires_at > ?) AND IFNULL(label, '') != ?`,
                 )
-                .run(now(), userId, currentTokenId, now()).changes,
+                .run(now(), userId, currentTokenId, now(), MCP_TOKEN_LABEL).changes,
+        )
+    }
+
+    /** 当前用户仍有效的 MCP 令牌（不含原值） */
+    activeMcpToken(userId: string): TokenRow | undefined {
+        return this.listTokens(userId).find(
+            t => t.label === MCP_TOKEN_LABEL && !t.revoked_at && (!t.expires_at || t.expires_at > now()),
+        )
+    }
+
+    /** 撤销该用户全部未撤销的 MCP 令牌 */
+    revokeMcpTokens(userId: string): number {
+        return Number(
+            this.db
+                .prepare(
+                    `UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND label = ? AND revoked_at IS NULL`,
+                )
+                .run(now(), userId, MCP_TOKEN_LABEL).changes,
         )
     }
 

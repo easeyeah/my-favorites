@@ -11,7 +11,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { mkdirSync, existsSync, copyFileSync, rmSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { canonicalizeUrl } from '@mf/shared'
+import { canonicalizeUrl, classifyBookmarkRoot, isVirtualLibraryFolderName } from '@mf/shared'
 import { registerReimportGuard } from './reimport-guard'
 
 /** 迁移步骤：version 单调递增；name 进日志；up 只前进 */
@@ -1529,6 +1529,58 @@ export const MIGRATION_V42_ANALYTICS_COST_PREVIEW: Migration = {
  * 只有实例管理员（自建）与运营服务身份可读；普通用户只能看 subject = 本人的个人记录。
  * 存量数据卷未写 deployment_mode/instance_id：由启动层按自建固化身份。
  */
+/**
+ * D233：永久根不得留在库内。解除 browser_folder_id 0/1/2/3 的目录身份；
+ * 根级永久标题目录把书签迁到同根「未整理」、子目录升到根级后删除空壳。不删书签。
+ */
+export const MIGRATION_V44_PERMANENT_BOOKMARK_ROOTS: Migration = {
+    version: 44,
+    name: 'permanent_bookmark_roots',
+    up: db => {
+        db.prepare(`DELETE FROM folder_identity WHERE browser_folder_id IN ('0','1','2','3')`).run()
+        const tableExists = (name: string): boolean =>
+            Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name))
+        const folders = db
+            .prepare(
+                `SELECT id, name, root, is_system_inbox FROM folders
+         WHERE parent_id IS NULL OR parent_id NOT IN (SELECT id FROM folders)`,
+            )
+            .all() as Array<{ id: string; name: string; root: string | null; is_system_inbox: number }>
+        const ensureUntidy = (root: string): string => {
+            const found = db
+                .prepare(
+                    `SELECT id FROM folders WHERE name = '未整理' AND IFNULL(root,'bar') = ?
+             AND (parent_id IS NULL OR parent_id NOT IN (SELECT id FROM folders))
+             ORDER BY sort LIMIT 1`,
+                )
+                .get(root) as { id: string } | undefined
+            if (found) return found.id
+            const id = randomUUID()
+            db.prepare(
+                `INSERT INTO folders (id, parent_id, name, sort, source, is_system_inbox, created_at, root, rev)
+         VALUES (?, NULL, '未整理', 0, 'imported', 0, ?, ?, 0)`,
+            ).run(id, new Date().toISOString(), root)
+            return id
+        }
+        for (const folder of folders) {
+            if (folder.is_system_inbox === 1) continue
+            if (!isVirtualLibraryFolderName(folder.name)) continue
+            const destRoot = classifyBookmarkRoot({ title: folder.name }) === 'other' ? 'other' : folder.root === 'other' ? 'other' : 'bar'
+            const untidyId = ensureUntidy(destRoot)
+            db.prepare(`UPDATE bookmarks SET folder_id = ? WHERE folder_id = ?`).run(untidyId, folder.id)
+            db.prepare(`UPDATE folders SET parent_id = NULL, root = ? WHERE parent_id = ?`).run(destRoot, folder.id)
+            db.prepare(`DELETE FROM folder_identity WHERE app_folder_id = ?`).run(folder.id)
+            if (tableExists('nav_site_folder')) {
+                db.prepare(`DELETE FROM nav_site_folder WHERE folder_id = ?`).run(folder.id)
+            }
+            if (tableExists('folder_prototype')) {
+                db.prepare(`DELETE FROM folder_prototype WHERE folder_id = ?`).run(folder.id)
+            }
+            db.prepare(`DELETE FROM folders WHERE id = ?`).run(folder.id)
+        }
+    },
+}
+
 export const MIGRATION_V43_DEPLOYMENT_AUDIT_ENTITLEMENT: Migration = {
     version: 43,
     name: 'deployment_audit_entitlement',
@@ -1614,6 +1666,7 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V41_ANALYTICS,
     MIGRATION_V42_ANALYTICS_COST_PREVIEW,
     MIGRATION_V43_DEPLOYMENT_AUDIT_ENTITLEMENT,
+    MIGRATION_V44_PERMANENT_BOOKMARK_ROOTS,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

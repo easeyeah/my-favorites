@@ -19,7 +19,7 @@
  * 浏览器侧的叶子删除与目录树删是同一个确认单元，挂起期间持久保留操作与范围，确认后才执行。
  */
 import { browser } from 'wxt/browser'
-import { INBOX_FOLDER_TITLE, classifyBookmarkRoot, isVirtualBookmarkRootTitle } from '@mf/shared'
+import { INBOX_FOLDER_TITLE, classifyBookmarkRoot, isBrowserPermanentFolderId, isVirtualBookmarkRootTitle } from '@mf/shared'
 import { api, getConfig, saveConfig, trackEvent } from './api'
 import { getDeviceId, pruneEmptyMirrorFolders, reportDeviceSyncState } from './device'
 import { drainBrowserExecutor, withBrowserExecutor } from './executor'
@@ -160,8 +160,6 @@ const newOp = (kind: string, entity: string, mut: Mutation, extra: Partial<OutOp
 const key = (path: string[]): string => path.join(PATH_SEP)
 /** 根映射键——other 根（其他书签）路径前缀隔离，不同根下同名目录不串号 */
 const rootKey = (root: string, path: string[]): string => (root === 'other' ? `other${PATH_SEP}` : '') + key(path)
-const OTHER_ROOT_TITLES = new Set(['其他书签', '其他收藏夹', 'Other bookmarks', 'Other favorites', '链接', 'Links'])
-
 const cloneSnapshot = (s: Snapshot): Snapshot => ({
     leaves: Object.fromEntries(Object.entries(s.leaves).map(([k, v]) => [k, { ...v }])),
     folders: Object.fromEntries(Object.entries(s.folders).map(([k, v]) => [k, { ...v }])),
@@ -229,19 +227,12 @@ async function walkBrowser(): Promise<Walked> {
                 leafList.push({ id: n.id, path, root })
                 continue
             }
-            if (!n.id || n.id === '0') continue
-            // D55：第一层虚拟根无条件穿透；标准根 id（1/2/3）优先于标题——Edge 英文「Favorites bar」
-            // 与集合「Favorites Bar」大小写不一致时，仍不得把栏根当成普通目录推入库。
-            // D81：穿透时分类根映射（书签栏 → bar，其他书签 → other）
+            if (!n.id) continue
+            // D55/D233：第一层永久根无条件穿透。标准根 id（0/1/2/3）优先于标题——
+            // Edge「移动收藏夹」与英文大小写变体都不得当成普通目录推入库。
             const rootClass = depth === 0 ? classifyBookmarkRoot(n) : null
-            if (rootClass || isVirtualBookmarkRootTitle(n.title, depth)) {
-                const childRoot =
-                    rootClass ??
-                    (n.id === '1'
-                        ? 'bar'
-                        : n.id === '2' || n.id === '3' || OTHER_ROOT_TITLES.has((n.title ?? '').trim())
-                          ? 'other'
-                          : root)
+            if (isBrowserPermanentFolderId(n.id) || rootClass || isVirtualBookmarkRootTitle(n.title, depth)) {
+                const childRoot = rootClass ?? classifyBookmarkRoot({ title: n.title }) ?? root
                 if (n.children) walk(n.children, path, depth + 1, childRoot)
                 continue
             }
@@ -1230,7 +1221,9 @@ async function doRebuild(mode: 'fresh' | 'recover'): Promise<SyncInfo> {
 
     // ⑦ 保留浏览器现有位置
     await mergeDuplicateInboxFolders()
-    await pruneEmptyMirrorFolders().catch(() => 0)
+    await pruneEmptyMirrorFolders().catch(err => {
+        console.warn('[sync] prune failed', err)
+    })
 
     // ⑧ 基线重建 = 库态经身份映射到浏览器节点；游标 = 快照水位（同一边界）
     const finalWalk = await walkBrowser()

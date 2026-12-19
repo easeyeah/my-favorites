@@ -18,6 +18,7 @@ let server: ChildProcess | null = null
 let browser: Browser
 let llmMock: http.Server | null = null
 let llmPort = 0
+let changedReading = false
 
 const LONG = '资料库端到端验证正文。'.repeat(40) // > 200 字，满足「已存全文」阈值
 
@@ -40,12 +41,13 @@ test.beforeAll(async () => {
                 const items = JSON.parse(user) as Array<{ index: number }>
                 result = { results: items.map(it => ({ index: it.index, material: true, confidence: 0.9 })) }
             } else if (system.includes('摘要助手')) {
-                result = { summary: '端到端摘要', tags: ['端到端'], keywords: [], category: ['技术开发'] }
+                result = { summary: '端到端摘要', tags: ['端到端', '仅标签命中'], keywords: [], category: ['技术开发'] }
             } else if (system.includes('正文提纯助手')) {
                 // D162 提纯桩：延迟 1.2s 让「AI 提纯中」等待页可被断言；输出 = 去噪核心文本
                 const raw = payload.messages?.find(m => m.role === 'user')?.content ?? ''
                 setTimeout(() => {
-                    const cleaned = `核心内容（AI 提纯）：${raw.slice(0, 120)}——以上已去除导航/页脚噪音。`
+                    const article = raw.startsWith('{"article":') ? JSON.parse(raw).article as string : raw
+                    const cleaned = `${changedReading ? "## 新增阅读小节\n\n### 开始之前\n\n确认已有所需权限。\n\n### 操作步骤\n\n1. 打开设置。\n2. 保存修改。\n\n" : ""}核心内容（AI 提纯）：${article.slice(0, 120)}——以上已去除导航/页脚噪音。\n\n〔配图1〕\n\n〔配图2〕`
                     res.writeHead(200, { 'content-type': 'application/json' })
                     res.end(JSON.stringify({
                         id: `mock-clean-${Date.now()}`, object: 'chat.completion', model: 'mock-chat',
@@ -112,7 +114,7 @@ test.beforeAll(async () => {
     await fetch(`${BASE}/api/v1/content/capture`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ bookmarkId: article.id, l2Text: LONG }),
+        body: JSON.stringify({ bookmarkId: article.id, l2Text: LONG + '\n\n![步骤示例](https://illustrations.example/missing.png)\n\n![结果示例](https://illustrations.example/result.svg)' }),
     })
     // D96：捕获不再自动入库 article——跑一次目录提取资料（LLM 桩判内容页）显式转入
     await fetch(`${BASE}/api/v1/materials/scan/stream?folderId=${folderId}&includeSubfolders=0&limit=30`, {
@@ -159,7 +161,11 @@ test('资料库行式列表 + 类型筛选（计数 chips）', async () => {
     await page.locator('button', { hasText: '视频' }).first().click()
     await expect(row(page, '一篇深度文章')).toHaveCount(0, { timeout: 10_000 })
     await expect(row(page, '一个测试视频')).toBeVisible()
-    await page.locator('button', { hasText: '全部' }).first().click()
+    await page.getByRole('button', { name: /^全部\s*\d/ }).click()
+    await expect(row(page, '一篇深度文章')).toBeVisible()
+    await page.getByRole('textbox', { name: /搜索资料/ }).fill('仅标签命中')
+    await expect(row(page, '一篇深度文章')).toBeVisible()
+    await expect(row(page, '一个测试视频')).toHaveCount(0)
     await page.close()
 })
 
@@ -171,6 +177,9 @@ test('行内查看 Markdown（D160）：新页签渲染文档 + 下载 .md / 打
     await expect(articleRow).toBeVisible({ timeout: 15_000 })
 
     // 查看文档：新页签 blob + 工具栏（下载 Markdown / 打印存 PDF）+ 渲染后的全文在场
+    await page.context().route('https://illustrations.example/*', route =>
+        route.request().url().endsWith('missing.png') ? route.fulfill({ status: 404 }) :
+            route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12"/></svg>' }))
     const popupPromise = page.waitForEvent('popup')
     await articleRow.getByTitle('查看 Markdown').click()
     const preview = await popupPromise
@@ -182,6 +191,12 @@ test('行内查看 Markdown（D160）：新页签渲染文档 + 下载 .md / 打
     // 完成后同页签自动刷新为干净核心内容版（含「已 AI 提纯」标识）
     await expect(preview.getByText('AI 正在提纯正文')).toBeVisible({ timeout: 10_000 })
     await expect(preview.getByText('已 AI 提纯')).toBeVisible({ timeout: 20_000 })
+    const brand = preview.getByRole('img', { name: 'my-favorites', exact: true })
+    await expect(brand).toBeVisible()
+    await expect.poll(() => brand.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+    await expect(preview.locator('link[rel="icon"]')).toHaveAttribute('href', '/brand/favicon.svg')
+    const tabIcon = await preview.request.get(`${BASE}/brand/favicon.svg`)
+    expect(tabIcon.headers()['content-type']).toContain('image/svg+xml')
     const body = await preview.locator('body').innerText()
     expect(body).toContain('一篇深度文章')
     expect(body).toContain('核心内容（AI 提纯）')
@@ -189,6 +204,51 @@ test('行内查看 Markdown（D160）：新页签渲染文档 + 下载 .md / 打
     expect(body).toContain('原文：')
     await expect(preview.getByRole('link', { name: '下载 Markdown' })).toBeVisible()
     await expect(preview.getByRole('button', { name: '打印 / 存为 PDF' })).toBeVisible()
+
+    const placeholder = preview.getByRole('img', { name: '步骤示例（图片暂不可用）' })
+    await expect(placeholder).toBeVisible()
+    await expect(preview.locator('figure figcaption', { hasText: '步骤示例' })).toBeVisible()
+    await expect(preview.locator('img[alt="结果示例"]')).toBeVisible()
+    const before = preview.url()
+    const pageCount = page.context().pages().length
+    await preview.evaluate(() => { document.documentElement.dataset.testDocument = 'original' })
+    const reformat = preview.getByRole('button', { name: '重新整理', exact: true })
+    await preview.locator('.kb-body').evaluate(el => { el.setAttribute('data-test-reading', 'original') })
+    await reformat.click()
+    await expect(preview.getByRole('button', { name: '正在整理…' })).toBeDisabled()
+    const progress = preview.locator('.kb-progress')
+    await expect(progress).toBeVisible()
+    expect(await progress.evaluate(el => getComputedStyle(el, '::after').animationName)).toBe('kb-processing')
+    await expect(preview.locator('.kb-body')).toContainText('核心内容')
+    await expect(preview.getByRole('status')).toHaveText('整理完成，排版与当前阅读版一致')
+    await expect(preview.locator('.kb-body')).toHaveAttribute('data-test-reading', 'original')
+    await expect(reformat).toBeEnabled()
+    await expect(progress).toBeHidden()
+    await expect(placeholder).toBeVisible()
+    expect(preview.url()).toBe(before)
+    expect(page.context().pages()).toHaveLength(pageCount)
+    expect(await preview.locator('html').getAttribute('data-test-document')).toBe('original')
+
+    changedReading = true
+    await reformat.click()
+    await expect(preview.getByRole('status')).toHaveText('阅读版已更新')
+    await expect(preview.getByRole('heading', { name: '新增阅读小节' })).toBeVisible()
+    expect(preview.url()).toBe(before)
+    await preview.getByText('文章目录', { exact: true }).click()
+    await preview.getByRole('link', { name: '操作步骤', exact: true }).click()
+    await expect(preview).toHaveURL(/#kb-section-3$/)
+    await expect(preview.locator('#kb-section-3 + ol')).toContainText('保存修改')
+
+    await preview.route('**/api/v1/materials/*/reformat', route => route.fulfill({
+        status: 422, contentType: 'application/json', body: JSON.stringify({ hint: '模型暂不可用，请稍后重试' }),
+    }))
+    await reformat.click()
+    await expect(preview.getByRole('status')).toHaveText('模型暂不可用，请稍后重试')
+    await expect(preview.locator('.kb-body')).toContainText('核心内容')
+    await expect(reformat).toBeEnabled()
+    await expect(progress).toBeHidden()
+    await expect(placeholder).toBeVisible()
+    await preview.unroute('**/api/v1/materials/*/reformat')
 
     // 工具栏 .md 下载：front-matter + 全文
     const dlPromise = preview.waitForEvent('download')

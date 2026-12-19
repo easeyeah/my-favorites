@@ -305,15 +305,12 @@ export function ProvidersCard() {
                         {rows.map(r => (
                             <li
                                 key={r.id}
-                                className={cn(
-                                    'flex items-center gap-3 rounded-lg py-3.5 transition-colors',
-                                    r.enabled ? 'bg-accent/40 px-3 -mx-3' : 'px-1',
-                                )}
+                                className="data-row flex items-center gap-3 px-3 py-3.5"
                             >
                                 <ProviderTile id={r.provider_id} name={providerName(r.provider_id)} size="md" />
                                 <div className="min-w-0 flex-1">
-                                    <p className="flex items-center gap-2 truncate text-[13px] font-semibold">
-                                        {providerName(r.provider_id)}
+                                    <p className="flex flex-wrap items-baseline gap-2">
+                                        <span className="list-title min-w-0 truncate" data-current={r.enabled}>{providerName(r.provider_id)}</span>
                                         <Badge variant={r.enabled ? 'success' : 'outline'} className="shrink-0">
                                             {r.enabled ? '启用' : '停用'}
                                         </Badge>

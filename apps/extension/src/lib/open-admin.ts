@@ -6,6 +6,13 @@ import { getConfig } from './api'
 export async function openConnection() {
     try {
         await chrome.action.openPopup()
+        return
+    } catch {
+        // 欢迎页等扩展标签里，工具栏弹窗经常找不到活动窗口，改为直接打开连接页。
+    }
+    try {
+        await browser.tabs.create({ url: browser.runtime.getURL('/popup.html') })
+        return
     } catch {
         const hint = '请点击浏览器工具栏中的 my-favorites 连接服务。'
         if (typeof window === 'undefined') throw new Error(hint)

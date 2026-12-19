@@ -359,36 +359,4 @@ export const maintenanceMethods = {
             .get(threshold) as { c: number; o: string | null }
         return { stale: row.c, oldestCheck: row.o }
     },
-
-    /** 归档建议清单（原型 14）：久收藏未归档非置顶——只建议不执行（红线③） */
-    archiveCandidates(this: Store, 
-        days = 730,
-        limit = 50,
-    ): Array<{
-        id: string
-        title: string
-        url_canonical: string
-        folder_id: string
-        added_at: string
-        hasSnapshot: boolean
-    }> {
-        const cutoff = new Date(Date.now() - days * 86_400_000).toISOString()
-        const rows = this.db
-            .prepare(
-                `SELECT id, title, url_canonical, folder_id, added_at,
-                (id IN (SELECT bookmark_id FROM snapshot)) AS has_snapshot
-         FROM bookmarks
-         WHERE status = 'normal' AND pinned = 0 AND archived_into IS NULL AND materialized_at IS NULL AND is_private = 0 AND added_at < ?
-         ORDER BY added_at LIMIT ?`,
-            )
-            .all(cutoff, limit) as Array<{
-            id: string
-            title: string
-            url_canonical: string
-            folder_id: string
-            added_at: string
-            has_snapshot: number
-        }>
-        return rows.map(r => ({ ...r, hasSnapshot: r.has_snapshot === 1 }))
-    },
 }

@@ -10,7 +10,7 @@
  * mock/db.ts 内存库与种子 · mock/helpers.ts 派生数据 · mock/handlers/* 路由块 ·
  * mock/router.ts 分发 · mock/tasks.ts 后台任务演示（含 link-task 状态机） · mock/root.ts 免登录路由与导出 · mock/simulator.ts 门铃模拟
  */
-export { isMock, MOCK_KEY, MOCK_SERVER_INFO } from './mock-mode'
+export { isMock, MOCK_KEY, mockServerInfo } from './mock-mode'
 export type { MockCtx } from './mock/db'
 
 /** 懒加载 mock 重后端（仅 isMock() 为真的调用点使用） */

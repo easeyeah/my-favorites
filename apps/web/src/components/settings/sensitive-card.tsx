@@ -1,383 +1,487 @@
-import { useCallback, useEffect, useState } from 'react'
-import { cn } from '@/lib/utils'
-import { Check, Loader2, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
+import { ClipboardCheck, ListFilter, Loader2, Plus, ScanSearch } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Btn, EmptyHint, NumberedPagination, toast } from '@/components/shared'
+import { NumberedPagination, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
-import { SectionTitle } from '@/components/settings/section-title'
-import { ApiError, fetchers, type SensitiveAuditResult, type SensitiveAuditTier, type SensitiveWordRow } from '@/lib/api'
+import { fetchers, type SensitiveAuditResult, type SensitiveAuditTier } from '@/lib/api'
+import { cn } from '@/lib/utils'
 
-// ---------- D123 敏感内容治理（词表 + 漏判体检） ----------
-
-const TIER_META: Record<SensitiveAuditTier, { label: string; cls: string }> = {
-    hit: { label: '已命中', cls: 'border-destructive/40 text-destructive' },
-    high: { label: '高', cls: 'border-amber-500/40 text-amber-600' },
-    medium: { label: '中', cls: 'border-border text-muted-foreground' },
-    low: { label: '低', cls: 'border-border text-muted-foreground/70' },
+const PAGE_SIZE = 10
+const TIER_LABEL: Record<SensitiveAuditTier, string> = {
+    hit: '词表命中',
+    high: '高风险',
+    medium: '中风险',
+    low: '低风险',
 }
+const CHECKBOX = 'size-4 shrink-0 accent-primary'
 
-const hostOfUrl = (url: string): string => {
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const lastPage = (total: number) => Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+function hostOf(url: string) {
     try {
         return new URL(url).hostname.toLowerCase().replace(/^www\./, '')
     } catch {
-        return url
+        return ''
     }
+}
+
+function ScanOptions({
+    semantic,
+    onChange,
+    disabled,
+    result,
+}: {
+    semantic: boolean
+    onChange: (enabled: boolean) => void
+    disabled: boolean
+    result: SensitiveAuditResult['semantic']
+}) {
+    const layer = result?.layer
+    return (
+        <details className="settings-disclosure">
+            <summary>高级扫描设置</summary>
+            <div className="bg-muted/50 mt-2 space-y-2 rounded-lg px-3 py-2.5">
+                <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                    <input
+                        type="checkbox"
+                        data-semantic-toggle
+                        className={CHECKBOX}
+                        checked={semantic}
+                        disabled={disabled}
+                        onChange={e => onChange(e.target.checked)}
+                    />
+                    启用语义辅助检查
+                </label>
+                <p className="settings-help">下次手动扫描时生效。使用已有的书签向量辅助识别。</p>
+                {layer && result && (
+                    <p
+                        data-semantic-state={layer.available ? 'ready' : layer.reason}
+                        data-semantic-coverage={`${layer.embedded}/${layer.eligible}`}
+                        className="text-muted-foreground text-xs"
+                    >
+                        {layer.available
+                            ? `上次扫描额外发现 ${result.flagged} 条，向量覆盖 ${layer.embedded}/${layer.eligible}。`
+                            : layer.reason === 'no_vectors'
+                              ? '上次扫描没有可用的书签向量，已完成基础检查。'
+                              : '上次扫描的敏感样本不足，已完成基础检查。'}
+                    </p>
+                )}
+            </div>
+        </details>
+    )
 }
 
 export function SensitiveCard() {
     const { cfg } = useShell()
-    const [words, setWords] = useState<SensitiveWordRow[]>([])
-    const [builtinCount, setBuiltinCount] = useState(0)
+    const wordInputId = useId()
+    const [wordList, setWordList] = useState<Awaited<ReturnType<typeof fetchers.sensitiveWords>> | null>(null)
+    const [wordsLoading, setWordsLoading] = useState(true)
+    const [wordError, setWordError] = useState('')
+    const [wordRevision, setWordRevision] = useState(0)
+    const [wordPage, setWordPage] = useState(1)
     const [input, setInput] = useState('')
     const [audit, setAudit] = useState<SensitiveAuditResult | null>(null)
+    const [scanError, setScanError] = useState('')
     const [scanning, setScanning] = useState(false)
     const [busy, setBusy] = useState(false)
     const [selected, setSelected] = useState<Set<string>>(new Set())
     const [page, setPage] = useState(1)
-    /** D124 语义第二道闸开关：默认随扫描一起启用（不可用时服务端如实返回原因，不影响结果） */
     const [semantic, setSemantic] = useState(true)
+    const pageCheckbox = useRef<HTMLInputElement>(null)
+    const locked = busy || scanning
 
-    const loadWords = useCallback(() => {
-        fetchers
-            .sensitiveWords(cfg)
-            .then(r => {
-                setWords(r.words)
-                setBuiltinCount(r.builtinCount)
-            })
-            .catch(() => undefined)
-    }, [cfg])
-    useEffect(loadWords, [loadWords])
+    useEffect(() => {
+        let current = true
+        setWordsLoading(true)
+        setWordError('')
+        fetchers.sensitiveWords(cfg).then(
+            result => {
+                if (!current) return
+                setWordList(result)
+                setWordPage(p => Math.min(p, lastPage(result.words.length)))
+                setWordsLoading(false)
+            },
+            error => {
+                if (!current) return
+                setWordError(errorMessage(error))
+                setWordsLoading(false)
+            },
+        )
+        return () => {
+            current = false
+        }
+    }, [cfg, wordRevision])
 
-    /** 体检 = 纯本地判定（零网络 / 零 LLM）；默认勾选「已命中 + 高」，中/低留给人确认 */
-    const scan = async (silent = false) => {
+    const scan = async (refresh = false) => {
         setScanning(true)
+        setScanError('')
         try {
-            const r = await fetchers.sensitiveAudit(cfg, { semantic })
-            setAudit(r)
-            setSelected(new Set(r.candidates.filter(c => c.tier === 'hit' || c.tier === 'high').map(c => c.bookmarkId)))
-            setPage(1)
-            if (!silent) {
-                const sem =
-                    r.semantic?.layer.available && r.semantic.flagged > 0 ? `，语义闸补出 ${r.semantic.flagged} 条` : ''
-                toast.ok(
-                    r.candidates.length === 0
-                        ? `扫描 ${r.scanned} 条：没有发现可疑条目`
-                        : `扫描 ${r.scanned} 条：发现 ${r.candidates.length} 条可疑（已勾选高置信${sem}）`,
-                )
-            }
+            const result = await fetchers.sensitiveAudit(cfg, { semantic: refresh ? !!audit?.semantic : semantic })
+            setAudit(result)
+            setSelected(
+                prev =>
+                    new Set(
+                        result.candidates
+                            .filter(c => (refresh ? prev.has(c.bookmarkId) : c.tier === 'hit' || c.tier === 'high'))
+                            .map(c => c.bookmarkId),
+                    ),
+            )
+            setPage(p => (refresh ? Math.min(p, lastPage(result.candidates.length)) : 1))
         } catch (e) {
-            if (!silent) toast.err(`扫描失败：${e instanceof ApiError ? e.message : String(e)}`)
+            if (refresh) {
+                setAudit(null)
+                setSelected(new Set())
+            }
+            setScanError(`${refresh ? '操作已保存，结果刷新失败' : '扫描未完成'}。请重新扫描。 ${errorMessage(e)}`)
         } finally {
             setScanning(false)
         }
     }
 
-    const mark = async (ids: string[]) => {
-        if (ids.length === 0 || busy) return
+    const runAction = async (failure: string, action: () => Promise<void>) => {
+        if (locked) return
         setBusy(true)
         try {
+            await action()
+        } catch (e) {
+            toast.err(`${failure}。${errorMessage(e)}`)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const mark = (ids: string[]) =>
+        runAction('标记失败', async () => {
             const r = await fetchers.markSensitivePrivate(cfg, ids)
-            toast.ok(`已标私密 ${r.marked} 条并移入「${r.folderName}」，可在版本历史整批撤销`)
+            toast.ok(`已将 ${r.marked} 条移入「${r.folderName}」，可在书签库的版本历史撤销`)
             await scan(true)
-        } catch (e) {
-            toast.err(`操作失败：${e instanceof ApiError ? e.message : String(e)}`)
-        } finally {
-            setBusy(false)
-        }
+        })
+
+    const ignore = (id: string) =>
+        runAction('忽略失败', async () => {
+            await fetchers.ignoreSensitive(cfg, [id])
+            toast.ok('已忽略，下次体检将跳过这条书签')
+            await scan(true)
+        })
+
+    const reloadWords = () => {
+        setWordsLoading(true)
+        setWordRevision(r => r + 1)
     }
 
-    const ignore = async (ids: string[]) => {
-        if (ids.length === 0 || busy) return
-        setBusy(true)
-        try {
-            await fetchers.ignoreSensitive(cfg, ids)
-            toast.ok(`已忽略 ${ids.length} 条，下次体检不再列出`)
-            await scan(true)
-        } catch (e) {
-            toast.err(`操作失败：${e instanceof ApiError ? e.message : String(e)}`)
-        } finally {
-            setBusy(false)
-        }
-    }
-
-    const addWord = async (pattern: string) => {
-        const raw = pattern.trim()
-        if (!raw || busy) return
-        setBusy(true)
-        try {
-            const r = await fetchers.addSensitiveWord(cfg, raw)
-            setInput('')
-            toast.ok(r.created ? `已加入词表：${r.pattern}` : `词表已有：${r.pattern}`)
-            loadWords()
+    const addWord = (pattern: string, fromInput = false) => {
+        if (!pattern.trim()) return
+        return runAction('添加失败', async () => {
+            const r = await fetchers.addSensitiveWord(cfg, pattern.trim())
+            if (fromInput) setInput('')
+            toast.ok(r.created ? `已添加「${r.pattern}」` : `「${r.pattern}」已在词表中`)
+            reloadWords()
             if (audit) await scan(true)
-        } catch (e) {
-            toast.err(`加入失败：${e instanceof ApiError ? e.message : String(e)}`)
-        } finally {
-            setBusy(false)
-        }
+        })
     }
 
-    const removeWord = async (id: string, pattern: string) => {
-        setBusy(true)
-        try {
+    const removeWord = (id: string) =>
+        runAction('移除失败', async () => {
             await fetchers.deleteSensitiveWord(cfg, id)
-            toast.ok(`已从词表移除：${pattern}`)
-            loadWords()
-        } catch (e) {
-            toast.err(`移除失败：${e instanceof ApiError ? e.message : String(e)}`)
-        } finally {
-            setBusy(false)
-        }
-    }
+            toast.ok('已从自定义词表移除')
+            reloadWords()
+            if (audit) await scan(true)
+        })
 
-    const toggle = (id: string) => {
+    const candidates = audit?.candidates ?? []
+    const pageRows = candidates.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+    const selectedOnPage = pageRows.filter(c => selected.has(c.bookmarkId)).length
+    const allChecked = pageRows.length > 0 && selectedOnPage === pageRows.length
+    useEffect(() => {
+        if (pageCheckbox.current) pageCheckbox.current.indeterminate = selectedOnPage > 0 && !allChecked
+    }, [selectedOnPage, allChecked, page])
+
+    const select = (ids: string[], checked: boolean) => {
         setSelected(prev => {
             const next = new Set(prev)
-            if (next.has(id)) next.delete(id)
-            else next.add(id)
+            for (const id of ids) {
+                if (checked) next.add(id)
+                else next.delete(id)
+            }
             return next
         })
     }
 
-    const pageSize = 10
-    const candidates = audit?.candidates ?? []
-    const pageRows = candidates.slice((page - 1) * pageSize, page * pageSize)
-    const allChecked = pageRows.length > 0 && pageRows.every(c => selected.has(c.bookmarkId))
+    const words = wordList?.words ?? []
+    const visibleWords = words.slice((wordPage - 1) * PAGE_SIZE, wordPage * PAGE_SIZE)
+    const found = audit ? Object.values(audit.counts).reduce((sum, n) => sum + n, 0) : 0
 
     return (
-        <div className="text-sm">
-            <p className="text-muted-foreground mb-3 text-[13px] leading-relaxed">
-                命中词表的条目<b>不会进入 AI</b>（整理时保持原位）；漏判靠这里发现——扫描只读本地库，不抓取、不送模型。
-            </p>
-
-            <SectionTitle
-                right={
-                    <span className="flex items-center gap-2">
-                        <label className="text-muted-foreground flex cursor-pointer items-center gap-1 text-[11px]">
-                            <input
-                                type="checkbox"
-                                data-semantic-toggle
-                                className="size-3.5 accent-[var(--primary)]"
-                                checked={semantic}
-                                onChange={e => setSemantic(e.target.checked)}
-                            />
-                            语义闸
-                        </label>
-                        {selected.size > 0 && (
-                            <Btn primary size="xs" disabled={busy} onClick={() => void mark([...selected])}>
-                                <ShieldCheck className="size-3.5" /> 全部标私密（{selected.size}）
-                            </Btn>
-                        )}
-                        <Btn size="xs" disabled={scanning} onClick={() => void scan()}>
-                            {scanning ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                            ) : (
-                                <Sparkles className="size-3.5" />
-                            )}
-                            扫描书签库
-                        </Btn>
-                    </span>
-                }
-            >
-                漏判体检
-            </SectionTitle>
-
-            {!audit ? (
-                <EmptyHint>
-                    {scanning ? '正在扫描…' : '还没有扫描结果——点右上「扫描书签库」检查词表接不住的条目'}
-                </EmptyHint>
-            ) : (
-                <>
-                    <div
-                        data-audit-counts
-                        className="text-muted-foreground mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
-                    >
-                        <span>扫描 {audit.scanned} 条</span>
-                        <span>已命中 {audit.counts.hit}</span>
-                        <span>高置信 {audit.counts.high}</span>
-                        <span>中 {audit.counts.medium}</span>
-                        <span>低 {audit.counts.low}</span>
+        <div className="settings-stack text-sm">
+            <section aria-labelledby="sensitive-scan-title" className="space-y-4">
+                <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-xl p-4">
+                    <div className="min-w-0">
+                        <h4 id="sensitive-scan-title" className="settings-section-title flex items-center gap-2">
+                            <ScanSearch className="text-primary size-4" aria-hidden /> 书签体检
+                        </h4>
+                        <p className="settings-help mt-1">
+                            找出可能敏感的书签。扫描只读已有数据，不访问网站或调用 AI。
+                        </p>
                     </div>
-                    {audit.semantic && (
-                        <div
-                            data-semantic-state={audit.semantic.layer.available ? 'ready' : audit.semantic.layer.reason}
-                            data-semantic-coverage={`${audit.semantic.layer.embedded}/${audit.semantic.layer.eligible}`}
-                            className="bg-muted/40 text-muted-foreground mb-3 rounded-md px-2.5 py-1.5 text-[11px] leading-relaxed"
-                        >
-                            {audit.semantic.layer.available ? (
-                                <>
-                                    语义闸已生效：敏感原型 {audit.semantic.layer.sensitiveCount} 条 · 普通原型{' '}
-                                    {audit.semantic.layer.normalCount} 条，向量覆盖 {audit.semantic.layer.embedded}/
-                                    {audit.semantic.layer.eligible}；本轮判定 {audit.semantic.judged} 条，补出{' '}
-                                    {audit.semantic.flagged} 条（余量阈值 {audit.semantic.layer.threshold}）
-                                </>
-                            ) : audit.semantic.layer.reason === 'no_vectors' ? (
-                                <>
-                                    语义闸待激活：当前没有书签向量（0/{audit.semantic.layer.eligible}
-                                    ）。在部署环境配置本地 embedding 服务（EMBED_BASE_URL，如 Ollama +
-                                    bge-m3）后，后台涓流会自动补齐向量
-                                </>
-                            ) : (
-                                <>
-                                    语义闸待激活：已知敏感样本不足（敏感原型 {audit.semantic.layer.sensitiveCount} 条 /
-                                    需要 5 条以上），先让词表命中更多条目或等向量补齐
-                                </>
-                            )}
-                        </div>
-                    )}
-                    {candidates.length === 0 ? (
-                        <EmptyHint>没有发现可疑条目（词表 + 双信号都未命中）</EmptyHint>
-                    ) : (
-                        <>
-                            <div className="text-muted-foreground grid grid-cols-[24px_1fr_150px_96px] items-center gap-2 border-b pb-1.5 text-[11px]">
-                                <span>
-                                    <input
-                                        type="checkbox"
-                                        aria-label="全选本页"
-                                        className="size-3.5 accent-[var(--primary)]"
-                                        checked={allChecked}
-                                        onChange={() => {
-                                            setSelected(prev => {
-                                                const next = new Set(prev)
-                                                for (const c of pageRows) {
-                                                    if (allChecked) next.delete(c.bookmarkId)
-                                                    else next.add(c.bookmarkId)
-                                                }
-                                                return next
-                                            })
-                                        }}
-                                    />
-                                </span>
-                                <span>标题 / 信号</span>
-                                <span className="truncate">域名</span>
-                                <span className="text-right">操作</span>
-                            </div>
-                            <div>
-                                {pageRows.map(c => (
-                                    <div
-                                        key={c.bookmarkId}
-                                        data-audit-row={c.bookmarkId}
-                                        data-audit-tier={c.tier}
-                                        className="data-row grid grid-cols-[24px_1fr_150px_96px] items-center gap-2 py-2"
-                                    >
-                                        <input
-                                            type="checkbox"
-                                            aria-label={`选择 ${c.title}`}
-                                            className="size-3.5 accent-[var(--primary)]"
-                                            checked={selected.has(c.bookmarkId)}
-                                            onChange={() => toggle(c.bookmarkId)}
-                                        />
-                                        <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5">
-                                                <Badge
-                                                    variant="outline"
-                                                    className={cn(
-                                                        'shrink-0 px-1.5 py-0 text-[10px] font-normal',
-                                                        TIER_META[c.tier].cls,
-                                                    )}
-                                                >
-                                                    {TIER_META[c.tier].label}
-                                                </Badge>
-                                                <span className="truncate text-[13px]" title={c.title}>
-                                                    {c.title || '（无标题）'}
-                                                </span>
-                                            </div>
-                                            <p
-                                                className="text-muted-foreground mt-0.5 truncate text-[11px]"
-                                                title={c.signals.join(' · ')}
-                                            >
-                                                {c.signals.join(' · ')}
-                                                {c.folderName ? ` · 在「${c.folderName}」` : ''}
-                                            </p>
-                                        </div>
-                                        <span className="text-muted-foreground truncate text-[11px]" title={c.url}>
-                                            {hostOfUrl(c.url)}
-                                        </span>
-                                        <span className="flex items-center justify-end gap-1">
-                                            <Button
-                                                variant="ghost"
-                                                size="xs"
-                                                title="标私密并移入私人收藏"
-                                                disabled={busy}
-                                                onClick={() => void mark([c.bookmarkId])}
-                                            >
-                                                <ShieldCheck className="size-3.5" />
-                                            </Button>
-                                            <Button
-                                                variant="ghost"
-                                                size="xs"
-                                                title="把该域名加入词表（以后直接拦）"
-                                                disabled={busy}
-                                                onClick={() => void addWord(hostOfUrl(c.url))}
-                                            >
-                                                <Plus className="size-3.5" />
-                                            </Button>
-                                            <Button
-                                                variant="ghost"
-                                                size="xs"
-                                                title="不是敏感内容（不再列出）"
-                                                disabled={busy}
-                                                onClick={() => void ignore([c.bookmarkId])}
-                                            >
-                                                <Check className="size-3.5" />
-                                            </Button>
-                                        </span>
-                                    </div>
-                                ))}
-                            </div>
-                            <NumberedPagination
-                                page={page}
-                                total={candidates.length}
-                                pageSize={pageSize}
-                                onPageChange={setPage}
-                            />
-                        </>
-                    )}
-                </>
-            )}
-
-            <div className="mt-6">
-                <SectionTitle>词表</SectionTitle>
-                <div className="mb-3 flex gap-1.5">
-                    <Input
-                        className="h-8 flex-1 text-xs"
-                        value={input}
-                        placeholder="域名片段或标题词，如 example.xyz / 探花"
-                        onChange={e => setInput(e.target.value)}
-                        onKeyDown={e => e.key === 'Enter' && void addWord(input)}
-                    />
-                    <Btn onClick={() => void addWord(input)} disabled={busy || !input.trim()}>
-                        <Plus /> 添加
-                    </Btn>
+                    <Button variant={audit ? 'outline' : 'default'} disabled={locked} onClick={() => void scan()}>
+                        {scanning ? <Loader2 className="animate-spin" /> : null}
+                        {scanning ? '正在扫描…' : audit ? '重新扫描' : '扫描书签库'}
+                    </Button>
                 </div>
-                {words.length === 0 ? (
-                    <EmptyHint>还没有自定义词素（内置词表 {builtinCount} 条已在生效）</EmptyHint>
-                ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                        {words.map(w => (
-                            <span
-                                key={w.id}
-                                className="bg-muted/60 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs"
-                            >
-                                <code className="font-mono">{w.pattern}</code>
-                                <button
-                                    className="text-muted-foreground hover:text-destructive rounded p-0.5"
-                                    title="从词表移除"
-                                    onClick={() => void removeWord(w.id, w.pattern)}
-                                >
-                                    <Trash2 className="size-3" />
-                                </button>
-                            </span>
-                        ))}
+
+                {scanError && (
+                    <p role="alert" className="text-destructive text-xs wrap-break-word">
+                        {scanError}
+                    </p>
+                )}
+
+                <ScanOptions semantic={semantic} onChange={setSemantic} disabled={locked} result={audit?.semantic} />
+
+                {audit && (
+                    <div aria-busy={scanning} className="space-y-3">
+                        <div data-audit-counts role="status">
+                            <p className="flex items-center gap-2 font-semibold">
+                                <ClipboardCheck className="size-4" aria-hidden />
+                                {found ? `${found} 条待检查` : '未发现需要检查的书签'}
+                            </p>
+                            <p className="settings-help mt-1">
+                                已扫描 {audit.scanned} 条
+                                {found > candidates.length && `，本次列出前 ${candidates.length} 条`}
+                                {found > 0 &&
+                                    (audit.counts.hit + audit.counts.high > 0
+                                        ? '。扫描时默认勾选词表命中和高风险书签，请核对后处理。'
+                                        : '。请核对后选择要处理的书签。')}
+                            </p>
+                        </div>
+                        {candidates.length > 0 && (
+                            <>
+                                <div className="bg-muted/50 rounded-lg px-3 py-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                                            <label className="flex cursor-pointer items-center gap-2 text-xs">
+                                                <input
+                                                    ref={pageCheckbox}
+                                                    type="checkbox"
+                                                    className={CHECKBOX}
+                                                    checked={allChecked}
+                                                    disabled={locked}
+                                                    onChange={e =>
+                                                        select(
+                                                            pageRows.map(c => c.bookmarkId),
+                                                            e.target.checked,
+                                                        )
+                                                    }
+                                                />
+                                                全选本页
+                                            </label>
+                                            <span className="text-xs font-medium" aria-live="polite">
+                                                已选 {selected.size} 条
+                                            </span>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1">
+                                            <Button
+                                                variant="ghost"
+                                                size="xs"
+                                                disabled={locked || !selected.size}
+                                                onClick={() => setSelected(new Set())}
+                                            >
+                                                清空选择
+                                            </Button>
+                                            <Button
+                                                size="xs"
+                                                aria-label={`将已选 ${selected.size} 条标为私密`}
+                                                disabled={locked || !selected.size}
+                                                onClick={() => void mark([...selected])}
+                                            >
+                                                标为私密
+                                            </Button>
+                                        </div>
+                                    </div>
+                                    <p className="settings-help mt-1">
+                                        标为私密后移入「私人收藏」，可在书签库的版本历史撤销。
+                                    </p>
+                                </div>
+                                <ul aria-label="体检结果">
+                                    {pageRows.map(c => {
+                                        const title = c.title || '无标题'
+                                        const host = hostOf(c.url)
+                                        const location = [host, c.folderName && `位于「${c.folderName}」`]
+                                            .filter(Boolean)
+                                            .join(' · ')
+                                        return (
+                                            <li
+                                                key={c.bookmarkId}
+                                                data-audit-row={c.bookmarkId}
+                                                data-audit-tier={c.tier}
+                                                className="data-row grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5 rounded-md px-3 py-2.5 xl:grid-cols-[auto_minmax(0,1fr)_auto] xl:items-center"
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    aria-label={`选择 ${title}`}
+                                                    className={cn(CHECKBOX, 'mt-0.5')}
+                                                    checked={selected.has(c.bookmarkId)}
+                                                    disabled={locked}
+                                                    onChange={e => select([c.bookmarkId], e.target.checked)}
+                                                />
+                                                <div className="min-w-0 space-y-0.5">
+                                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                        <span className="min-w-0 text-sm font-medium wrap-break-word">
+                                                            {title}
+                                                        </span>
+                                                        <span
+                                                            className={cn(
+                                                                'bg-muted rounded px-1.5 py-0.5 text-xs',
+                                                                c.tier === 'hit'
+                                                                    ? 'text-destructive'
+                                                                    : c.tier === 'high'
+                                                                      ? 'text-amber-700 dark:text-amber-400'
+                                                                      : 'text-muted-foreground',
+                                                            )}
+                                                        >
+                                                            {TIER_LABEL[c.tier]}
+                                                        </span>
+                                                    </div>
+                                                    {location && (
+                                                        <p className="text-muted-foreground text-xs wrap-break-word">
+                                                            {location}
+                                                        </p>
+                                                    )}
+                                                    <p className="text-muted-foreground text-xs wrap-break-word">
+                                                        {c.signals.join(' · ')}
+                                                    </p>
+                                                </div>
+                                                <div className="col-start-2 flex flex-wrap gap-1 xl:col-start-3">
+                                                    <Button
+                                                        variant="secondary"
+                                                        size="xs"
+                                                        disabled={locked}
+                                                        onClick={() => void mark([c.bookmarkId])}
+                                                    >
+                                                        标为私密
+                                                    </Button>
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="xs"
+                                                        disabled={locked || !host}
+                                                        title={host && `将 ${host} 加入拦截词表`}
+                                                        onClick={() => void addWord(host)}
+                                                    >
+                                                        域名加入词表
+                                                    </Button>
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="xs"
+                                                        disabled={locked}
+                                                        title="后续体检跳过这条书签"
+                                                        onClick={() => void ignore(c.bookmarkId)}
+                                                    >
+                                                        忽略
+                                                    </Button>
+                                                </div>
+                                            </li>
+                                        )
+                                    })}
+                                </ul>
+                                <NumberedPagination
+                                    label="体检结果分页"
+                                    page={page}
+                                    total={candidates.length}
+                                    pageSize={PAGE_SIZE}
+                                    disabled={locked}
+                                    onPageChange={setPage}
+                                />
+                            </>
+                        )}
                     </div>
                 )}
-                <p className="text-muted-foreground mt-2 text-[11px] leading-relaxed">
-                    内置词表 {builtinCount} 条（代码常量，不可删）+ 自定义 {words.length} 条。命中即不进 AI
-                    批次，整理时保持原位。
-                </p>
-            </div>
+            </section>
+
+            <section aria-labelledby="sensitive-words-title" className="space-y-3">
+                <div>
+                    <h4 id="sensitive-words-title" className="settings-section-title flex items-center gap-2">
+                        <ListFilter className="size-4" aria-hidden /> 拦截词表
+                    </h4>
+                    <p className="settings-help mt-1">
+                        命中内置或自定义词表的书签会跳过 AI 整理，保留在原目录。
+                    </p>
+                    {wordList && !wordError && (
+                        <p className="text-muted-foreground mt-1 text-xs">
+                            内置规则 {wordList.builtinCount} 条，已生效
+                        </p>
+                    )}
+                </div>
+                <form
+                    className="space-y-1.5"
+                    onSubmit={e => {
+                        e.preventDefault()
+                        void addWord(input, true)
+                    }}
+                >
+                    <label htmlFor={wordInputId} className="text-sm font-medium">
+                        添加自定义规则
+                    </label>
+                    <div className="flex items-center gap-2">
+                        <Input
+                            id={wordInputId}
+                            className="min-w-0 text-sm"
+                            value={input}
+                            placeholder="域名片段或标题关键词"
+                            onChange={e => setInput(e.target.value)}
+                        />
+                        <Button variant="outline" type="submit" disabled={locked || !input.trim()}>
+                            <Plus /> 添加
+                        </Button>
+                    </div>
+                </form>
+                {wordsLoading ? (
+                    <p role="status" className="text-muted-foreground text-xs">
+                        正在加载词表…
+                    </p>
+                ) : wordError ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                        <p role="alert" className="text-destructive text-xs wrap-break-word">
+                            词表加载失败。{wordError}
+                        </p>
+                        <Button variant="outline" size="xs" onClick={reloadWords}>
+                            重试
+                        </Button>
+                    </div>
+                ) : words.length === 0 ? (
+                    <p className="text-muted-foreground text-xs">还没有自定义规则。</p>
+                ) : (
+                    <>
+                        <ul aria-label="自定义规则">
+                            {visibleWords.map((w, index) => (
+                                <Fragment key={w.id}>
+                                    {index > 0 && <li className="bg-border/60 mx-2 h-px" aria-hidden />}
+                                    <li className="data-row flex items-center justify-between gap-3 rounded-md px-2 py-1.5">
+                                        <span className="min-w-0 text-sm wrap-break-word">{w.pattern}</span>
+                                        <Button
+                                            variant="ghost"
+                                            size="xs"
+                                            aria-label={`移除规则 ${w.pattern}`}
+                                            disabled={locked}
+                                            onClick={() => void removeWord(w.id)}
+                                        >
+                                            移除
+                                        </Button>
+                                    </li>
+                                </Fragment>
+                            ))}
+                        </ul>
+                        <NumberedPagination
+                            label="自定义规则分页"
+                            page={wordPage}
+                            total={words.length}
+                            pageSize={PAGE_SIZE}
+                            disabled={locked}
+                            onPageChange={setWordPage}
+                        />
+                    </>
+                )}
+            </section>
         </div>
     )
 }

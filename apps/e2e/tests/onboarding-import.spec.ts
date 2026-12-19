@@ -1,11 +1,5 @@
 /**
- * 安装引导导入 E2E（2026-11-23 自主评审 R1 回归锁）。
- *
- * welcome 页「直接读取浏览器书签」真实跑完一遍导入（真服务端 + 未打包扩展），断言库侧目录层级成立：
- * 旧实现按「path 是否为空」判虚拟根，逐层命中同一条件——所有书签 folderPath 恒为 []，
- * 父 / 子目录根本不会建出来，本用例会红。同时锁定「一条超长标题不会让整批 400」。
- *
- * 隔离：鉴权 fixture（3008）+ 全新数据目录，不触碰真实库（D81 §5 批量一的口径）。
+ * D242：管理台首页导入本机书签。真服务端 + 未打包扩展，断言库侧目录层级成立。
  */
 import { test, expect, chromium, type BrowserContext } from '@playwright/test'
 import { AUTH_BASE, EXTENSION_PATH, FIXTURE_ADMIN, startAuthServer, stopServer, withStrayBlock } from './fixtures'
@@ -36,7 +30,6 @@ const api = async (pathName: string): Promise<unknown> => {
 type LibFolder = { id: string; name: string; parent_id: string | null }
 type LibBookmark = { id: string; title: string; url_raw: string; folder_id: string }
 
-/** 在扩展页里操作真实浏览器书签树（扩展页具备 bookmarks 权限） */
 const createBookmark = (page: import('@playwright/test').Page, parentId: string, title: string, url?: string) =>
     page.evaluate(
         m =>
@@ -48,7 +41,7 @@ const createBookmark = (page: import('@playwright/test').Page, parentId: string,
         { parentId, title, url },
     )
 
-test('welcome「直接读取浏览器书签」：多级目录入库 + 超长标题不炸批次', async () => {
+test('管理台首页导入本机书签：多级目录入库 + 超长标题不炸批次', async () => {
     context = await chromium.launchPersistentContext(
         '',
         withStrayBlock({
@@ -64,19 +57,22 @@ test('welcome「直接读取浏览器书签」：多级目录入库 + 超长标�
         sw = context.serviceWorkers().find(w => w.url().startsWith('chrome-extension://'))
     }
     const extId = new URL(sw!.url()).host
-    const page = await context.newPage()
-    await page.goto(`chrome-extension://${extId}/welcome.html`)
-    await page.waitForLoadState()
-
-    // 连接配置写进扩展 storage（welcome 页自己的 api() 也读它），再 reload 让页面读到
-    await page.evaluate(cfg => new Promise<void>(resolve => chrome.storage.local.set(cfg, () => resolve())), {
-        serverUrl: AUTH_BASE,
-        activeServer: AUTH_BASE,
-        token: adminToken,
-        servers: [{ url: AUTH_BASE, label: 'e2e', mode: 'self' }],
-    })
-    await page.reload()
-    await page.waitForLoadState()
+    await sw!.evaluate(auth => chrome.storage.local.set({
+        serverUrl: auth,
+        activeServer: auth,
+        servers: [{ url: auth, label: 'e2e', mode: 'self' }],
+    }), AUTH_BASE)
+    const popup = await context.newPage()
+    await popup.goto(`chrome-extension://${extId}/popup.html`)
+    await popup.getByText('服务连接').click()
+    const opened = context.waitForEvent('page')
+    await popup.getByText('保存并前往管理台').click()
+    const web = await opened
+    await web.locator('#login-username').fill(FIXTURE_ADMIN.username)
+    await web.locator('#login-password').fill(FIXTURE_ADMIN.password)
+    await web.locator('button[type=submit]').click()
+    await expect(web.getByRole('button', { name: '浏览器已连接' })).toBeVisible()
+    await expect(web).toHaveURL(AUTH_BASE + '/#overview')
 
     const stamp = Date.now()
     const parentTitle = `验收目录${stamp}`
@@ -84,45 +80,41 @@ test('welcome「直接读取浏览器书签」：多级目录入库 + 超长标�
     const deepUrl = `https://welcome-${stamp}.test/deep`
     const rootUrl = `https://welcome-${stamp}.test/root`
     const longUrl = `https://welcome-${stamp}.test/long`
-    const longTitle = '超长标题'.repeat(200) // 800 字符，远超 schema 512
+    const stayUrl = `https://github.com/d244-stay-${stamp}`
+    const longTitle = '超长标题'.repeat(200)
 
-    const parentId = await createBookmark(page, '1', parentTitle)
-    const childId = await createBookmark(page, parentId, childTitle)
-    await createBookmark(page, childId, '深链书签', deepUrl)
-    await createBookmark(page, '1', '根书签', rootUrl)
-    await createBookmark(page, '1', longTitle, longUrl)
+    const helper = await context.newPage()
+    await helper.goto(`chrome-extension://${extId}/welcome.html`)
+    const parentId = await createBookmark(helper, '1', parentTitle)
+    const childId = await createBookmark(helper, parentId, childTitle)
+    await createBookmark(helper, childId, '深链书签', deepUrl)
+    await createBookmark(helper, childId, '应留在原子目录', stayUrl)
+    await createBookmark(helper, '1', '根书签', rootUrl)
+    await createBookmark(helper, '1', longTitle, longUrl)
+    await helper.close()
 
-    await expect(page.getByText('直接读取浏览器书签')).toBeVisible()
-    await page.getByRole('button', { name: /直接读取浏览器书签/ }).click()
-    // 走完导入 + 规则整理进入 Aha 页（无 LLM 时规则引擎仍能跑；整理失败也应显示导入完成）
-    await expect(page.getByRole('heading', { name: /已经帮你整理好了|书签已经导入完成/ })).toBeVisible({
-        timeout: 120_000,
-    })
+    await web.reload()
+    await expect(web.getByTestId('empty-guide')).toBeVisible()
+    await web.getByRole('button', { name: /导入本机/ }).click()
+    await expect(web.getByTestId('import-result')).toBeVisible({ timeout: 120_000 })
+    await expect(web.getByRole('heading', { name: /下午好|早上好|晚上好|中午好/ })).toBeVisible()
+    await expect(web.getByText(/共 4 条书签/).first()).toBeVisible()
 
     const folders = (await api('/folders')) as LibFolder[]
     const parent = folders.find(f => f.name === parentTitle)
     const child = folders.find(f => f.name === childTitle)
-    // R1：目录层级成立（旧实现的 folderPath 恒为 []，两个目录都不会存在）
     expect(parent, '父目录应由导入创建在库根').toBeTruthy()
     expect(parent!.parent_id).toBeNull()
     expect(child?.parent_id).toBe(parent!.id)
+    expect(folders.some(f => f.name === '开发' && f.parent_id === null), '首次导入不应自动整理出规则目录').toBe(false)
 
     const bookmarks = (await api('/bookmarks?limit=2000')) as LibBookmark[]
     expect(bookmarks.some(b => b.url_raw === deepUrl)).toBe(true)
     expect(bookmarks.some(b => b.url_raw === rootUrl)).toBe(true)
-    // R4：超长标题被截断后仍然入库（未被截断时 schema 校验会让整批 400，导入停在失败页）
+    const stayed = bookmarks.find(b => b.url_raw === stayUrl)
+    expect(stayed, '规则域名书签也应留在导入时的原目录').toBeTruthy()
+    expect(stayed!.folder_id).toBe(child!.id)
     const long = bookmarks.find(b => b.url_raw === longUrl)
     expect(long, '超长标题不应导致整批 400').toBeTruthy()
     expect(long!.title.length).toBeLessThanOrEqual(200)
-
-    await page.getByRole('button', { name: /使用指南/ }).click()
-    const opened = context.waitForEvent('page')
-    await page.getByRole('button', { name: '浏览器与同步' }).click()
-    const admin = await opened
-    await admin.waitForURL(AUTH_BASE + '/#settings/browser')
-    await expect(admin.locator('#sync-master')).toBeVisible()
-    await page.goto(`chrome-extension://${extId}/viewer.html?bookmarkId=${long!.id}`)
-    const fromViewer = context.waitForEvent('page')
-    await page.getByRole('button', { name: '管理台设置' }).click()
-    await expect((await fromViewer).locator('#sync-master')).toBeVisible()
 }, 180_000)

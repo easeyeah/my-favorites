@@ -127,15 +127,6 @@ export interface LinkResult {
     added_at?: string
 }
 
-export interface ArchiveCandidate {
-    id: string
-    title: string
-    url_canonical: string
-    folder_id: string
-    added_at: string
-    hasSnapshot: boolean
-}
-
 export interface LinkCheckReport {
     id: string
     created_at: string
@@ -146,7 +137,6 @@ export interface LinkCheckReport {
         normal: number
         deadWithSnapshot?: number
         results?: LinkResult[]
-        archiveCandidates?: ArchiveCandidate[]
     }
 }
 
@@ -154,7 +144,8 @@ export interface LinkSummary {
     dead: number
     suspect: number
     lastCheck: { at: string; checked: number } | null
-    archiveCandidates: ArchiveCandidate[]
+    /** D246：当前范围内是否已有书签被检测过 */
+    scopeChecked?: boolean
 }
 
 export interface LinkCheckTaskView {
@@ -348,7 +339,7 @@ export type OrganizeTaskStatus =
 
 export interface OrganizeTask {
     id: string
-    scope: 'folder' | 'library'
+    scope: 'folder' | 'library' | 'selection'
     folder_id: string
     folder_name: string
     status: OrganizeTaskStatus
@@ -432,6 +423,19 @@ export interface OrganizePreviewItem {
     host: string
     favicon_url: string | null
     action: 'in' | 'keep' | 'out' | 'convert'
+    fromPath: string | null
+    toPath: string | null
+    reason: string | null
+    verdict: number | null
+    stale: string | null
+}
+
+export interface OrganizeReclassifyItem {
+    itemId: string
+    bookmarkId: string
+    title: string
+    host: string
+    action: 'move' | 'keep' | 'convert'
     fromPath: string | null
     toPath: string | null
     reason: string | null

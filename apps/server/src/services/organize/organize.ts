@@ -158,8 +158,13 @@ export function enqueueMirrorMoves(
             deviceId: ident.device_id,
             op: 'move',
             browserBookmarkId: ident.browser_bookmark_id,
-            targetBrowserParentId: `mf-folder:${target.name}`,
-            payload: { folderName: target.name, appFolderId: target.id },
+            targetBrowserParentId: `app-folder:${target.id}`,
+            payload: {
+                folderName: target.name,
+                appFolderId: target.id,
+                folderPath: store.folderPath(target.id),
+                folderRoot: target.root === 'other' ? 'other' : 'bar',
+            },
         })
     }
 }
@@ -188,9 +193,10 @@ export function enqueueBrowserReorder(store: Store, deviceId?: string): { queued
         }
         if (byDevice.size === 0) continue
         folders++
-        const target = `mf-folder:${folder.name}`
+        const target = `app-folder:${folder.id}`
         for (const [dev, order] of byDevice) {
             store.cancelPendingReorderOps(dev, target)
+            store.cancelPendingReorderOps(dev, `mf-folder:${folder.name}`)
             store.enqueueBrowserOp({
                 deviceId: dev,
                 op: 'reorder',
@@ -1000,10 +1006,20 @@ export class OrganizeService {
                             deviceId: ident.device_id,
                             op: 'move',
                             browserBookmarkId: ident.browser_bookmark_id,
-                            targetBrowserParentId: `mf-folder:${folder.name}`,
-                            payload: { folderName: folder.name, appFolderId: folder.id },
+                            targetBrowserParentId: `app-folder:${folder.id}`,
+                            payload: {
+                                folderName: folder.name,
+                                appFolderId: folder.id,
+                                folderPath: this.store.folderPath(folder.id),
+                                folderRoot: folder.root === 'other' ? 'other' : 'bar',
+                            },
                         })
-                        this.store.cancelPendingBrowserOps(ident.device_id, ident.browser_bookmark_id, folder.name)
+                        this.store.cancelPendingBrowserOps(
+                            ident.device_id,
+                            ident.browser_bookmark_id,
+                            folder.name,
+                            folder.id,
+                        )
                     }
                     undoActions.push({
                         type: 'move',
@@ -1105,13 +1121,19 @@ export class OrganizeService {
                                     deviceId: ident.device_id,
                                     op: 'move',
                                     browserBookmarkId: ident.browser_bookmark_id,
-                                    targetBrowserParentId: `mf-folder:${folder.name}`,
-                                    payload: { folderName: folder.name, appFolderId: folder.id },
+                                    targetBrowserParentId: `app-folder:${folder.id}`,
+                                    payload: {
+                                        folderName: folder.name,
+                                        appFolderId: folder.id,
+                                        folderPath: this.store.folderPath(folder.id),
+                                        folderRoot: folder.root === 'other' ? 'other' : 'bar',
+                                    },
                                 })
                                 this.store.cancelPendingBrowserOps(
                                     ident.device_id,
                                     ident.browser_bookmark_id,
                                     folder.name,
+                                    folder.id,
                                 )
                             }
                             movedBack = true
@@ -1197,6 +1219,128 @@ export class OrganizeService {
                     reconverted.push(bmId)
                     lifecycleChanged.push(bmId)
                     reversed++
+                } else if (a.type === 'rename') {
+                    const folderId = String(a.folderId ?? '')
+                    const current = this.store.getFolder(folderId)
+                    if (!current) {
+                        skipped.push({ bookmarkId: '', reason: 'folder_missing' })
+                        continue
+                    }
+                    const revAfter = a.revAfter as number | undefined
+                    if (revAfter !== undefined && (current.rev ?? 0) !== revAfter) {
+                        skipped.push({ bookmarkId: '', reason: 'folder_modified_by_user' })
+                        continue
+                    }
+                    const fromName = typeof a.fromName === 'string' ? a.fromName : ''
+                    if (!fromName) {
+                        skipped.push({ bookmarkId: '', reason: 'folder_modified_by_user' })
+                        continue
+                    }
+                    const renamed = this.store.renameFolder(folderId, fromName)
+                    if (!renamed) {
+                        skipped.push({ bookmarkId: '', reason: 'folder_modified_by_user' })
+                        continue
+                    }
+                    undoActions.push({
+                        type: 'rename',
+                        folderId,
+                        fromName: current.name,
+                        toName: fromName,
+                        revAfter: renamed.rev ?? 0,
+                    })
+                    reversed++
+                } else if (a.type === 'moveFolder') {
+                    const folderId = String(a.folderId ?? '')
+                    const current = this.store.getFolder(folderId)
+                    if (!current) {
+                        skipped.push({ bookmarkId: '', reason: 'folder_missing' })
+                        continue
+                    }
+                    const revAfter = a.revAfter as number | undefined
+                    if (revAfter !== undefined && (current.rev ?? 0) !== revAfter) {
+                        skipped.push({ bookmarkId: '', reason: 'folder_modified_by_user' })
+                        continue
+                    }
+                    const fromParentId = a.fromParentId == null || a.fromParentId === '' ? null : String(a.fromParentId)
+                    if (fromParentId && !this.store.getFolder(fromParentId)) {
+                        skipped.push({ bookmarkId: '', reason: 'target_folder_missing' })
+                        continue
+                    }
+                    const fromRoot = a.fromRoot === 'other' ? 'other' : 'bar'
+                    const moved = this.store.moveFolder(folderId, fromParentId, fromRoot)
+                    if (!moved) {
+                        skipped.push({ bookmarkId: '', reason: 'invalid_move' })
+                        continue
+                    }
+                    undoActions.push({
+                        type: 'moveFolder',
+                        folderId,
+                        fromParentId: current.parent_id,
+                        toParentId: fromParentId,
+                        fromRoot: current.root === 'other' ? 'other' : 'bar',
+                        toRoot: fromRoot,
+                        revAfter: moved.rev ?? 0,
+                    })
+                    reversed++
+                } else if (a.type === 'updateBookmark') {
+                    const bmId = String(a.bookmarkId ?? '')
+                    const current = this.store.getBookmark(bmId)
+                    if (!current) {
+                        skipped.push({ bookmarkId: bmId, reason: 'bookmark_deleted' })
+                        continue
+                    }
+                    if (current.materialized_at) {
+                        skipped.push({ bookmarkId: bmId, reason: 'converted_to_material' })
+                        continue
+                    }
+                    const revAfter = a.revisionAfter as number | undefined
+                    if (revAfter !== undefined && current.content_revision !== revAfter) {
+                        skipped.push({ bookmarkId: bmId, reason: 'modified_after_apply' })
+                        continue
+                    }
+                    const fields: {
+                        title?: string
+                        description?: string | null
+                        url_raw?: string
+                        url_canonical?: string
+                        url_key_version?: number
+                    } = {}
+                    if (typeof a.fromTitle === 'string') fields.title = a.fromTitle
+                    if (a.fromDescription !== undefined) {
+                        fields.description = a.fromDescription == null ? null : String(a.fromDescription)
+                    }
+                    if (typeof a.fromUrl === 'string' && a.fromUrl !== current.url_raw) {
+                        const canon = canonicalizeUrl(a.fromUrl)
+                        if (!canon) {
+                            skipped.push({ bookmarkId: bmId, reason: 'modified_after_apply' })
+                            continue
+                        }
+                        const dup = this.store.findByCanonical(canon.canonical)
+                        if (dup && dup.id !== bmId) {
+                            skipped.push({ bookmarkId: bmId, reason: 'duplicate_url' })
+                            continue
+                        }
+                        fields.url_raw = a.fromUrl
+                        fields.url_canonical = canon.canonical
+                        fields.url_key_version = canon.rulesVersion
+                        this.store.clearCache(bmId)
+                    }
+                    if (Object.keys(fields).length === 0) continue
+                    this.store.updateBookmark(bmId, fields)
+                    const after = this.store.getBookmark(bmId)
+                    undoActions.push({
+                        type: 'updateBookmark',
+                        bookmarkId: bmId,
+                        fromTitle: current.title,
+                        toTitle: after?.title ?? current.title,
+                        fromUrl: current.url_raw,
+                        toUrl: after?.url_raw ?? current.url_raw,
+                        fromDescription: current.description,
+                        toDescription: after?.description ?? current.description,
+                        revisionAfter: after?.content_revision ?? current.content_revision,
+                    })
+                    reversed++
+                    restoredBookmarks++
                 }
             }
             // 撤销本身是一条可审计的新版本（原历史保留、标记 reverted）

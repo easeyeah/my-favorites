@@ -3,18 +3,18 @@ import { Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Btn, EmptyHint, toast } from '@/components/shared'
+import { Btn, EmptyHint, NumberedPagination, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
 import { SectionTitle } from '@/components/settings/section-title'
 import { ApiError, apiCall, fetchers } from '@/lib/api'
 
-// ---------- 存储用量面板 ----------
-
-// ---------- 隐私域名清单 ----------
+const PAGE_SIZE = 10
 
 export function PrivacyCard() {
     const { cfg, refreshBadges } = useShell()
     const [patterns, setPatterns] = useState<string[]>([])
+    const [page, setPage] = useState(1)
+    const current = Math.min(page, Math.max(1, Math.ceil(patterns.length / PAGE_SIZE)))
     const [input, setInput] = useState('')
     const [removeTarget, setRemoveTarget] = useState<string | null>(null)
 
@@ -37,6 +37,7 @@ export function PrivacyCard() {
                 { method: 'POST', body: JSON.stringify(body) },
             )
             setPatterns(r.patterns)
+            setPage(previous => Math.min(previous, Math.max(1, Math.ceil(r.patterns.length / PAGE_SIZE))))
             toast.ok(okText(r.purged))
             refreshBadges()
         } catch (e) {
@@ -55,35 +56,51 @@ export function PrivacyCard() {
             <SectionTitle>域名清单</SectionTitle>
             <div className="mb-3 flex gap-1.5">
                 <Input
-                    className="h-8 flex-1 text-xs"
+                    className="h-8 flex-1"
+                    aria-label="隐私域名模式"
                     value={input}
                     placeholder="*.example.com 或 example.com，回车添加"
                     onChange={e => setInput(e.target.value)}
                     onKeyDown={e => e.key === 'Enter' && add()}
                 />
-                <Btn onClick={add}>
+                <Btn onClick={add} disabled={!input.trim()}>
                     <Plus /> 添加
                 </Btn>
             </div>
             {patterns.length === 0 ? (
                 <EmptyHint>清单为空（默认内置清单未加载？）</EmptyHint>
             ) : (
-                <div className="divide-border/60 max-h-96 divide-y overflow-y-auto">
-                    {patterns.map(p => (
-                        <div key={p} className="flex items-center gap-2 px-1 py-2.5 text-[13px]">
-                            <code className="flex-1 truncate font-mono text-xs">{p}</code>
-                            <button
-                                className="text-destructive shrink-0 rounded p-1 hover:underline"
-                                title="从清单移除（若为内置规则，服务端会保留）"
-                                onClick={() => setRemoveTarget(p)}
-                            >
-                                <Trash2 className="size-3.5" />
-                            </button>
-                        </div>
-                    ))}
+                <div>
+                    <ul aria-label="隐私域名">
+                        {patterns.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE).map((pattern, index) => (
+                            <li key={pattern}>
+                                {index > 0 && <div aria-hidden className="mx-2 h-px bg-border/60" />}
+                                <div className="data-row flex items-center gap-2 px-2 py-1.5">
+                                    <code className="min-w-0 flex-1 break-all text-[13px]">{pattern}</code>
+                                    <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        className="w-7 p-0 text-destructive"
+                                        title="从清单移除（若为内置规则，服务端会保留）"
+                                        aria-label={`移除 ${pattern}`}
+                                        onClick={() => setRemoveTarget(pattern)}
+                                    >
+                                        <Trash2 />
+                                    </Button>
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+                    <NumberedPagination
+                        label="隐私域名分页"
+                        page={current}
+                        total={patterns.length}
+                        pageSize={PAGE_SIZE}
+                        onPageChange={setPage}
+                    />
                 </div>
             )}
-            <p className="text-muted-foreground mt-2 text-[11px] leading-relaxed">
+            <p className="settings-help mt-3">
                 清单内的站点：只存 URL · 不抓正文 · 不送 AI · 不生成快照 · 不出现在公开导航站。
             </p>
 

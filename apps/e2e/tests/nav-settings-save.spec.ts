@@ -21,6 +21,7 @@ let dataDir = ''
 let slug = ''
 
 interface SiteDetail {
+    title: string
     template: string
     revision: number
     itemCount: number
@@ -116,6 +117,10 @@ async function openPage(): Promise<Page> {
     return page
 }
 
+function settingsMenu(page: Page) {
+    return page.getByRole('navigation', { name: '导航站设置分类' })
+}
+
 /** 打开「选择目录」弹窗并勾选若干目录后点完成 */
 async function pickFolders(page: Page, names: RegExp[]) {
     await page.getByRole('button', { name: '选择目录' }).click()
@@ -157,6 +162,7 @@ test.describe.serial('导航站设置页（真服务端）', () => {
         expect(((await (await fetch(`${BASE}/api/v1/nav/sites`)).json()) as unknown[]).length).toBe(0)
 
         // 换主题色 → 发布（范围与外观一次保存）
+        await settingsMenu(page).getByRole('button', { name: '外观' }).click()
         await page.getByRole('button', { name: '主题色 #0e9384' }).click()
         const publishBtn = page.getByRole('button', { name: '发布导航站' })
         await expect(publishBtn).toBeEnabled()
@@ -245,6 +251,7 @@ test.describe.serial('导航站设置页（真服务端）', () => {
         await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
 
         // 只改明暗 → 「保存」→ 走配置更新：revision 不变（访客密码凭证不失效），公开页生效
+        await settingsMenu(page).getByRole('button', { name: '外观' }).click()
         await page.getByRole('button', { name: '深色', exact: true }).click()
         const saveBtn = page.getByRole('button', { name: '保存', exact: true })
         await expect(saveBtn).toBeEnabled()
@@ -258,6 +265,7 @@ test.describe.serial('导航站设置页（真服务端）', () => {
 
     test('D187 · 八版式逐一预览、保存和回显，发布范围和凭证版本不变', async () => {
         const page = await openPage()
+        await settingsMenu(page).getByRole('button', { name: '外观' }).click()
         const initial = await detailOf()
         for (const [id, name] of Object.entries({
             list: '极简清单', cards: '书签速查', home: '个人主页', grid: '经典宫格',
@@ -278,4 +286,42 @@ test.describe.serial('导航站设置页（真服务端）', () => {
         }
         await page.close()
     })
+    test('D228 · 栏目历史、跨栏目草稿和窄屏布局', async () => {
+        const page = await openPage()
+        const nav = settingsMenu(page)
+        const content = page.getByRole('region', { name: '内容', exact: true })
+        const title = page.getByRole('textbox', { name: '站点标题' })
+        await expect(page.getByRole('button', { name: '已保存' })).toBeDisabled()
+        await expect(title).toHaveValue((await detailOf()).title)
+        const menuBox = (await nav.boundingBox())!
+        const contentBox = (await content.boundingBox())!
+        expect(menuBox.x + menuBox.width).toBeLessThan(contentBox.x)
+
+        await title.fill('跨栏目预览')
+        await nav.getByRole('button', { name: '访问' }).click()
+        await expect(page).toHaveURL(/#nav\/access$/)
+        await expect(page.getByLabel('访问密码')).toBeVisible()
+        await page.goBack()
+        await expect(title).toHaveValue('跨栏目预览')
+        await page.goForward()
+        await expect(nav.getByRole('button', { name: '访问' })).toHaveAttribute('aria-current', 'page')
+        expect(await previewHtml(page)).toContain('跨栏目预览')
+
+        await nav.getByRole('button', { name: '站点化投影' }).click()
+        await expect(page.getByText('还没重建过，点「重建」生成站点卡。')).toBeVisible()
+        await page.getByRole('button', { name: '重建', exact: true }).click()
+        await expect(page.getByRole('list', { name: '投影站点' }).getByRole('listitem').first()).toBeVisible()
+
+        await page.setViewportSize({ width: 375, height: 740 })
+        await nav.getByRole('button', { name: '外观' }).click()
+        await page.reload()
+        const appearance = page.getByRole('region', { name: '外观', exact: true })
+        await expect(appearance).toBeVisible()
+        const mobileMenu = (await nav.boundingBox())!
+        const mobilePanel = (await appearance.boundingBox())!
+        expect(mobileMenu.y + mobileMenu.height).toBeLessThan(mobilePanel.y)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
+        await page.close()
+    })
+
 })

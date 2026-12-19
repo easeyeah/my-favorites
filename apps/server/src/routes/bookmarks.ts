@@ -68,8 +68,15 @@ export function mountBookmarks(api: Hono, ctx: RouteContext): void {
             isSystemInbox?: boolean
         }
         if (!body.name) return c.json({ error: 'name_required' }, 400)
-        const folder = store.createFolder(body.name, body.parentId ?? null, 'user', body.isSystemInbox === true)
-        return c.json(folder, 201)
+        try {
+            const folder = store.createFolder(body.name, body.parentId ?? null, 'user', body.isSystemInbox === true)
+            return c.json(folder, 201)
+        } catch (err) {
+            if (err instanceof Error && err.message === 'virtual_root_folder') {
+                return c.json({ error: 'virtual_root_folder', hint: '浏览器收藏夹栏、其他收藏夹和移动收藏夹是系统容器，不能建成普通目录' }, 400)
+            }
+            throw err
+        }
     })
 
     // 目录重命名 / 搬家（D81 §3-A：parentId 触发 reparent，校验父存在+禁止成环；收纳盒等系统目录拒绝）

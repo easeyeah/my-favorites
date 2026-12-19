@@ -1,9 +1,17 @@
 import { isMock, db, sleep, type MockCtx } from './db'
+import { mockDeploymentView } from '../mock-mode'
+import { ApiError } from '../api/client'
 import { mockRequest } from './router'
 
 /** 网络层拦截时统一加一点拟真延迟，骨架屏/转场可见 */
 export async function mockRequestAsync(method: string, rawPath: string, ctx: MockCtx): Promise<unknown> {
     await sleep(140 + Math.random() * 240)
+    const path = rawPath.replace(/^\/api\/v1/, '').split('?')[0] ?? ''
+    if (mockDeploymentView() === 'cloud-expired' &&
+        (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || path === '/materials/scan/stream') &&
+        !/^\/(auth|account|analytics|devices)\//.test(path)) {
+        throw new ApiError(403, path, '演示托管已到期。你仍可查看和导出数据。')
+    }
     const data = mockRequest(method, rawPath, ctx)
     // D82：演示态与真实 SSE 同口径——写操作生效后派发模拟门铃，已打开的页面实时校准。
     // 事件名与 lib/events.ts 的 MOCK_CHANGE_EVENT 一致（不反向 import，避免 mock↔events 循环）

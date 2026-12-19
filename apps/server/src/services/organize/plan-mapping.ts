@@ -1,4 +1,5 @@
 import { supportsPurpose } from '../pipeline/purpose-match'
+import { isCatchAllFolderName } from '../pipeline/purpose'
 import { PRIVATE_FOLDER_NAME, stripFolderCodePrefix } from '@mf/shared'
 import { MAX_MAPPING_FOLDERS, MIN_NEW_FOLDER_ITEMS, PLAN_MAP_TIMEOUT_MS, PlanError, type FolderNode, type PlanContext } from './plan-contract'
 import { nameTokens, relPathOf, folderNameOf } from './plan-helpers'
@@ -28,6 +29,8 @@ export async function mapFolders(ctx: PlanContext): Promise<void> {
         // 不作为复用候选。否则模型（或同名兜底）一旦选中它，里面的书签就被判成「已在合适位置」，放错的结果原样保留
         // （整库范围没有「来源目录里」这层限制：全库的这类小目录同样不是复用候选）
         if (aiCreated && (library || subtree.has(f.id)) && count < MIN_NEW_FOLDER_ITEMS) continue
+        // D232：所选重新归类只对照具体目录，兜底目录不进候选
+        if (task.scope === 'selection' && isCatchAllFolderName(f.name)) continue
         pool.set(f.id, {
             name: f.name,
             count,

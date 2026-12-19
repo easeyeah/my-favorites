@@ -53,8 +53,7 @@ export function mountMaintenance(api: Hono, ctx: RouteContext): void {
         return c.json({
             ...store.countInvalid(folderId),
             lastCheck: report ? { at: report.created_at, checked: findings?.checked ?? 0 } : null,
-            // 归档建议同样取实时（两年前收藏且非置顶）——报告快照里的候选在归档后不会消失，再点即全部 404
-            archiveCandidates: store.archiveCandidates(),
+            scopeChecked: store.scopeLinkChecked(folderId),
         })
     })
 

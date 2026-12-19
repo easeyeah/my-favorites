@@ -19,10 +19,13 @@ export function LibraryHeader({
     refreshError,
     onRetryRefresh,
     hasOrganizable,
+    libraryOrganizable,
     aiEnabled,
     activeTaskId,
     reviewActive,
+    libraryReviewActive,
     confirmDirect,
+    confirmLibraryDirect,
     processing,
     organizableId,
     organizableCount,
@@ -30,6 +33,9 @@ export function LibraryHeader({
     onStartPreview,
     onOpenTask,
     onStartOrganize,
+    onOpenLibraryPreview,
+    onStartLibraryPreview,
+    onStartLibraryOrganize,
     onAdd,
 }: {
     viewLabel: string
@@ -37,10 +43,13 @@ export function LibraryHeader({
     refreshError: string | null
     onRetryRefresh: () => void
     hasOrganizable: boolean
+    libraryOrganizable: boolean
     aiEnabled: boolean
     activeTaskId: string | null
     reviewActive: boolean
+    libraryReviewActive: boolean
     confirmDirect: boolean
+    confirmLibraryDirect: boolean
     processing: boolean
     organizableId: string | null
     organizableCount: number
@@ -48,6 +57,9 @@ export function LibraryHeader({
     onStartPreview: () => void
     onOpenTask: () => void
     onStartOrganize: () => void
+    onOpenLibraryPreview: () => void
+    onStartLibraryPreview: () => void
+    onStartLibraryOrganize: () => void
     onAdd: () => void
 }) {
     return (
@@ -107,6 +119,50 @@ export function LibraryHeader({
                         {activeTaskId ? '查看整理进度' : confirmDirect ? '已有预览，仍要整理？' : '整理此目录'}
                     </Button>
                 )}
+                {libraryOrganizable && !activeTaskId && libraryReviewActive && (
+                    <Button variant="outline" size="sm" onClick={onOpenLibraryPreview} data-preview-library-open>
+                        <Eye className="size-3.5" /> 查看预览
+                    </Button>
+                )}
+                {libraryOrganizable && aiEnabled && !activeTaskId && !libraryReviewActive && (
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={onStartLibraryPreview}
+                        disabled={processing}
+                        data-preview-library-header
+                        title="预览重新归类全部书签：先看方案，这期间不移动书签"
+                    >
+                        <Eye className="size-3.5" /> 预览整理
+                    </Button>
+                )}
+                {libraryOrganizable && aiEnabled && (
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={activeTaskId ? onOpenTask : onStartLibraryOrganize}
+                        disabled={processing && !activeTaskId}
+                        title={
+                            confirmLibraryDirect
+                                ? '再点一次确认：已有预览尚未评估，直接重新归类会按方案改动书签（仍可撤销）'
+                                : '按内容重新归类全部书签：立即生效，可停止；整理记录里可整次撤销'
+                        }
+                        data-reclassify-all={activeTaskId ? 'active' : 'idle'}
+                    >
+                        {activeTaskId ? (
+                            <Loader2 className="animate-spin" />
+                        ) : confirmLibraryDirect ? (
+                            <Sparkles className="text-amber-500 size-3.5" />
+                        ) : (
+                            <Sparkles className="size-3.5" />
+                        )}
+                        {activeTaskId
+                            ? '查看整理进度'
+                            : confirmLibraryDirect
+                              ? '已有预览，仍要整理？'
+                              : '重新归类全部书签'}
+                    </Button>
+                )}
                 <Btn primary onClick={onAdd}>
                     <Plus /> 添加书签
                 </Btn>
@@ -129,6 +185,7 @@ export function LibrarySearchToolbar({
     onToggleAll,
     onClearChecked,
     onBatchMove,
+    onBatchReclassify,
     onBatchArchive,
     onBatchDelete,
     onStatusChange,
@@ -150,6 +207,7 @@ export function LibrarySearchToolbar({
     onToggleAll: () => void
     onClearChecked: () => void
     onBatchMove: () => void
+    onBatchReclassify?: () => void
     onBatchArchive: () => void
     onBatchDelete: () => void
     onStatusChange: (status: LibraryStatusFilter) => void
@@ -204,6 +262,14 @@ export function LibrarySearchToolbar({
                     >
                         <FolderInput className="size-3.5" /> 移动到…
                     </button>
+                    {onBatchReclassify && (
+                        <button
+                            className="text-muted-foreground hover:bg-card hover:text-foreground flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px]"
+                            onClick={onBatchReclassify}
+                        >
+                            <Sparkles className="size-3.5" /> AI 重新归类
+                        </button>
+                    )}
                     <button
                         className="text-muted-foreground hover:bg-card hover:text-foreground flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px]"
                         onClick={onBatchArchive}

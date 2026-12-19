@@ -41,7 +41,7 @@ export function InboxPlacedHistory({
             <ul aria-busy={loading}>
                 {rows.map((p, index) => (
                     <Fragment key={p.bookmark_id}>
-                        <li className="data-row flex items-center gap-2.5 rounded-lg px-1 py-1.5 text-[13px]">
+                        <li className="data-row library-row flex items-center gap-2.5 rounded-lg px-1 py-1.5 text-[13px]">
                             <a
                                 href={p.url_canonical}
                                 target="_blank"

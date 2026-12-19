@@ -12,6 +12,8 @@ import {
     type OpsAiSettleRequest,
     type OpsAnalyticsRollupAck,
     type OpsAnalyticsRollupPayload,
+    type OpsBaseUrlObserveAck,
+    type OpsBaseUrlObserveRequest,
     type OpsEntitlementResponse,
 } from '@mf/shared'
 import { OpsError } from '../../src/deployment/ops-client'
@@ -180,5 +182,15 @@ export class MockOps implements OpsTransport {
             stored: true,
             duplicate,
         }
+    }
+
+    observedHosts = new Map<string, OpsBaseUrlObserveRequest>()
+
+    async observeBaseUrl(payload: OpsBaseUrlObserveRequest): Promise<OpsBaseUrlObserveAck> {
+        this.calls.push({ method: 'observeBaseUrl', arg: payload })
+        if (this.unavailable) throw new OpsError('ops_unavailable', 'mock ops unavailable')
+        const duplicate = this.observedHosts.has(payload.host)
+        this.observedHosts.set(payload.host, payload)
+        return { protocolVersion: OPS_PROTOCOL_VERSION, ok: true, duplicate }
     }
 }

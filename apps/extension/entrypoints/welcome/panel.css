@@ -6,3 +6,8 @@
 :root {
     color-scheme: light dark;
 }
+
+/* D236：欢迎页正文默认行高，避免说明文字换行后粘连 */
+body {
+    line-height: 1.7;
+}

@@ -1,5 +1,6 @@
 import { PRIVATE_FOLDER_NAME, canonicalizeUrl, AUTO_MOVE_CONFIDENCE, classifyByRules, matchCategoryFolderGlobally, matchFolderByCodePrefix, rulePathOf } from '@mf/shared'
 import { type OrganizeTaskItemRow, type OrganizeTaskRow } from '../../db/store'
+import { isUnrootedOrganizeScope } from './organize-scope'
 import { type FolderNode, type ItemPlan, type PlanOutcome, type PlanHost } from './plan-contract'
 import { fail, keep } from './plan-helpers'
 
@@ -13,7 +14,7 @@ import { fail, keep } from './plan-helpers'
  */
 export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: OrganizeTaskItemRow[]): PlanOutcome {
     const { store } = host
-    const library = task.scope === 'library'
+    const library = isUnrootedOrganizeScope(task.scope)
     const subtree = new Set(library ? [] : store.folderSubtreeIds(task.folder_id))
     const insideRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = []
     const everywhereRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = []

@@ -3,6 +3,7 @@ import { rejectFingerprintOf, runWithIsolation } from './llm-isolation'
 import { sha256Text } from '../../security/hash'
 import { JUDGE_BATCH, CONVERT_CONFIDENCE, MAX_CATEGORIES, MAX_CATEGORIES_LIBRARY, PlanError, type JudgeResult, type JudgeCandidate, type PlanContext } from './plan-contract'
 import { chunk, cleanCategory, textOf, safeUrl, fail, keep, skip } from './plan-helpers'
+import { MATERIAL_CATEGORY_CONTEXT_LIMIT, resolveMaterialCategory } from '../materials/category-policy'
 import { judgeSystem } from './plan-prompts'
 
 export async function judgeMaterials(ctx: PlanContext): Promise<void> {
@@ -109,7 +110,7 @@ export async function judgeMaterials(ctx: PlanContext): Promise<void> {
                         {
                             role: 'user',
                             content: JSON.stringify({
-                                existingCategories: existingCategories.slice(0, 150),
+                                existingCategories: existingCategories.slice(0, MATERIAL_CATEGORY_CONTEXT_LIMIT),
                                 items: slice.map((c, i) => ({
                                     index: i,
                                     title: c.bm.title.slice(0, 200),
@@ -221,10 +222,21 @@ export async function judgeMaterials(ctx: PlanContext): Promise<void> {
                 kind: 'material',
                 evidenceRef: c.evidence,
             })
-            if (!categorySet.has(category)) {
-                categorySet.add(category)
-                categories.push({ path: category, existedBefore: existingSet.has(category) })
-            }
+        }
+    }
+    const support = new Map<string, number>()
+    for (const plan of plans.values()) {
+        if (plan.decision === 'convert' && plan.category) {
+            support.set(plan.category, (support.get(plan.category) ?? 0) + 1)
+        }
+    }
+    for (const plan of plans.values()) {
+        if (plan.decision !== 'convert' || !plan.category) continue
+        const path = resolveMaterialCategory(plan.category, existingSet, support.get(plan.category))
+        plan.category = path
+        if (!categorySet.has(path)) {
+            categorySet.add(path)
+            categories.push({ path, existedBefore: existingSet.has(path) || existingCategories.some(c => c.startsWith(path + '/')) })
         }
     }
     // D110：上限按范围分级——整库来源是全库，条目数是一个目录的几十倍

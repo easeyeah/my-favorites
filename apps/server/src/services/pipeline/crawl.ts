@@ -1,5 +1,6 @@
 /** D137④：Pipeline crawl 域方法组（partial-class，this: Pipeline；D130 store 模式） */
-import { checkPrivacy, decodeHtmlEntities, isNoiseImage, mdImageMarker, MAX_PAGE_IMAGES } from '@mf/shared'
+import { checkPrivacy, decodeHtmlEntities } from '@mf/shared'
+import { extractImages } from '../materials/extract-images'
 import { crawlBudget, guardedFetch, fetchGuardConfigFromEnv } from '../../security/fetch-guard'
 import { currentUserId, runAsUser } from '../../db/tenancy'
 import { bookmarkGate } from '../sensitive/sensitive'
@@ -32,21 +33,7 @@ export function extractPageSnippet(
         /<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i.exec(html)?.[1] ??
         null
     const text = decodeHtmlEntities(
-        html
-            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-            // 图片 → Markdown 图片标记（D166 插图保留；logo/图标/小尺寸装饰过滤，单页封顶）
-            .replace(/<img\s[^>]*>/gi, tag => {
-                const attr = (name: string): string => {
-                    const m = new RegExp(`${name}=["']([^"']*)["']`, 'i').exec(tag)
-                    return (m?.[1] ?? '').trim()
-                }
-                const width = Number.parseInt(attr('width'), 10)
-                const height = Number.parseInt(attr('height'), 10)
-                const src = attr('src') || attr('data-src')
-                if (isNoiseImage(src, attr('alt'), Number.isFinite(width) ? width : undefined, Number.isFinite(height) ? height : undefined)) return ' '
-                return ' ' + (mdImageMarker(src, attr('alt'), baseUrl) || ' ')
-            })
+        extractImages(html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' '), baseUrl)
             // 链接 → Markdown 链接（内嵌子标签剥壳取文字；空文字锚点退化为裸 URL）
             .replace(
                 /<a\s[^>]*href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi,
@@ -61,10 +48,7 @@ export function extractPageSnippet(
             .trim()
             .slice(0, maxChars),
     )
-    // D166 图片标记封顶：单页最多 MAX_PAGE_IMAGES 个图片标记（防图片站标记洪水）
-    let imgCount = 0
-    const capped = text.replace(/!\[[^\]]*\]\([^)]*\)/g, m => (++imgCount <= MAX_PAGE_IMAGES ? m : ''))
-    return { title, description, text: capped }
+    return { title, description, text }
 }
 
 export const crawlMethods = {

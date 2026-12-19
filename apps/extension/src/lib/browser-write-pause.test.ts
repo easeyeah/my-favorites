@@ -11,11 +11,11 @@ const mocks = vi.hoisted(() => ({
             onRemoved: { addListener: vi.fn() }, onChanged: { addListener: vi.fn() },
         },
         alarms: { create: vi.fn(), clear: vi.fn(), get: vi.fn(), onAlarm: { addListener: vi.fn() } },
-        runtime: { onMessageExternal:{addListener:vi.fn()}, onInstalled: { addListener: vi.fn() }, onMessage: { addListener: vi.fn() } },
+        runtime: { onMessageExternal:{addListener:vi.fn()}, onInstalled: { addListener: vi.fn() }, onStartup: { addListener: vi.fn() }, onMessage: { addListener: vi.fn() }, getURL: (path: string) => `chrome-extension://ext${path}` },
         contextMenus: { create: vi.fn(), onClicked: { addListener: vi.fn() } },
         commands: { onCommand: { addListener: vi.fn() } },
-        action: { setBadgeText: vi.fn(), setBadgeBackgroundColor: vi.fn() },
-        tabs: { query: vi.fn() },
+        action: { setBadgeText: vi.fn(), setBadgeBackgroundColor: vi.fn(), setTitle: vi.fn() },
+        tabs: { query: vi.fn(), create: vi.fn(), update: vi.fn() },
     },
 }))
 vi.mock('wxt/browser', () => ({ browser: mocks.browser }))
@@ -72,7 +72,10 @@ beforeEach(() => {
     mocks.browser.bookmarks.move.mockResolvedValue(undefined)
     mocks.browser.action.setBadgeText.mockResolvedValue(undefined)
     mocks.browser.action.setBadgeBackgroundColor.mockResolvedValue(undefined)
+    mocks.browser.action.setTitle.mockResolvedValue(undefined)
     mocks.browser.tabs.query.mockResolvedValue([{ id: 1, url: 'https://page.invalid/', title: 'Page' }])
+    mocks.browser.tabs.create.mockResolvedValue({ id: 2 })
+    mocks.browser.tabs.update.mockResolvedValue({})
     mocks.api.mockImplementation(async (path: string) => {
         if (path === '/folders' || path.startsWith('/bookmarks?')) return []
         if (path === '/sync/snapshot') return { folders: [], bookmarks: [], watermark: 0, generation: 'g' }
@@ -481,12 +484,19 @@ describe('D151 停稳 ACK 与身份绑定上报', () => {
         expect(mocks.api).not.toHaveBeenCalled()
         for (const name of writeCalls()) expect(mocks.browser.bookmarks[name]).not.toHaveBeenCalled()
         await p.releaseBrowserWritePause(account, leaseId)
-        mocks.api.mockResolvedValueOnce({ ops: [{
-            id: 1, op: 'move', browser_bookmark_id: 'node', target_browser_parent_id: 'mf-folder:Tools',
-            payload: { folderName: 'Tools' },
-        }] }).mockResolvedValue({ ok: true })
+        mocks.api.mockImplementation(async (path: string) => {
+            if (path.startsWith('/browser/ops?')) {
+                return { ops: [{
+                    id: 1, op: 'move', browser_bookmark_id: 'node', target_browser_parent_id: 'mf-folder:Tools',
+                    payload: { folderName: 'Tools' },
+                }] }
+            }
+            if (path === '/folders') return [{ id: 'tools', name: 'Tools', parent_id: null, root: 'bar' }]
+            if (path.startsWith('/browser/folder-identities')) return { identities: [] }
+            return { ok: true }
+        })
         mocks.browser.bookmarks.getChildren.mockImplementation(async (id: string) =>
-            id === '1' ? [{ id: 'mirror', title: 'mf-整理' }] : [{ id: 'target', title: 'Tools' }])
+            id === '1' ? [{ id: 'target', title: 'Tools' }] : [])
         mocks.browser.bookmarks.get.mockResolvedValue([{ id: 'node', url: 'https://page.invalid/' }])
         expect((await runMirrorOps()).executed).toBe(1)
         expect(mocks.browser.bookmarks.move).toHaveBeenCalledWith('node', { parentId: 'target' })

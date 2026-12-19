@@ -34,8 +34,8 @@ export function CaptureCard() {
     ].join('\n')
 
     return (
-        <div className="space-y-5">
-            <p className="text-muted-foreground text-[13px] leading-relaxed">
+        <div className="settings-stack">
+            <p className="settings-help">
                 不装浏览器扩展也能收藏：粘贴、书签栏按钮、手机系统分享、AI 经 MCP 收藏。收藏后服务端会自动抓取真实标题并按内容归位——粘贴一个网址就够了。
             </p>
 
@@ -55,7 +55,7 @@ export function CaptureCard() {
                         <Copy className="size-3.5" /> 复制代码
                     </Button>
                 </div>
-                <p className="text-muted-foreground mt-1.5 text-[11px] leading-relaxed">
+                <p className="settings-help mt-2">
                     把按钮拖到书签栏；在任意网页点击它 → 打开管理台并预填网址与标题，确认一步完成收藏（比扩展多一次确认，但目录建议可见、可改）。
                     不能拖拽时点「复制代码」，在书签管理器里新建书签、网址粘贴这段代码即可。
                 </p>
@@ -64,22 +64,22 @@ export function CaptureCard() {
             <div>
                 <SectionTitle>手机 / 系统分享</SectionTitle>
                 {secure ? (
-                    <div className="bg-muted/60 rounded-xl px-3 py-2.5 text-[13px] leading-relaxed">
+                    <div className="bg-muted/60 rounded-xl px-3 py-2.5 text-sm leading-relaxed">
                         <p>
                             用 Chrome / Edge 打开管理台 → 地址栏或菜单「安装应用」→ 之后在任意 App 的分享面板选择
                             「my-favorites」，网址会自动带进添加弹窗。
                         </p>
-                        <p className="text-muted-foreground mt-1.5 text-xs">
+                        <p className="settings-help mt-2">
                             iOS Safari 不支持网页接收系统分享——按下方快捷指令配方实现；或直接复制链接粘贴到「添加书签」。
                         </p>
                     </div>
                 ) : (
-                    <div className="bg-muted/60 rounded-xl px-3 py-2.5 text-[13px] leading-relaxed">
+                    <div className="bg-muted/60 rounded-xl px-3 py-2.5 text-sm leading-relaxed">
                         <p>
                             当前部署是 HTTP（非 localhost），浏览器不允许安装 PWA，系统分享暂不可用——
                             <strong>书签栏按钮不受影响</strong>。
                         </p>
-                        <p className="text-muted-foreground mt-1.5 text-xs">
+                        <p className="settings-help mt-2">
                             需要安装与系统分享时，给服务端配 HTTPS 反向代理（支持 MF_TRUST_PROXY 环境变量）。
                         </p>
                     </div>
@@ -89,7 +89,7 @@ export function CaptureCard() {
                 </Button>
             </div>
 
-            <p className="text-muted-foreground text-[11px] leading-relaxed">
+            <p className="settings-help">
                 说明：扩展仍是可选的捕获加速器（一键收藏 + 登录墙页面 + 页面快照）；不用扩展时，本页通道 + 「MCP
                 接入」的 AI 收藏覆盖日常入口。
             </p>

@@ -27,13 +27,14 @@ export function mountStatic(root: Hono): void {
         const ROOT_FILES: Record<string, string> = {
             'manifest.webmanifest': 'application/manifest+json',
             'sw.js': 'text/javascript',
+            'material-preview.js': 'text/javascript',
         }
         for (const [file, mime] of Object.entries(ROOT_FILES)) {
             root.get(`/${file}`, c => {
                 try {
                     const data = readFileSync(path.join(webDist, file))
                     c.header('content-type', mime)
-                    c.header('cache-control', 'public, max-age=300')
+                    c.header('cache-control', file === 'material-preview.js' ? 'no-cache' : 'public, max-age=300')
                     return c.body(data)
                 } catch {
                     return c.json({ error: 'not_found' }, 404)

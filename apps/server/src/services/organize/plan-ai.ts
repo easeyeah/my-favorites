@@ -1,5 +1,6 @@
 import { type OrganizeTaskItemRow, type OrganizeTaskRow } from '../../db/store'
 import { ORGANIZE_CATEGORY_COUNT_MAX, PlanError, type ItemPlan, type PlanOutcome, type PlanHost, type PlanContext } from './plan-contract'
+import { isUnrootedOrganizeScope } from './organize-scope'
 import { fail } from './plan-helpers'
 import { clampCategoryCount, readFixedTaxonomy } from './plan-taxonomy'
 import { discoverTopics, consolidateTopics, orchestrateTaxonomy } from './plan-topics'
@@ -17,15 +18,18 @@ export async function planWithAi(
     preferExistingDirs = true,
 ): Promise<PlanOutcome> {
     const { store } = host
-    // D110：整库范围没有来源目录——范围是全库，落点由模型指定建在哪个现有目录之下或顶级
+    // D232：所选重新归类是改几条放错的书签，不是整库重建。一律对照已有目录，不跑大类编排。
+    const preferExisting = task.scope === 'selection' ? true : preferExistingDirs
+    // D110 / D229：整库与所选范围没有来源目录——落点由模型指定建在哪个现有目录之下或顶级
+    const unrooted = isUnrootedOrganizeScope(task.scope)
     const library = task.scope === 'library'
-    const root = library ? null : store.getFolder(task.folder_id)
-    if (!library && !root)
+    const root = unrooted ? null : store.getFolder(task.folder_id)
+    if (!unrooted && !root)
         throw new PlanError('root_folder_missing', '被整理的目录已被删除，任务已停止，未应用剩余调整。')
-    const scopeName = library ? '整个书签库' : `目录「${root!.name}」`
+    const scopeName = task.scope === 'selection' ? '所选书签' : library ? '整个书签库' : `目录「${root!.name}」`
     // D125：大类数量 = 任务列 > pref > 默认；整库 fresh 模式优先复用已应用骨架（求稳）
     const categoryCount = clampCategoryCount(task.category_count || store.getPref('organize_category_count'))
-    const fixedTaxonomy = library && !preferExistingDirs ? readFixedTaxonomy(store) : null
+    const fixedTaxonomy = library && !preferExisting ? readFixedTaxonomy(store) : null
     const userRules = store.getOrganizeRules()
     const plans = new Map<string, ItemPlan>()
     const usable: OrganizeTaskItemRow[] = []
@@ -37,10 +41,10 @@ export async function planWithAi(
         host,
         task,
         store,
-        library,
+        library: unrooted,
         root,
         scopeName,
-        preferExistingDirs,
+        preferExistingDirs: preferExisting,
         categoryCount,
         fixedTaxonomy,
         userRules,
@@ -74,7 +78,7 @@ export async function planWithAi(
         plan: {
             version: 1,
             scope: task.scope,
-            rootFolderId: library ? '' : root!.id,
+            rootFolderId: unrooted ? '' : root!.id,
             folderNodes: ctx.folderNodes,
             categories: ctx.categories,
             topics: [...ctx.tree.keys()].slice(0, ORGANIZE_CATEGORY_COUNT_MAX),

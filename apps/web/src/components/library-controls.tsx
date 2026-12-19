@@ -13,7 +13,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { FolderPickList } from '@/components/folder-pick-list'
 import { Btn } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import type { FolderTreeNode } from '@/lib/api'
@@ -79,7 +79,7 @@ export function MobileChip({
     )
 }
 
-/** 移动到…（目录下拉 + 确认）；onOpenChange 上报开合供页面阻塞判定（D82） */
+/** 移动到…（可搜索目录列表 + 确认）；onOpenChange 上报开合供页面阻塞判定（D82） */
 export function MoveButton({
     tree,
     current,
@@ -95,56 +95,31 @@ export function MoveButton({
     const setOpen = (v: boolean) => {
         setOpenState(v)
         onOpenChange?.(v)
+        if (v) setTarget('')
     }
-    const [target, setTarget] = useState<string>(current)
-    const flat = useMemo(() => {
-        const out: Array<{ id: string; path: string }> = []
-        const byParent = new Map(tree.map(f => [f.id, f]))
-        const pathOf = (f: FolderTreeNode): string => {
-            const parts: string[] = [f.name]
-            let p = f.parent_id ? byParent.get(f.parent_id) : undefined
-            while (p) {
-                parts.unshift(p.name)
-                p = p.parent_id ? byParent.get(p.parent_id) : undefined
-            }
-            return parts.join(' / ')
-        }
-        for (const f of tree) {
-            if (f.id !== current) out.push({ id: f.id, path: pathOf(f) })
-        }
-        return out
-    }, [tree, current])
+    const [target, setTarget] = useState('')
+    const excludeIds = useMemo(() => new Set([current]), [current])
     return (
         <>
             <Btn onClick={() => setOpen(true)}>
                 <FolderInput /> 移动到…
             </Btn>
             <Dialog open={open} onOpenChange={setOpen}>
-                <DialogContent className="sm:max-w-sm">
+                <DialogContent className="sm:max-w-md">
                     <DialogHeader>
                         <DialogTitle>移动到…</DialogTitle>
                         <DialogDescription>
                             移动直接生效（单条移动是直接操作，不记整理版本；批量移动可整批撤销）。
                         </DialogDescription>
                     </DialogHeader>
-                    <Select value={target} onValueChange={setTarget}>
-                        <SelectTrigger className="w-full">
-                            <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent className="max-h-72">
-                            {flat.map(f => (
-                                <SelectItem key={f.id} value={f.id}>
-                                    {f.path}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
+                    <FolderPickList tree={tree} value={target} onChange={setTarget} excludeIds={excludeIds} />
                     <DialogFooter>
                         <DialogClose asChild>
                             <Btn>取消</Btn>
                         </DialogClose>
                         <Btn
                             primary
+                            disabled={!target}
                             onClick={() => {
                                 setOpen(false)
                                 onMove(target)
@@ -177,8 +152,8 @@ export function FolderMoveDialog({
     useEffect(() => {
         if (open && folder) setTarget(folder.parent_id ?? '__root__')
     }, [open, folder])
-    const flat = useMemo(() => {
-        if (!folder) return []
+    const excludeIds = useMemo(() => {
+        if (!folder) return new Set<string>()
         const banned = new Set<string>([folder.id])
         let grew = true
         while (grew) {
@@ -190,38 +165,19 @@ export function FolderMoveDialog({
                 }
             }
         }
-        const byId = new Map(tree.map(f => [f.id, f]))
-        const pathOf = (f: FolderTreeNode): string => {
-            const parts: string[] = [f.name]
-            let p = f.parent_id ? byId.get(f.parent_id) : undefined
-            while (p) {
-                parts.unshift(p.name)
-                p = p.parent_id ? byId.get(p.parent_id) : undefined
-            }
-            return parts.join(' / ')
+        for (const f of tree) {
+            if (f.is_system_inbox === 1) banned.add(f.id)
         }
-        return tree.filter(f => !banned.has(f.id) && f.is_system_inbox !== 1).map(f => ({ id: f.id, path: pathOf(f) }))
+        return banned
     }, [tree, folder])
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-sm">
+            <DialogContent className="sm:max-w-md">
                 <DialogHeader>
                     <DialogTitle>移动目录「{folder?.name ?? ''}」</DialogTitle>
                     <DialogDescription>目录搬家直接生效，并同步到浏览器收藏夹。</DialogDescription>
                 </DialogHeader>
-                <Select value={target} onValueChange={setTarget}>
-                    <SelectTrigger className="w-full">
-                        <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-72">
-                        <SelectItem value="__root__">根级（顶层）</SelectItem>
-                        {flat.map(f => (
-                            <SelectItem key={f.id} value={f.id}>
-                                {f.path}
-                            </SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
+                <FolderPickList tree={tree} value={target} onChange={setTarget} excludeIds={excludeIds} includeRoot />
                 <DialogFooter>
                     <DialogClose asChild>
                         <Btn>取消</Btn>

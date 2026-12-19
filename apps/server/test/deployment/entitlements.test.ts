@@ -194,6 +194,42 @@ describe('D214 配额：暂停新增、允许查看/导出/主动精简、不自
         void userId
     })
 
+    it('云端存储统计仅返回本人快照用量，运营中断时仍可查询', async () => {
+        const { env: e, ops, token } = await startCloud()
+        const register = await e.app.request('/auth/register', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username: 'bob', password: 'cloud-pass-bob-example' }),
+        })
+        expect(register.status).toBe(201)
+        const { token: other } = (await register.json()) as { token: string }
+
+        const snapshot = 'MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=x\r\n\r\n--x--\r\n'
+        const saveSnapshot = async (owner: string, handle: string, content: string) => {
+            const bm = await addBookmark(owner, `https://example.com/${handle}`, handle)
+            expect(bm.status).toBe(201)
+            const { id } = (await bm.json()) as { id: string }
+            const res = await e.app.request(`/api/v1/snapshots?bookmarkId=${id}`, {
+                method: 'POST',
+                headers: { ...bearer(owner), 'content-type': 'application/octet-stream' },
+                body: content,
+            })
+            expect(res.ok).toBe(true)
+        }
+        await saveSnapshot(token, 'alice-snapshot', snapshot)
+        await saveSnapshot(other, 'bob-snapshot', snapshot + 'extra bytes')
+        const before = ops.calls.length
+        ops.unavailable = true
+        for (const [owner, bytes] of [[token, snapshot.length], [other, snapshot.length + 'extra bytes'.length]] as const) {
+            const storage = await e.app.request('/api/v1/stats/storage', { headers: bearer(owner) })
+            expect(storage.status).toBe(200)
+            expect(await storage.json()).toMatchObject({
+                scope: 'account', snapshotBytes: bytes, sqliteMb: 0, iconsMb: 0, backupsMb: 0,
+            })
+        }
+        expect(ops.calls).toHaveLength(before)
+    })
+
     it('快照配额按字节校验（超额暂停新增）', async () => {
         const { ops, token } = await startCloud()
         ops.snapshotFor = uid => activeSnapshot(uid, { snapshotLimitBytes: 10 })

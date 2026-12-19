@@ -374,9 +374,9 @@ export const materialsMethods = {
             if (like) {
                 const esc = LIKE_ESCAPE_CHAR
                 conds.push(
-                    "(b.title LIKE ? ESCAPE ? OR b.url_canonical LIKE ? ESCAPE ? OR IFNULL(cc.l1_summary,'') LIKE ? ESCAPE ? OR IFNULL(cc.l2_text,'') LIKE ? ESCAPE ?)",
+                    "(b.title LIKE ? ESCAPE ? OR b.url_canonical LIKE ? ESCAPE ? OR IFNULL(cc.l1_summary,'') LIKE ? ESCAPE ? OR IFNULL(cc.l2_text,'') LIKE ? ESCAPE ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(cc.l1_tags) THEN cc.l1_tags ELSE '[]' END) tag WHERE tag.type = 'text' AND tag.value LIKE ? ESCAPE ?))",
                 )
-                args.push(like, esc, like, esc, like, esc, like, esc)
+                args.push(like, esc, like, esc, like, esc, like, esc, like, esc)
             }
         }
         return { conds, args }

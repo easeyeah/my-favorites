@@ -12,6 +12,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
     Camera,
+    ChevronRight,
     Library,
     ArchiveX,
     ArrowUpRight,
@@ -80,6 +81,8 @@ export function Materials() {
     const [filter, setFilter] = useState<KindFilter>('')
     const [q, setQ] = useState('')
     const [catFilter, setCatFilter] = useState<string | null>(deepCategory)
+    const [expandedCategory, setExpandedCategory] = useState<string | null>(null)
+    const [mobileCategoriesOpen, setMobileCategoriesOpen] = useState(false)
     const [uncategorized, setUncategorized] = useState(false)
     const [page, setPage] = useState(1)
     const [total, setTotal] = useState(0)
@@ -99,6 +102,7 @@ export function Materials() {
     const [kbScope, setKbScope] = useState<'filtered' | 'all'>('filtered')
     const [kbBusy, setKbBusy] = useState(false)
     useEffect(() => {
+        setExpandedCategory(deepCategory?.includes('/') ? deepCategory.split('/')[0]! : null)
         setCatFilter(deepCategory)
         setUncategorized(false)
         setPage(1)
@@ -442,14 +446,26 @@ export function Materials() {
                 }
             />
 
-            <div className="flex gap-5">
+            <div className="flex flex-col gap-3 md:flex-row md:gap-5">
+                <button
+                    className="flex items-center gap-2 self-start rounded-lg px-2 py-1.5 text-sm font-medium md:hidden"
+                    aria-expanded={mobileCategoriesOpen}
+                    aria-controls="material-categories"
+                    onClick={() => setMobileCategoriesOpen(open => !open)}
+                >
+                    <ChevronRight className={cn('size-4', mobileCategoriesOpen && 'rotate-90')} />
+                    {catFilter ?? (uncategorized ? '未分类' : '全部资料')}
+                </button>
                 {/* 左：分类菜单（D65 资料自有分类，不用书签目录；D162 同日补记视觉与书签页左栏同构：
                     中性选中胶囊 bg-accent + 弱化计数 + 文字悬停，不再用 primary 色底） */}
                 {/* p-1：聚焦 ring-[3px] 画在输入框外侧，overflow 容器零内边距会把上/左/右三边裁掉
                     （书签页搜索在页面流里无裁切——D162 补记三修复「高亮乱」）；w-[238px] 补回内容宽 230px */}
-                <aside className="scroll-slim hidden max-h-[calc(100vh-11rem)] w-[238px] shrink-0 self-start overflow-y-auto p-1 md:sticky md:top-32 md:block">
+                <aside id="material-categories" aria-label="资料分类" className={cn(
+                    'scroll-slim w-full shrink-0 self-start p-1 md:sticky md:top-32 md:block md:max-h-[calc(100vh-11rem)] md:w-[238px] md:overflow-y-auto',
+                    !mobileCategoriesOpen && 'hidden',
+                )}>
                     {/* D162 同日补记三：搜索住左栏顶（分类上方）；<md 左栏隐藏，移动端副本见右栏顶行 */}
-                    <div className="relative mb-3">
+                    <div className="relative mb-3 hidden md:block">
                         <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" />
                         <Input
                             value={q}
@@ -457,13 +473,14 @@ export function Materials() {
                                 setQ(e.target.value)
                                 setPage(1)
                             }}
-                            aria-label="搜索资料标题、摘要与全文"
-                            placeholder="搜索资料…"
+                            aria-label="搜索资料标题、标签、摘要与全文"
+                            placeholder="搜索资料或标签…"
                             className="w-full rounded-full pl-8"
                         />
                     </div>
                     <button
                         onClick={() => {
+                            setMobileCategoriesOpen(false)
                             setCatFilter(null)
                             setUncategorized(false)
                             setPage(1)
@@ -471,7 +488,7 @@ export function Materials() {
                         className={cn(
                             'mb-0.5 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors',
                             catFilter === null && !uncategorized
-                                ? 'bg-accent font-medium'
+                                ? 'bg-accent font-semibold'
                                 : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
                         )}
                     >
@@ -480,35 +497,50 @@ export function Materials() {
                     </button>
                     {catTree.map(top => (
                         <Fragment key={top.name}>
-                            <button
-                                onClick={() => {
-                                    setPage(1)
-                                    if (catFilter === top.name) setCatFilter(null)
-                                    else {
-                                        setCatFilter(top.name)
-                                        setUncategorized(false)
-                                    }
-                                }}
-                                className={cn(
-                                    'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors',
-                                    catFilter === top.name
-                                        ? 'bg-accent font-medium text-foreground'
-                                        : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+                            <div className="flex items-center">
+                                <button
+                                    aria-pressed={catFilter === top.name}
+                                    onClick={() => {
+                                        setPage(1)
+                                        setMobileCategoriesOpen(false)
+                                        if (catFilter === top.name) setCatFilter(null)
+                                        else {
+                                            setCatFilter(top.name)
+                                            setUncategorized(false)
+                                        }
+                                    }}
+                                    className={cn(
+                                        'flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors',
+                                        catFilter === top.name
+                                            ? 'bg-accent font-semibold text-foreground'
+                                            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+                                    )}
+                                >
+                                    <span className="shrink-0"><CategoryIcon name={top.name} /></span>
+                                    <span className="min-w-0 flex-1 truncate">{top.name}</span>
+                                    <span className="tabular shrink-0 text-[11px] text-muted-foreground/50">
+                                        {top.count}
+                                    </span>
+                                </button>
+                                {top.subs.length > 0 && (
+                                    <Button variant="ghost" size="xs"
+                                        aria-label={`${expandedCategory === top.name ? '收起' : '展开'}${top.name}的子分类`}
+                                        aria-expanded={expandedCategory === top.name}
+                                        onClick={() => setExpandedCategory(value => value === top.name ? null : top.name)}
+                                    >
+                                        <ChevronRight className={cn('size-4', expandedCategory === top.name && 'rotate-90')} />
+                                    </Button>
                                 )}
-                            >
-                                <span className="shrink-0"><CategoryIcon name={top.name} /></span>
-                                <span className="min-w-0 flex-1 truncate">{top.name}</span>
-                                <span className="tabular shrink-0 text-[11px] text-muted-foreground/50">
-                                    {top.count}
-                                </span>
-                            </button>
-                            {top.subs.map(sub => {
+                            </div>
+                            {expandedCategory === top.name && top.subs.map(sub => {
                                 const path = `${top.name}/${sub.name}`
                                 return (
                                     <button
                                         key={sub.name}
+                                        aria-pressed={catFilter === path}
                                         onClick={() => {
                                             setPage(1)
+                                            setMobileCategoriesOpen(false)
                                             if (catFilter === path) setCatFilter(null)
                                             else {
                                                 setCatFilter(path)
@@ -518,7 +550,7 @@ export function Materials() {
                                         className={cn(
                                             'flex w-full items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[13px] transition-colors',
                                             catFilter === path
-                                                ? 'bg-accent font-medium text-foreground'
+                                                ? 'bg-accent font-semibold text-foreground'
                                                 : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
                                         )}
                                         style={{ paddingLeft: 28 }}
@@ -537,6 +569,7 @@ export function Materials() {
                         <button
                             onClick={() => {
                                 setPage(1)
+                                setMobileCategoriesOpen(false)
                                 if (uncategorized) setUncategorized(false)
                                 else {
                                     setUncategorized(true)
@@ -546,7 +579,7 @@ export function Materials() {
                             className={cn(
                                 'mt-0.5 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors',
                                 uncategorized
-                                    ? 'bg-accent font-medium text-foreground'
+                                    ? 'bg-accent font-semibold text-foreground'
                                     : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
                             )}
                         >
@@ -572,8 +605,8 @@ export function Materials() {
                                 setQ(e.target.value)
                                 setPage(1)
                             }}
-                            aria-label="搜索资料标题、摘要与全文"
-                            placeholder="搜索资料…"
+                            aria-label="搜索资料标题、标签、摘要与全文"
+                            placeholder="搜索资料或标签…"
                             className="w-full rounded-full pl-8"
                         />
                     </div>
@@ -628,7 +661,7 @@ export function Materials() {
                             hint={
                                 filtersActive
                                     ? '换个分类、类型或关键词试试。'
-                                    : '用扩展收藏文章、视频或图片后会自动分类入库；已有书签在服务端启动时完成了一次存量回灌。'
+                                    : '用扩展收藏文章、视频或图片后，会自动分类出现在这里。'
                             }
                         />
                     ) : (
@@ -640,7 +673,7 @@ export function Materials() {
                                 return (
                                     <li key={it.id}>
                                         {/* 规范 #4：整行 hover/focus-within；分隔线独立于圆角数据行。 */}
-                                        <div className="data-row m-1 flex items-center gap-3 px-3 py-2.5">
+                                        <div className="data-row library-row m-1 flex items-center gap-3 px-3 py-2.5">
                                             {/* 位 1+2：标题行 + 分类标签行 */}
                                             <div className="min-w-0 flex-1">
                                                 <div className="flex min-w-0 items-center gap-1.5">
@@ -899,7 +932,7 @@ export function Materials() {
                                     .map(d => (
                                         <li
                                             key={d.id}
-                                            className="data-row flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs"
+                                            className="data-row library-row flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs"
                                         >
                                             <span className="min-w-0 flex-1 truncate" title={d.url_raw}>
                                                 {d.title}
@@ -944,12 +977,9 @@ function KbOption(props: { active: boolean; onClick: () => void; title: string; 
             type="button"
             onClick={props.onClick}
             aria-pressed={props.active}
-            className={cn(
-                'w-full rounded-lg border px-3 py-2 text-left transition-colors',
-                props.active ? 'border-primary bg-primary/5' : 'hover:bg-accent/50',
-            )}
+            className="data-row library-row aria-pressed:bg-primary/5 w-full px-3 py-2 text-left"
         >
-            <p className="text-[13px] font-medium">{props.title}</p>
+            <p className="list-title" data-current={props.active}>{props.title}</p>
             <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">{props.desc}</p>
         </button>
     )

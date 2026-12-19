@@ -80,7 +80,8 @@ export function FolderTreeRow({
                 if (id) void moveBookmark(id, folder.id)
             }}
             className={cn(
-                'group/tn flex items-center rounded-md',
+                'library-row group/tn flex items-center rounded-md',
+                (selected === folder.id || multiFolders.has(folder.id)) && !searching && 'bg-accent',
                 isDrop && 'bg-primary/10 ring-1 ring-primary/30',
             )}
         >
@@ -109,7 +110,7 @@ export function FolderTreeRow({
                         className={cn(
                             'flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px] transition-colors',
                             (selected === folder.id || multiFolders.has(folder.id)) && !searching
-                                ? 'font-medium text-foreground'
+                                ? 'font-semibold text-foreground'
                                 : 'text-muted-foreground hover:text-foreground',
                         )}
                         style={{ paddingLeft: depth * 12 }}

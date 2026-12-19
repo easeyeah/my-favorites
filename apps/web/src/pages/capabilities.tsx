@@ -1,3 +1,5 @@
+import { DEPLOYMENT_PRESENTATION } from '@mf/shared'
+import { deriveAuthCapabilities } from '@/lib/capabilities'
 /**
  * 能力：顶栏右侧独立入口（D191），与「设置」并列。
  * 承接原设置「高级」组——功能模块 / AI / MCP / Webhook 是产品能力接线，不是账号偏好。
@@ -79,7 +81,7 @@ const SECTIONS: Array<{
         sub: 'mcp',
         icon: <Bot className="size-4" />,
         title: 'MCP 接入',
-        desc: 'AI 工具读写书签与资料：Claude / Cursor 检索、收藏与阅读全文（D64/D143）',
+        desc: 'AI 工具使用收藏夹：Claude / Cursor 查看目录、检索、收藏与阅读全文',
         content: () => <McpCard />,
         group: '集成',
     },
@@ -95,7 +97,8 @@ const SECTIONS: Array<{
 
 export function Capabilities() {
     const { sub, go } = useRoute()
-    const { cfg, serverInfo } = useShell()
+    const { deployment, currentUser } = useShell()
+    const caps = deriveAuthCapabilities(currentUser)
     const active = SECTIONS.some(s => s.sub === sub) ? (sub as CapabilitySub) : SECTIONS[0]!.sub
     const activeDef = SECTIONS.find(s => s.sub === active)!
 
@@ -109,12 +112,13 @@ export function Capabilities() {
     const renderSectionButton = (s: (typeof SECTIONS)[number]) => (
         <button
             key={s.sub}
+            aria-current={active === s.sub ? 'page' : undefined}
             onClick={() => go('capabilities', undefined, s.sub)}
             className={cn(
-                'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors',
+                'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] leading-6 transition-colors',
                 active === s.sub
-                    ? 'bg-accent font-medium text-foreground'
-                    : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
+                    ? 'font-semibold text-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
             )}
         >
             <span className="shrink-0">{s.icon}</span>
@@ -129,13 +133,11 @@ export function Capabilities() {
                     <Sparkles className="size-4" /> 能力
                 </h2>
                 <p className="text-muted-foreground mt-1 text-[13px]">
-                    {serverInfo
-                        ? `模块开关 · AI 接线 · 对外集成 · ${cfg.serverUrl}`
-                        : '模块开关 · AI 接线 · 对外集成'}
+                    {deployment ? `${DEPLOYMENT_PRESENTATION[deployment].label} · 模块开关、AI 模型与集成` : '模块开关、AI 模型与集成'}
                 </p>
             </header>
 
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-[200px_1fr]">
+            <div className="settings-layout">
                 <aside className="hidden md:block">
                     <div className="md:sticky md:top-24 space-y-0.5">
                         {groups.map((g, gi) => (
@@ -158,12 +160,13 @@ export function Capabilities() {
                             {g.items.map(s => (
                                 <button
                                     key={s.sub}
+                                    aria-current={active === s.sub ? 'page' : undefined}
                                     onClick={() => go('capabilities', undefined, s.sub)}
                                     className={cn(
-                                        'rounded-full px-2.5 py-1 text-xs transition-colors',
+                                        'rounded-full px-2.5 py-1 text-[13px] leading-6 transition-colors',
                                         active === s.sub
-                                            ? 'bg-primary font-medium text-primary-foreground'
-                                            : 'bg-muted/70 text-muted-foreground',
+                                            ? 'font-semibold text-foreground'
+                                            : 'text-muted-foreground hover:text-foreground',
                                     )}
                                 >
                                     {s.title}
@@ -174,7 +177,17 @@ export function Capabilities() {
                 </div>
 
                 <div className="min-w-0">
-                    <h2 className="mb-4 text-sm font-semibold">{activeDef.title}</h2>
+                    <h3 className="settings-page-title">{activeDef.title}</h3>
+                    {active === 'ai' && deployment && (
+                        <p className="mb-4 text-xs text-muted-foreground">
+                            {deployment === 'cloud' && !caps.officialAi
+                                ? '可以配置自备模型。'
+                                : DEPLOYMENT_PRESENTATION[deployment].models}
+                            {caps.viewSubscription && (
+                                <> <a href="#settings/account" className="text-primary hover:underline">查看 AI 点数</a></>
+                            )}
+                        </p>
+                    )}
                     {activeDef.content()}
                 </div>
             </div>

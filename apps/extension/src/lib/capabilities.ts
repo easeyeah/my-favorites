@@ -2,7 +2,7 @@
  * D214 扩展侧部署能力：按连接的服务解析/缓存；切换实例或账号清空旧能力缓存。
  * 旧服务缺 deployment/capabilities 时保留原连接/书签能力，隐藏未知特权。
  */
-import type { AuthCapabilities, DeploymentKind, PreLoginCapabilities } from '@mf/shared'
+import { reportedDeployment, type AuthCapabilities, type DeploymentKind, type PreLoginCapabilities } from '@mf/shared'
 
 export interface ServerHealthLike {
     deployment?: DeploymentKind
@@ -20,9 +20,7 @@ export interface AuthMeLike {
 }
 
 export function deriveDeployment(info: ServerHealthLike | null | undefined): DeploymentKind {
-    if (info?.deployment === 'cloud' || info?.deployment === 'selfhosted') return info.deployment
-    if (info?.deployMode === 'cloud') return 'cloud'
-    return 'selfhosted'
+    return reportedDeployment(info) ?? 'selfhosted'
 }
 
 export function derivePreLoginCapabilities(info: ServerHealthLike | null | undefined): PreLoginCapabilities {
@@ -32,8 +30,7 @@ export function derivePreLoginCapabilities(info: ServerHealthLike | null | undef
 }
 
 export function deriveAuthCapabilities(me: AuthMeLike | null | undefined): AuthCapabilities {
-    const legacyCloud = me?.deployment === undefined && me?.deployMode === 'cloud'
-    const deployment: DeploymentKind = me?.deployment ?? (legacyCloud ? 'cloud' : 'selfhosted')
+    const deployment = reportedDeployment(me) ?? 'selfhosted'
     const fallback: AuthCapabilities = {
         manageInstance: false,
         viewSubscription: deployment === 'cloud' && me?.capabilities !== undefined,

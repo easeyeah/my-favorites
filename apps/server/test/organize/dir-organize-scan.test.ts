@@ -320,9 +320,9 @@ describe('D89 目录资料扫描（内容页转资料 + 失败建议丢弃）', 
                 dispose: () => undefined,
             }),
         })
-        await ingest([{ url: 'https://broken-d89.example.com/post', title: '抓不到', folderPath: ['收藏夹'] }])
+        await ingest([{ url: 'https://broken-d89.example.com/post', title: '抓不到', folderPath: ['扫描夹'] }])
         const tree = await folders()
-        const root = tree.find(f => f.name === '收藏夹')!
+        const root = tree.find(f => f.name === '扫描夹')!
 
         const { done } = await scanFolder(root.id)
         expect(done.failed).toHaveLength(1)

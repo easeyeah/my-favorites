@@ -99,5 +99,6 @@ describe('D79 同步加固', () => {
         const out = (await r.json()) as { identities: Array<{ browser_bookmark_id: string }> }
         expect(out.identities.length).toBe(1)
         expect(out.identities[0]!.browser_bookmark_id).toBe('n77')
+        expect(out.identities[0]).toHaveProperty('folder_id')
     })
 })

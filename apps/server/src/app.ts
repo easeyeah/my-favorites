@@ -55,6 +55,7 @@ import { mountStatic } from './routes/static'
 import { mountNavSite } from './routes/nav-site'
 import { mountMaterialView } from './routes/materials'
 import { mountLearning } from './routes/learning'
+import { wireBaseUrlReport } from './services/base-url-report'
 
 export type LlmFor = (purpose: 'organize' | 'summarize' | 'embedding') => LlmClient | null
 
@@ -121,6 +122,12 @@ const baselineHeaders: MiddlewareHandler = async (c, next) => {
 export function buildApp(deps: AppDeps): Hono {
     const ctx = createRouteContext(deps)
     const { registry, adminPassword } = ctx
+    wireBaseUrlReport({
+        cloud: ctx.policy.isCloud,
+        store: deps.store,
+        pipeline: deps.pipeline,
+        ops: ctx.deployment.ops,
+    })
 
     const api = new Hono().basePath('/api/v1')
     api.onError(libraryWriteError)

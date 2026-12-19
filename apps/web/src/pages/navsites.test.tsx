@@ -1,14 +1,15 @@
 /**
  * D169：导航站设置页整页组件测试（mock 后端驱动真实页面）。
- * 锁住简化的四件事：首屏只露三块 / 无改动置灰「已保存」/ 单一保存按改动自动选路径 / 撤销后原链接恢复。
+ * 覆盖分栏草稿、单一保存路径与撤销后原链接恢复。
  * D170：公开范围——存量站点原样显示「指定目录」+ 目录标签（不再有整墙胶囊）/ 切到全部目录走发布 /
  * 「选择目录」弹窗挑不公开的目录 / 没有站点时默认全部目录。
  * 演示桩与真实服务端的保存口径由 apps/e2e/tests/nav-settings-save.spec.ts 另锁一道。
  */
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { NavSites } from './navsites'
-import { ShellContext } from '@/components/layout'
+import { RouteContext, ShellContext } from '@/components/layout'
 import { loadModules } from '@/lib/modules'
 import { db, seed } from '@/lib/mock/db'
 import { navScopeStats } from '@/lib/mock/helpers'
@@ -35,6 +36,7 @@ if (!globalThis.ResizeObserver) {
     } as unknown as typeof ResizeObserver
 }
 Element.prototype.scrollIntoView = vi.fn()
+window.scrollTo = vi.fn()
 
 const cfg: AdminConfig = { serverUrl: 'http://localhost:3000', token: 'mock-token' }
 /** 演示种子里唯一的站点（已发布、revision 3、指定目录公开「开发工具」「设计灵感」） */
@@ -44,6 +46,15 @@ const SLUG = 'x7k2pq9m'
 beforeEach(() => {
     Object.assign(db, seed())
 })
+
+function NavTestRoute() {
+    const [sub, setSub] = useState<string>()
+    return (
+        <RouteContext.Provider value={{ tab: 'nav', sub, params: new URLSearchParams(), go: (_, __, next) => setSub(next) }}>
+            <NavSites />
+        </RouteContext.Provider>
+    )
+}
 
 function renderPage() {
     return render(
@@ -66,7 +77,7 @@ function renderPage() {
                 setModules: () => {},
             }}
         >
-            <NavSites />
+            <NavTestRoute />
         </ShellContext.Provider>,
     )
 }
@@ -95,27 +106,38 @@ async function pickFolder(name: RegExp) {
     return dialog
 }
 
-describe('NavSites 整页（mock 后端，D169 单页表单）', () => {
-    it('首屏只露 内容 / 外观 / 访问 三块，高级设置默认收起，旧的三个保存按钮不再存在', async () => {
+const sectionButton = (name: string) =>
+    within(screen.getByRole('navigation', { name: '导航站设置分类' })).getByRole('button', { name })
+
+describe('NavSites 整页', () => {
+    it('只展示当前栏目，切换栏目保留草稿并共用保存动作', async () => {
         renderPage()
         await waitLoaded()
-        for (const name of ['内容', '外观', '访问']) expect(screen.getByText(name)).toBeInTheDocument()
+        expect(sectionButton('内容')).toHaveAttribute('aria-current', 'page')
+        expect(screen.queryByRole('button', { name: '主题色 #0e9384' })).toBeNull()
+        fireEvent.change(screen.getByRole('textbox', { name: '站点标题' }), { target: { value: '跨栏目草稿' } })
 
-        const advanced = screen.getByRole('button', { name: /高级设置/ })
-        expect(advanced).toHaveAttribute('aria-expanded', 'false')
-        expect(screen.queryByText(/组排序/)).toBeNull()
-        fireEvent.click(advanced)
-        expect(advanced).toHaveAttribute('aria-expanded', 'true')
-        expect(screen.getByText(/组排序/)).toBeInTheDocument()
+        fireEvent.click(sectionButton('外观'))
+        expect(sectionButton('外观')).toHaveAttribute('aria-current', 'page')
+        expect(screen.queryByRole('textbox', { name: '站点标题' })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: '主题色 #0e9384' }))
 
-        expect(screen.queryByRole('button', { name: '保存外观配置' })).toBeNull()
-        expect(screen.queryByRole('button', { name: /保存模板|模板已保存/ })).toBeNull()
+        fireEvent.click(sectionButton('高级设置'))
+        expect(screen.getByRole('combobox', { name: '组排序' })).toBeInTheDocument()
+        fireEvent.click(sectionButton('内容'))
+        expect(screen.getByRole('textbox', { name: '站点标题' })).toHaveValue('跨栏目草稿')
+        fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+        await waitSaved()
+        expect(db.siteDetail[SLUG]?.title).toBe('跨栏目草稿')
+        expect(db.siteDetail[SLUG]?.config?.themeColor).toBe('#0e9384')
     })
 
     it('无改动时置灰显示「已保存」；改主题色后保存 → 配置落库且不重新发布（revision 不变）', async () => {
         renderPage()
         await waitLoaded()
 
+        fireEvent.click(sectionButton('外观'))
         fireEvent.click(screen.getByRole('button', { name: '主题色 #0e9384' }))
         const save = screen.getByRole('button', { name: '保存' })
         expect(save).toBeEnabled()

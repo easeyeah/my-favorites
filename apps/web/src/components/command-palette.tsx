@@ -418,7 +418,7 @@ export function CommandPalette({
                                         onClick={() => activate(item)}
                                         className={cn(
                                             'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
-                                            i === active ? 'bg-accent font-medium' : 'hover:bg-accent/50',
+                                            i === active && 'font-semibold',
                                         )}
                                     >
                                         <Icon className="text-muted-foreground size-3.5 shrink-0" />
@@ -444,15 +444,12 @@ export function CommandPalette({
                                     type="button"
                                     onMouseEnter={() => setActive(i)}
                                     onClick={() => activate(item)}
-                                    className={cn(
-                                        'flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors',
-                                        i === active ? 'bg-accent' : 'hover:bg-accent/50',
-                                    )}
+                                    className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left"
                                 >
                                     <TypeIcon className="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
                                     <span className="min-w-0 flex-1">
                                         <span className="flex items-center gap-1.5">
-                                            <span className="truncate text-[13px] font-medium">{hit.title}</span>
+                                            <span className="list-title truncate" data-current={i === active}>{hit.title}</span>
                                             <span className="text-muted-foreground shrink-0 rounded bg-muted px-1.5 py-px text-[10px]">
                                                 {TYPE_LABEL[hit.type]}
                                             </span>
@@ -494,8 +491,8 @@ export function CommandPalette({
                                 onMouseEnter={() => setActive(items.length)}
                                 onClick={() => activate({ kind: 'libsearch', q: q.trim() })}
                                 className={cn(
-                                    'text-muted-foreground flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] transition-colors hover:bg-accent/50',
-                                    active === items.length && 'bg-accent text-foreground',
+                                    'text-muted-foreground flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] transition-colors',
+                                    active === items.length && 'font-semibold text-foreground',
                                 )}
                             >
                                 <BookMarked className="size-3.5 shrink-0" />

@@ -86,6 +86,33 @@ describe('有序版本号迁移', () => {
             db2.close()
         }
     })
+
+    it('v44 解散根级永久根目录：书签迁到未整理，永久 id 身份解除', () => {
+        const dir = tmpDir()
+        const db = openDb(dir)
+        db.prepare(
+            `INSERT INTO folders (id, parent_id, name, sort, source, is_system_inbox, created_at, root, rev)
+             VALUES ('fake-mobile', NULL, '移动收藏夹', 0, 'sync', 0, ?, 'bar', 0)`,
+        ).run(new Date().toISOString())
+        db.prepare(
+            `INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, status, added_at, pinned, created_at)
+             VALUES ('bm-m', 'fake-mobile', 'https://m.example/', 'https://m.example/', 'M', 'normal', ?, 0, ?)`,
+        ).run(new Date().toISOString(), new Date().toISOString())
+        db.prepare(
+            `INSERT INTO folder_identity (device_id, browser_folder_id, app_folder_id, mapped_at)
+             VALUES ('dev-1', '3', 'fake-mobile', ?)`,
+        ).run(new Date().toISOString())
+        MIGRATIONS.find(m => m.version === 44)!.up(db)
+        expect(db.prepare(`SELECT id FROM folders WHERE name = '移动收藏夹'`).get()).toBeUndefined()
+        const moved = db.prepare(`SELECT folder_id FROM bookmarks WHERE id = 'bm-m'`).get() as { folder_id: string }
+        const untidy = db.prepare(`SELECT id, root FROM folders WHERE id = ?`).get(moved.folder_id) as {
+            id: string
+            root: string
+        }
+        expect(untidy.root).toBe('other')
+        expect(db.prepare(`SELECT 1 FROM folder_identity WHERE browser_folder_id = '3'`).get()).toBeUndefined()
+        db.close()
+    })
 })
 
 describe('备份一致性（WAL 活跃）', () => {

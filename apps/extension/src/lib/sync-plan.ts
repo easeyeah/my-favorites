@@ -20,7 +20,7 @@
  * 不以「接口单步测试通过」替代连续编辑、响应丢失与恢复的场景验证。
  */
 
-import { canonicalizeUrl } from '@mf/shared'
+import { canonicalizeUrl, isBrowserPermanentFolderId } from '@mf/shared'
 
 export type Mutation = Record<string, unknown>
 export const AMBIGUOUS_FOLDER_COPIES = 'duplicate_url_folder_identity_ambiguous'
@@ -141,8 +141,8 @@ export const emptyBrowserDeletePlan = (): BrowserDeletePlan => ({ leaves: [], fo
 // ---------- 基础键与判定 ----------
 export const bmKey = (id: string): string => `bm:${id}`
 export const fdKey = (id: string): string => `fd:${id}`
-/** 浏览器根节点 id（0=总根 / 1=书签栏 / 2=其他书签）——不是用户目录 */
-export const isRootId = (id: string | undefined): boolean => id === '0' || id === '1' || id === '2'
+/** 浏览器永久根节点 id（0/1/2/3）——不是用户目录 */
+export const isRootId = (id: string | undefined): boolean => isBrowserPermanentFolderId(id)
 export const rootIdOf = (root: string | undefined): string => (root === 'other' ? '2' : '1')
 export const rootOf = (v: unknown): string => (v === 'other' ? 'other' : 'bar')
 

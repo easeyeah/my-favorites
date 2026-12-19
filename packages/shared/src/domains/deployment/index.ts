@@ -91,6 +91,30 @@ export interface EntitlementView {
 
 export const OPS_PROTOCOL_VERSION = 1 as const
 
+/** D245：云端向运营目录服务上报基础网址。不含用户与原始收藏链接。 */
+export interface OpsBaseUrlObserveRequest {
+    protocolVersion: typeof OPS_PROTOCOL_VERSION
+    host: string
+    baseUrl: string
+}
+
+export interface OpsBaseUrlObserveAck {
+    protocolVersion: typeof OPS_PROTOCOL_VERSION
+    ok: true
+    duplicate: boolean
+}
+
+export interface OpsBaseUrlRecord {
+    host: string
+    baseUrl: string
+    name: string | null
+    description: string | null
+    lang: string | null
+    status: 'pending' | 'ready' | 'failed'
+    failReason: string | null
+    fetchedAt: string | null
+}
+
 export interface OpsEntitlementResponse {
     protocolVersion: typeof OPS_PROTOCOL_VERSION
     revision: string
@@ -144,6 +168,9 @@ export const OPS_ENDPOINTS = {
     auditDetail: (eventId: string) => `/internal/v1/audit/${encodeURIComponent(eventId)}`,
     /** D217：云核心推送产品分析周期聚合 */
     analyticsRollups: '/internal/v1/analytics/rollups',
+    /** D245：云核心上报基础网址 */
+    baseUrlObserve: '/internal/v1/base-urls/observe',
+    baseUrlLookup: (host: string) => `/internal/v1/base-urls/${encodeURIComponent(host)}`,
 } as const
 
 export const OPS_HEADERS = {
@@ -164,3 +191,16 @@ export const ENTITLEMENT_ERROR_CODES = {
 } as const
 
 export type EntitlementErrorCode = (typeof ENTITLEMENT_ERROR_CODES)[keyof typeof ENTITLEMENT_ERROR_CODES]
+
+export { DEPLOYMENT_PRESENTATION, deploymentLabel, reportedDeployment } from './presentation'
+
+/** 保留旧版客户端的数值字段。云端只返回当前账号计入配额的快照用量。 */
+export interface StorageStats {
+    sqliteMb: number
+    snapshotsMb: number
+    iconsMb: number
+    backupsMb: number
+    totalMb: number
+    scope?: 'instance' | 'account'
+    snapshotBytes?: number
+}

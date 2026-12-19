@@ -130,7 +130,10 @@ describe('A2 收件箱全链路：映射 → 处理 → 镜像操作入队', () 
         expect(ops.ops).toHaveLength(1)
         expect(ops.ops[0]?.op).toBe('move')
         expect(ops.ops[0]?.browser_bookmark_id).toBe('node-100')
-        expect(ops.ops[0]?.target_browser_parent_id).toBe('mf-folder:开发')
+        const folders = (await (await env.app.request('/api/v1/folders')).json()) as Array<{ id: string; name: string }>
+        const placed = folders.find(f => f.name === '开发')
+        expect(placed).toBeDefined()
+        expect(ops.ops[0]?.target_browser_parent_id).toBe(`app-folder:${placed!.id}`)
 
         // 回执 done → 不再下发
         await env.app.request(`/api/v1/browser/ops/${ops.ops[0]!.id}/result`, {

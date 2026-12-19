@@ -140,7 +140,7 @@ for (const { kind, syncEnabled } of [
             // 管理台真实操作：资料仍可见，恢复按钮不与「移出资料库」混淆。
             const web = await ctx.newPage()
             await web.goto(`${AUTH_BASE}/#materials`)
-            await web.getByPlaceholder('alice').fill(FIXTURE_ADMIN.username)
+            await web.getByLabel('用户名', { exact: true }).fill(FIXTURE_ADMIN.username)
             await web.getByLabel('密码', { exact: true }).fill(FIXTURE_ADMIN.password)
             await web.getByRole('button', { name: '登录', exact: true }).click()
             await web.goto(`${AUTH_BASE}/#materials`)

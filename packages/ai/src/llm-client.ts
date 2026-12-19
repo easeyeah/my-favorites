@@ -333,7 +333,7 @@ export class LlmClient {
         }
     }
 
-    async chat(messages: ChatMessage[], opts?: { json?: boolean; timeoutMs?: number; temperature?: number }): Promise<string> {
+    async chat(messages: ChatMessage[], opts?: { json?: boolean; timeoutMs?: number; temperature?: number; images?: { label: string; dataUrl: string }[] }): Promise<string> {
         const started = Date.now()
         const reservation = await this.reserveBilling('chat', this.config.model, started)
         try {
@@ -345,7 +345,16 @@ export class LlmClient {
                 },
                 body: JSON.stringify({
                     model: this.config.model,
-                    messages,
+                    messages: messages.map((message, i) => {
+                        if (!opts?.images?.length || i !== messages.length - 1 || message.role !== 'user') return message
+                        return { role: 'user', content: [
+                            { type: 'text', text: message.content },
+                            ...opts.images.flatMap(image => [
+                                { type: 'text', text: image.label },
+                                { type: 'image_url', image_url: { url: image.dataUrl } },
+                            ]),
+                        ] }
+                    }),
                     ...(opts?.json ? { response_format: { type: 'json_object' } } : {}),
                     ...(opts?.temperature !== undefined ? { temperature: opts.temperature } : {}),
                 }),

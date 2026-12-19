@@ -1,4 +1,4 @@
-import { BrowserCard } from './browser-card'
+import { BrowserImportControls } from './browser-import-controls'
 import { useState } from 'react'
 import { Download, FileUp, Upload } from 'lucide-react'
 import {
@@ -109,9 +109,9 @@ export function DataCard() {
     }
 
     return (
-        <div className="text-sm">
+        <div className="settings-stack text-sm">
             <StorageCard />
-            <BrowserCard
+            <BrowserImportControls
                 fileImport={
                     <Btn onClick={() => setImportOpen(true)}>
                         <Upload /> 导入 JSON 或 HTML…
@@ -133,7 +133,6 @@ export function DataCard() {
                     </label>
                 }
             />
-            <div aria-hidden className="bg-muted my-6 h-px" />
             <div>
                 <SectionTitle>导出</SectionTitle>
                 <div className="flex flex-wrap gap-2">
@@ -144,7 +143,7 @@ export function DataCard() {
                         <Download /> 导出 HTML
                     </Btn>
                 </div>
-                <p className="text-muted-foreground mt-2.5 text-xs leading-relaxed">
+                <p className="settings-help mt-2">
                     JSON 导出当前账号的结构化内容（含私密，不含凭据与快照/封面二进制附件）；Netscape HTML
                     可直接导入任何浏览器。
                 </p>

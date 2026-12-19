@@ -2,6 +2,7 @@
  * D137③ 整页集成组件测试：mock 后端驱动真实 Library 页面。
  * 拆分（hooks/面板抽取）的主回归网——锁住列表/分页/私密开关/目录筛选/详情/批量条的端到端行为。
  */
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Library } from './library'
@@ -199,6 +200,83 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
         // 移动端入口补齐：整理记录（桌面树底 OrganizeTaskEntry + 移动端 chip ≥2）
         const records = screen.getAllByRole('button', { name: '整理记录' })
         expect(records.length).toBeGreaterThanOrEqual(2)
+    })
+
+    it('D230：所选重新归类只有 AI 入口，并打开独立建议对话框', async () => {
+        function Harness() {
+            const [params, setParams] = useState(() => new URLSearchParams())
+            return (
+                <ShellContext.Provider
+                    value={{
+                        cfg,
+                        setCfg: () => {},
+                        serverInfo: {
+                            ok: true,
+                            form: 'demo',
+                            version: '0.3.2-mock',
+                            deployMode: 'unified',
+                            registrationOpen: true,
+                        },
+                        currentUser: null,
+                        connected: true,
+                        badges: { inbox: 0 },
+                        refreshBadges: () => {},
+                        modules: loadModules(),
+                        setModules: () => {},
+                    }}
+                >
+                    <RouteContext.Provider
+                        value={
+                            {
+                                tab: 'bookmarks',
+                                params,
+                                sub: '',
+                                go: (_tab: string, next?: Record<string, string>) => {
+                                    setParams(new URLSearchParams(next ?? {}))
+                                },
+                            } as never
+                        }
+                    >
+                        <Library />
+                    </RouteContext.Provider>
+                </ShellContext.Provider>
+            )
+        }
+        render(<Harness />)
+        await waitFor(() => expect(screen.getByText('全部书签 · 38 条')).toBeInTheDocument(), { timeout: 5000 })
+        fireEvent.click(screen.getAllByText('rust-lang.org')[0]!)
+        await waitFor(() => expect(screen.getByRole('button', { name: 'AI 重新归类' })).toBeInTheDocument(), {
+            timeout: 5000,
+        })
+        expect(screen.queryByRole('button', { name: '预览重新归类' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'AI 重新归类' }))
+        await waitFor(() => expect(document.querySelector('[data-reclassify-dialog]')).toBeTruthy(), { timeout: 5000 })
+        await waitFor(() => expect(screen.getByText('现在')).toBeInTheDocument(), { timeout: 8000 })
+        expect(screen.getByText('建议')).toBeInTheDocument()
+        expect(screen.queryByText('整理预览')).not.toBeInTheDocument()
+        expect(screen.queryByText('未归类')).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: '改放到' })).not.toBeInTheDocument()
+        fireEvent.click(document.querySelector('[data-reclassify-dismiss]')!)
+        await waitFor(() => expect(document.querySelector('[data-reclassify-dialog]')).toBeFalsy(), { timeout: 5000 })
+    })
+
+    it('D229：全部书签页头可重新归类，多选与详情也能发起', async () => {
+        renderLibrary()
+        await waitFor(() => expect(screen.getByText('全部书签 · 38 条')).toBeInTheDocument(), { timeout: 5000 })
+        expect(screen.getByRole('button', { name: '重新归类全部书签' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: '预览整理' })).toBeInTheDocument()
+
+        fireEvent.click(screen.getAllByRole('checkbox', { name: '选择' })[0]!)
+        expect(screen.getByRole('button', { name: 'AI 重新归类' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: '预览重新归类' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+        fireEvent.click(screen.getAllByText('rust-lang.org')[0]!)
+        await waitFor(() => expect(screen.getByRole('button', { name: 'AI 重新归类' })).toBeInTheDocument(), {
+            timeout: 5000,
+        })
+        expect(screen.queryByRole('button', { name: '预览重新归类' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByTitle('收起'))
     })
 
     it('多选出现批量条（D74），取消恢复 chips', async () => {
@@ -434,7 +512,16 @@ describe('查询与操作范围一致性', () => {
         fireEvent.keyDown(input, { key: 'Enter' })
     }
     const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
-    const pick = () => fireEvent.click(screen.getAllByRole('checkbox', { name: '选择' })[0]!)
+    const firstCheckbox = () => screen.getAllByRole('checkbox', { name: '选择' })[0]!
+    const firstRowId = () => firstCheckbox().closest('[data-bid]')!.getAttribute('data-bid')!
+    const pick = () => fireEvent.click(firstCheckbox())
+    const goToSecondPage = async (previousFirst: string) => {
+        click('第 2 页')
+        await waitFor(() => {
+            expect(screen.getByRole('button', { name: '第 2 页' })).toHaveAttribute('aria-current', 'page')
+            expect(firstRowId()).not.toBe(previousFirst)
+        })
+    }
     beforeEach(async () => {
         localStorage.clear()
         Object.assign(db, seed())
@@ -506,13 +593,10 @@ describe('查询与操作范围一致性', () => {
         }
     })
     it('跨页选择只操作勾选的两条，不因翻页清空', async () => {
-        const selected = () => screen.getAllByRole('checkbox', { name: '选择' })[0]!.closest('[data-bid]')!.getAttribute('data-bid')!
-        const a = selected()
+        const a = firstRowId()
         pick()
-        click('第 2 页')
-        await screen.findByText(/第 2 \/ 4 页/)
-        const b = selected()
-        expect(b).not.toBe(a)
+        await goToSecondPage(a)
+        const b = firstRowId()
         pick()
         expect(screen.getByText('已选 2 条')).toBeInTheDocument()
         const before = new Map(db.bookmarks.map(row => [row.id, row.status]))
@@ -533,13 +617,13 @@ describe('查询与操作范围一致性', () => {
     })
 
     it('翻页后原选中项已转私密，复核不通过时两条都不归档', async () => {
-        const first = screen.getAllByRole('checkbox', { name: '选择' })[0]!.closest('[data-bid]')!
+        const first = firstRowId()
         const before = db.bookmarks.map(row => row.status)
         pick()
-        click('第 2 页')
-        await screen.findByText(/第 2 \/ 4 页/)
+        await goToSecondPage(first)
         pick()
-        db.bookmarks.find(row => row.id === first.getAttribute('data-bid'))!.is_private = 1
+        expect(screen.getByText('已选 2 条')).toBeInTheDocument()
+        db.bookmarks.find(row => row.id === first)!.is_private = 1
         click('归档')
         await waitFor(() => expect(screen.queryByText('已选 2 条')).toBeNull(), { timeout: 4000 })
         expect(db.bookmarks.map(row => row.status)).toEqual(before)

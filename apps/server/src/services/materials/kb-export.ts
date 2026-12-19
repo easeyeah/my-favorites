@@ -13,6 +13,10 @@
  * D160 撤净：批量合并单文档（md）与批量 HTML 随「导出知识库只留 zip」下线（含 slim 预扫与
  * kbExportStats 头部统计——零调用方不留尸）。
  */
+import { materialBrandMark, materialFavicon } from '../../views/material-brand'
+import { readingImages, readingMarkdown } from './reading-images'
+import { formatPreviewCode } from './preview-code'
+import { createHash } from 'node:crypto'
 import { deflateRawSync } from 'node:zlib'
 import { zipChunks, type ZipEntryInput } from '@mf/shared'
 import type { Store } from '../../db/store'
@@ -168,9 +172,9 @@ const KB_HTML_STYLE = `
 :root { color-scheme: only light }
 * { box-sizing: border-box }
 html { -webkit-text-size-adjust: 100% }
-body { font: 14px/1.95 -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; color: #26272b; background: #f7f7f8; margin: 0; padding: 0 }
-.kb-card { max-width: 780px; margin: 20px auto 56px; background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 10px 36px rgba(16,24,40,.06); padding: 36px 52px 60px }
-h1 { font-size: 21px; line-height: 1.5; letter-spacing: .2px; margin: 0 0 12px; color: #141517 }
+body { font: 16px/1.8 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color: #30343b; background: #fff; margin: 0 }
+.kb-card { max-width: 52rem; margin: 0 auto; padding: 0 clamp(20px, 5vw, 48px) 64px; overflow-wrap: anywhere }
+h1 { font-size: clamp(1.6rem, 3.5vw, 2.1rem); line-height: 1.35; letter-spacing: -.02em; margin: 0 0 14px; color: #202328 }
 article { margin: 26px 0 0 }
 .kb-meta { color: #8e8e93; font-size: 12px; margin: 0 0 20px; padding-bottom: 16px; border-bottom: 1px solid #f0f0f2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px }
 .kb-chip { display: inline-block; background: #eef2ff; color: #4f46e5; border-radius: 999px; padding: 2px 11px; font-size: 12px }
@@ -178,19 +182,27 @@ article { margin: 26px 0 0 }
 blockquote { margin: 0 0 20px; padding: 12px 18px; border-left: 3px solid #4f46e5; background: #f6f7ff; color: #4b5563; border-radius: 0 12px 12px 0; font-size: 13.5px }
 .kb-note { color: #8e8e93; font-size: 13px; background: #fafafa; border-radius: 10px; padding: 10px 16px }
 .kb-pure { display: inline-block; color: #4f46e5; background: #eef2ff; border-radius: 999px; padding: 3px 12px; font-size: 12px; margin: 0 0 16px }
-.kb-body p { margin: 0 0 13px; text-align: justify }
+.kb-outline { margin: 0 0 28px; padding: 12px 16px; background: #f7f7f9; border-radius: 8px; font-size: 14px }
+.kb-outline summary { cursor: pointer; font-weight: 600; color: #30343b }
+.kb-outline ul { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 3px }
+.kb-outline a { display: block; padding: 3px 0; color: #4338ca; text-decoration: none }
+.kb-outline a:hover { text-decoration: underline }
+.kb-outline li[data-level="3"] { padding-inline-start: 16px }
+.kb-body [id^="kb-section-"] { scroll-margin-top: 6rem }
+@media (max-width: 600px) { .kb-body [id^="kb-section-"] { scroll-margin-top: 9rem } }
+.kb-body p { margin: 0 0 1em; text-align: start }
 .kb-body .kb-h { font-weight: 700; font-size: 15px; color: #141517; margin: 24px 0 10px; text-align: left; padding-left: 10px; border-left: 3px solid #4f46e5 }
-.kb-body pre { position: relative; background: #f6f8fa; border: 1px solid #e4e7eb; border-radius: 10px; padding: 14px 16px; overflow-x: auto; margin: 0 0 14px }
-.kb-body pre code { font: 12px/1.7 "SF Mono", ui-monospace, Menlo, Consolas, monospace; color: #1f2328; white-space: pre; background: none; padding: 0; border-radius: 0 }
-.kb-body pre[data-lang]::after { content: attr(data-lang); position: absolute; top: 8px; right: 12px; font: 11px/1 -apple-system, "PingFang SC", sans-serif; color: #8c959f; background: #fff; border: 1px solid #e4e7eb; border-radius: 6px; padding: 3px 8px }
+.kb-body pre { background: #f6f8fa; border: 1px solid #e5e7eb; border-radius: 6px; padding: 12px 16px; overflow-x: auto; margin: 1em 0 1.4em; tab-size: 4 }
+.kb-body pre code { display: block; font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #24292f; white-space: pre; background: none; padding: 0; border-radius: 0 }
+.kb-body pre[data-lang]::before { content: attr(data-lang); display: block; color: #637083; font: 11px/1.4 ui-monospace, monospace; margin-bottom: 8px }
 .tok-key { color: #0550ae }
 .tok-str { color: #116329 }
 .tok-num { color: #953800 }
 .tok-kw { color: #cf222e }
 .tok-com { color: #6e7781; font-style: italic }
 .tok-method { color: #8250df; font-weight: 600 }
-.kb-body h2 { font-size: 16.5px; font-weight: 700; color: #141517; margin: 26px 0 12px; padding-left: 10px; border-left: 3px solid #4f46e5; line-height: 1.5 }
-.kb-body h3 { font-size: 15px; font-weight: 700; color: #141517; margin: 20px 0 10px }
+.kb-body h2 { font-size: 1.45rem; font-weight: 700; color: #141517; margin: 26px 0 12px; padding-bottom: .25em; border-bottom: 1px solid #e7e9ed; line-height: 1.45 }
+.kb-body h3 { font-size: 1.18rem; font-weight: 700; color: #141517; margin: 20px 0 10px }
 .kb-body h4, .kb-body h5 { font-size: 14px; font-weight: 700; color: #26272b; margin: 16px 0 8px }
 .kb-body table { width: 100%; border-collapse: collapse; margin: 0 0 16px; font-size: 12.5px }
 .kb-body th { background: #f6f7f9; text-align: left; font-weight: 600; padding: 8px 12px; border: 1px solid #e4e7eb; color: #141517 }
@@ -203,26 +215,50 @@ blockquote { margin: 0 0 20px; padding: 12px 18px; border-left: 3px solid #4f46e
 .kb-body code { font: 88% "SF Mono", ui-monospace, Menlo, Consolas, monospace; background: #f0f1f3; border-radius: 5px; padding: 1px 5px }
 .kb-src { margin-top: 30px; font-size: 13px; color: #6b7280; border-top: 1px solid #eceef0; padding-top: 14px; word-break: break-all }
 .kb-src a { color: #4f46e5; text-decoration: none }
-.kb-toolbar { position: sticky; top: 0; z-index: 9; display: flex; align-items: center; gap: 10px; padding: 14px 52px; margin: -36px -52px 30px; background: rgba(255,255,255,.94); backdrop-filter: blur(8px); border-bottom: 1px solid #eceef0; border-radius: 16px 16px 0 0 }
-.kb-label { font-size: 13px; font-weight: 600; color: #4f46e5; margin-right: auto }
+.kb-toolbar { position: sticky; top: 0; z-index: 9; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px clamp(16px, 3vw, 48px); margin: 0 0 32px; background: rgba(255,255,255,.94); backdrop-filter: blur(8px); border-bottom: 1px solid #eceef0 }
+.kb-label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 13px; font-weight: 600; color: #4f46e5; margin-right: auto }
 .kb-toolbar a, .kb-toolbar button { font: 13px/1 -apple-system, "PingFang SC", sans-serif; padding: 8px 14px; border-radius: 9px; border: 1px solid #d8d8dc; background: #fff; color: #26272b; cursor: pointer; text-decoration: none; transition: background .15s }
 .kb-toolbar a:hover { background: #f4f4f6 }
 .kb-toolbar button { background: #4f46e5; border-color: #4f46e5; color: #fff }
 .kb-toolbar button:hover { background: #4338ca }
-.kb-hint { color: #a1a1aa; font-size: 12px }
+#reformat { background: white; color: #26272b; border-color: #d8d8dc }
+#reformat:disabled { color: #71717a; cursor: wait }
+#reformat-status { font-size: 13px; color: #52525b }
+#reformat-status:empty { display: none }
+.kb-progress { display: none; position: absolute; inset: auto 0 0; height: 3px; overflow: hidden; background: #e4e4e7; pointer-events: none }
+.kb-toolbar:has(#reformat:disabled) .kb-progress { display: block }
+.kb-progress::after { content: ""; display: block; width: 36%; height: 100%; background: #4f46e5; animation: kb-processing 1.45s ease-in-out infinite }
+@keyframes kb-processing { from { transform: translateX(-100%) } to { transform: translateX(280%) } }
+@media (prefers-reduced-motion: reduce) {
+  .kb-progress::after { animation: none; width: 100% }
+  .kb-wait .kb-spin { animation: none }
+}
+.kb-image-placeholder { display: inline-flex; vertical-align: middle; flex-direction: column; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; width: min(100%, 16rem); min-height: 5rem; padding: 12px; background: #f4f4f5; color: #52525b; border-radius: 8px; font-size: 13px; text-align: center; overflow-wrap: anywhere }
+.kb-image-placeholder::before { content: ""; width: 24px; height: 24px; background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='1.5' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='3'/%3E%3Ccircle cx='8.5' cy='8.5' r='1.5'/%3E%3Cpath d='m3 17 5-5 4 4 4-6 5 7'/%3E%3C/svg%3E") }
+.kb-body figure .kb-image-placeholder { display: flex; width: 100%; min-height: 8rem }
+.kb-hint { color: #666; font-size: 12px }
+.kb-body figure { margin: 1em 0 1.5em }
+.kb-body figure img { display: block; margin: auto }
+.kb-body figcaption { margin-top: .4em; color: #626872; text-align: center; font-size: .85em }
+.kb-images summary { cursor: pointer; color: #626872 }
+.kb-body img { max-width: 100%; height: auto }
+.kb-table { overflow-x: auto }
+@media (max-width: 600px) { .kb-hint { display: none } .kb-toolbar { gap: 6px } .kb-toolbar a, .kb-toolbar button { padding: 8px } }
 @media print {
-  .kb-toolbar { display: none }
+  .kb-toolbar, .kb-outline { display: none }
   @page { margin: 18mm 16mm }
   body { background: #fff; padding: 0; font-size: 11.5pt }
   .kb-card { max-width: none; margin: 0; border-radius: 0; box-shadow: none; padding: 0 }
   h1 { font-size: 18pt }
-  article { break-inside: avoid }
+  h1, h2, h3 { break-after: avoid }
   .kb-src a { color: inherit }
   .kb-body p { text-align: left }
-  .kb-body pre { white-space: pre-wrap; word-break: break-all }
+  .kb-body pre, .kb-body pre code { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere }
   .kb-body th, .kb-body td { border: 1px solid #d4d4d8 }
 }
 `
+
+const materialBrandLabel = `<span class="kb-label">${materialBrandMark}资料库 · 查看文档</span>`
 
 function kbHtmlDocHead(title: string): string {
     return [
@@ -231,12 +267,12 @@ function kbHtmlDocHead(title: string): string {
         '<head>',
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src https: data:">',
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'self\' \'unsafe-inline\'; connect-src \'self\'; img-src \'self\' https: data:">',
+        materialFavicon,
         `<title>${clean(title)}</title>`,
         `<style>${KB_HTML_STYLE}</style>`,
         '</head>',
         '<body>',
-        '<div class="kb-card">',
     ].join('\n')
 }
 
@@ -245,15 +281,19 @@ function kbHtmlDocHead(title: string): string {
  * 单遍正则交替切分（字符串/注释/数字/标识符），逐段转义后按类别包 span——先分词后转义，
  * 任何输入都不会产生未转义的 HTML（注入安全）。语言按围栏标注优先、内容嗅探兜底。
  */
+const CSHARP_KEYWORDS = new Set('namespace using public private protected internal interface struct enum static void string int bool readonly partial override virtual abstract sealed this base get set value async await var out ref in params where is as foreach lock'.split(' '))
 const CODE_KEYWORDS = new Set(
     'const let var function return if else for while do switch case break continue import export from as new class extends async await try catch finally throw typeof instanceof of in and or not true false null undefined None True False def self print echo printf'.split(' '),
 )
 
-export type CodeLang = 'json' | 'bash' | 'js' | 'http'
+export type CodeLang = 'json' | 'bash' | 'js' | 'http' | 'xml' | 'csharp'
 
 /** 语言嗅探：围栏标注优先（```json/```bash…），否则按内容特征 */
 function sniffCodeLang(code: string, lang?: string): CodeLang {
     const hint = (lang ?? '').toLowerCase()
+    if (['csharp','c#','cs'].includes(hint)) return 'csharp'
+    if (hint === 'xml') return 'xml'
+    if (hint === 'javascript') return 'js'
     if (hint === 'json' || hint === 'bash' || hint === 'shell' || hint === 'sh' || hint === 'js' || hint === 'javascript' || hint === 'http') {
         return hint === 'shell' || hint === 'sh' ? 'bash' : (hint as CodeLang)
     }
@@ -267,6 +307,10 @@ function sniffCodeLang(code: string, lang?: string): CodeLang {
 /** 单遍分词：返回带 span 标记的已转义 HTML（token 类别见样式 .tok-*） */
 export function highlightCode(raw: string, langHint?: string): string {
     const kind = sniffCodeLang(raw, langHint)
+    if (kind === 'xml') {
+        return raw.split(/(<!--[\s\S]*?-->|<\/?[\w:.-]+|"(?:[^"]*)"|'(?:[^']*)'|[\w:.-]+(?=\s*=))/g)
+            .map((part, i) => i % 2 ? `<span class="${part.startsWith('<!--') ? 'tok-com' : part.startsWith('<') ? 'tok-kw' : /^["']/.test(part) ? 'tok-str' : 'tok-key'}">${escapeHtml(part)}</span>` : escapeHtml(part)).join('')
+    }
     const pattern =
         /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|((?<!:)(?<!:)\/\/[^\n]*|(?<![:/])#[^\n]*|\/\*[\s\S]*?\*\/)|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][\w$]*)\b/g
     let out = ''
@@ -287,7 +331,7 @@ export function highlightCode(raw: string, langHint?: string): string {
         } else if (num) {
             out += `<span class="tok-num">${escapeHtml(full)}</span>`
         } else if (word) {
-            if (CODE_KEYWORDS.has(word) || (kind === 'json' && /^(?:true|false|null)$/.test(word))) {
+            if (CODE_KEYWORDS.has(word) || (kind === 'csharp' && CSHARP_KEYWORDS.has(word)) || (kind === 'json' && /^(?:true|false|null)$/.test(word))) {
                 out += `<span class="tok-kw">${escapeHtml(full)}</span>`
             } else if (kind === 'http' && /^(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|HTTP)$/i.test(word)) {
                 out += `<span class="tok-method">${escapeHtml(full)}</span>`
@@ -330,13 +374,13 @@ function inlineHtml(raw: string): string {
         stash.push(html)
         return `\u0000${stash.length - 1}\u0000`
     }
+    s = s.replace(/`([^`]+)`/g, (_, c) => stashHtml(`<code>${c}</code>`))
     // D166 插图先行：![alt](https://…) → <img>（必须在 md 链接之前，否则 [alt](src) 被链接规则吃掉图片退化为链接）
     s = s.replace(/!\[([^\]]*)\]\((https:[^)\s]+)\)/g, (_, alt: string, src: string) =>
         stashHtml(`<img src="${src}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`))
     // md 链接 [text](url) → <a> 占位——防止 autolink 对 href 里的 URL 二次包一层
-    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, href) => stashHtml(`<a href="${href}" target="_blank" rel="noreferrer">${text}</a>`))
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, href) => /^https?:\/\//i.test(href) ? stashHtml(`<a href="${href}" target="_blank" rel="noreferrer">${text}</a>`) : text)
     s = autolink(s)
-    s = s.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`)
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>')
     s = s.replace(/\u0000(\d+)\u0000/g, (_, n) => stash[Number(n)] ?? '')
@@ -361,15 +405,16 @@ function looksLikeCode(line: string): boolean {
     return false
 }
 
-function bodyToHtml(text: string): string {
-    const lines = text.split('\n')
+function bodyToHtml(text: string): { outline: string; html: string } {
+    const lines = text.split(/\r\n?|\n/)
     const out: string[] = []
     let para: string[] = []
-    let list: { ordered: boolean; items: string[] } | null = null
+    const sections: { id: string; label: string; level: number }[] = []
+    let list: { ordered: boolean; start: number; items: string[] } | null = null
     let quote: string[] | null = null
     let code: string[] | null = null
     let fenceLang: string | undefined
-    let fence = false
+    let fence = ''
     let table: { header: string[]; rows: string[][] } | null = null
 
     const flushPara = () => {
@@ -395,7 +440,8 @@ function bodyToHtml(text: string): string {
     const flushList = () => {
         if (!list) return
         const tag = list.ordered ? 'ol' : 'ul'
-        out.push(`<${tag}>${list.items.map(i => `<li>${inlineHtml(i)}</li>`).join('')}</${tag}>`)
+        const start = list.ordered && list.start !== 1 ? ` start="${list.start}"` : ''
+        out.push(`<${tag}${start}>${list.items.map(i => `<li>${inlineHtml(i)}</li>`).join('')}</${tag}>`)
         list = null
     }
     const flushQuote = () => {
@@ -406,7 +452,7 @@ function bodyToHtml(text: string): string {
     const flushCode = () => {
         if (!code) return
         const langAttr = fenceLang ? ` data-lang="${escapeHtml(fenceLang)}"` : ''
-        out.push(`<pre${langAttr}><code>${highlightCode(code.join('\n'), fenceLang)}</code></pre>`)
+        out.push(`<pre${langAttr}><code>${highlightCode(formatPreviewCode(code.join('\n'), fenceLang ?? ''), fenceLang)}</code></pre>`)
         code = null
         fenceLang = undefined
     }
@@ -414,9 +460,9 @@ function bodyToHtml(text: string): string {
         if (!table) return
         const cell = (v: string, tag: string) => `<${tag}>${inlineHtml(v)}</${tag}>`
         out.push(
-            `<table><thead><tr>${table.header.map(h => cell(h, 'th')).join('')}</tr></thead><tbody>` +
+            `<div class="kb-table"><table><thead><tr>${table.header.map(h => cell(h, 'th')).join('')}</tr></thead><tbody>` +
                 table.rows.map(r => `<tr>${r.map(v => cell(v, 'td')).join('')}</tr>`).join('') +
-                '</tbody></table>',
+                '</tbody></table></div>',
         )
         table = null
     }
@@ -438,21 +484,33 @@ function bodyToHtml(text: string): string {
         const t = rawLine.trim()
 
         if (fence) {
-            if (/^```/.test(t)) {
+            if (t.startsWith(fence) && t.split(fence[0]!).join('').trim() === '') {
                 flushCode()
-                fence = false
+                fence = ''
                 fenceLang = undefined
             } else {
                 code?.push(rawLine)
             }
             continue
         }
-        const fenceMatch = t.match(/^```(\w*)/)
+        const fenceMatch = t.match(/^(`{3,}|~{3,})[ \t]*([^\s`~]*).*$/)
         if (fenceMatch) {
             flushAll()
-            fence = true
-            fenceLang = fenceMatch[1] || undefined
+            fence = fenceMatch[1]!
+            fenceLang = fenceMatch[2] || undefined
             code = []
+            continue
+        }
+        if (code && (!t || !looksLikeCode(rawLine))) flushCode()
+        if (table && (!t.includes('|') || !t)) flushTable()
+        const figure = /^!\[([^\]\n]*)\]\((https:\/\/[^)\s]+)\)$/.exec(t)
+        if (figure) {
+            flushAll()
+            const caption = figure[1] && figure[1] !== '插图' ? `<figcaption>${clean(figure[1])}</figcaption>` : ''
+            out.push(`<figure>${inlineHtml(t)}${caption}</figure>`)
+            let next = i + 1
+            while (next < lines.length && !lines[next]!.trim()) next++
+            if (caption && lines[next]?.trim() === figure[1]) i = next
             continue
         }
         if (!t) {
@@ -477,7 +535,10 @@ function bodyToHtml(text: string): string {
             flushAll()
             // 层级映射：模型主小节层级 ## → h2（文档标题占 h1），### → h3，#### → h4，# 视为 ## 同级
             const level = Math.min(Math.max(heading[1]!.length, 2), 4)
-            out.push(`<h${level}>${inlineHtml(heading[2]!)}</h${level}>`)
+            const id = level < 4 ? `kb-section-${sections.length + 1}` : ''
+            if (id) sections.push({ id, label: heading[2]!, level })
+            const anchor = id ? ` id="${id}"` : ''
+            out.push(`<h${level}${anchor}>${inlineHtml(heading[2]!)}</h${level}>`)
             continue
         }
         if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(t)) {
@@ -498,17 +559,17 @@ function bodyToHtml(text: string): string {
             flushQuote()
             const ordered = /^\d/.test(listMatch[1]!)
             if (list && list.ordered !== ordered) flushList()
-            list = list ?? { ordered, items: [] }
+            list = list ?? { ordered, start: ordered ? Number.parseInt(listMatch[1]!, 10) : 1, items: [] }
             list.items.push(listMatch[2]!)
             continue
         }
         // 非 md 结构行 → 纯文本兜底层（代码特征行/短标题行/段落）
-        if (looksLikeCode(t)) {
+        if (looksLikeCode(rawLine)) {
             flushPara()
             flushList()
             flushQuote()
             code = code ?? []
-            code.push(t)
+            code.push(rawLine)
             fenceLang = undefined
             continue
         }
@@ -525,7 +586,12 @@ function bodyToHtml(text: string): string {
         para.push(t.replace(/[ \t]{2,}/g, ' '))
     }
     flushAll()
-    return out.join('\n')
+    const links = sections.map(({ id, level, label }) =>
+        `<li data-level="${level}"><a href="#${id}">${clean(label.replace(/[*`]/g, ''))}</a></li>`)
+    const outline = sections.length >= 3
+        ? `<details class="kb-outline"><summary>文章目录</summary><nav aria-label="文章目录"><ul>${links.join('')}</ul></nav></details>`
+        : ''
+    return { outline, html: out.join('\n') }
 }
 
 const KB_MEDIA_NOTE: Record<string, string> = {
@@ -558,9 +624,23 @@ function kbEntryHtml(m: KbRow, anchorId: string | null, heading: 'h1' | 'h3'): s
     if (note) parts.push(note)
     // D162 渲染优先级：AI 提纯版优先（与 md/zip 导出同一偏好），badge 告知用户内容形态
     const cleanBody = typeof m.l2_clean_text === 'string' ? m.l2_clean_text.trim() : ''
-    const body = cleanBody || (typeof m.l2_text === 'string' ? m.l2_text.trim() : '')
+    const raw = typeof m.l2_text === 'string' ? m.l2_text.trim() : ''
+    const original = readingImages(raw)
+    const body = cleanBody || (original.candidates.length ? readingMarkdown(original.prompt, original.candidates) : raw)
     if (cleanBody) parts.push('<p class="kb-pure">✨ 本文已 AI 提纯——已去除导航/页脚等噪音，仅保留核心内容</p>')
-    if (body) parts.push(`<div class="kb-body">\n${bodyToHtml(body)}\n</div>`)
+    if (body) {
+        const { html, outline } = bodyToHtml(body)
+        if (outline) parts.push(outline)
+        parts.push(`<div class="kb-body">\n${html}\n</div>`)
+    }
+    if (original.candidates.length) {
+        const selected = new Set(readingImages(body).candidates.map(c => c.src))
+        const omitted = original.candidates.filter(c => !selected.has(c.src))
+        if (omitted.length) {
+            const links = omitted.map(c => `<li><a href="${escapeHtml(c.src)}" target="_blank" rel="noreferrer">${escapeHtml(c.alt || '原图')} · ${c.id}</a></li>`)
+            parts.push(`<details class="kb-images"><summary>其他原文图片（${omitted.length}）</summary><ul>${links.join('')}</ul></details>`)
+        }
+    }
     const source = String(m.url_raw ?? m.url_canonical ?? '')
     parts.push(
         `<p class="kb-src">原文：<a href="${escapeHtml(source)}" target="_blank" rel="noreferrer">${clean(source)}</a></p>`,
@@ -574,18 +654,27 @@ function kbEntryHtml(m: KbRow, anchorId: string | null, heading: 'h1' | 'h3'): s
  * 工具栏由服务端直接渲染（`mdHref` = 签名下载链接；打印按钮 `window.print`）——web 打开
  * 真实 URL 即得完整文档，无 blob、无注入步骤。`<title>` = 资料标题（打印 PDF 的默认文件名）。
  */
-export function buildMaterialViewHtml(m: Record<string, unknown>, mdHref: string): string {
+export function materialReadingSnapshot(m: Record<string, unknown>) {
+    const html = kbEntryHtml(m as KbRow, null, 'h1')
+    return { html, revision: createHash('sha256').update(html).digest('hex') }
+}
+
+export function buildMaterialViewHtml(m: Record<string, unknown>, mdHref: string, owner = '', pending = false): string {
     const row = m as KbRow
     const title = String(row.title ?? '')
+    const { html, revision } = materialReadingSnapshot(row)
     const toolbar = [
-        '<div class="kb-toolbar">',
-        '<span class="kb-label">资料库 · 查看文档</span>',
+        '<header class="kb-toolbar">',
+        materialBrandLabel,
+        ...(row.type === 'article' && row.id && row.l2_text
+            ? [`<button type="button" id="reformat" data-id="${escapeHtml(String(row.id))}" data-owner="${escapeHtml(owner)}" data-pending="${pending}">重新整理</button><span id="reformat-status" role="status" aria-live="polite"></span>`] : []),
         `<a href="${escapeHtml(mdHref)}">下载 Markdown</a>`,
         '<button type="button" onclick="window.print()">打印 / 存为 PDF</button>',
         '<span class="kb-hint">PDF 在打印对话框选「目的地：另存为 PDF」生成</span>',
-        '</div>',
+        '<span class="kb-progress" aria-hidden="true"></span>',
+        '</header>',
     ].join('')
-    return [kbHtmlDocHead(title), toolbar, kbEntryHtml(row, null, 'h1'), '\n</div>\n</body>\n</html>\n'].join('\n')
+    return [kbHtmlDocHead(title), toolbar, '<script type="module" src="/material-preview.js"></script>', `<main class="kb-card" data-reading-revision="${revision}">`, html, '\n</main>\n</body>\n</html>\n'].join('\n')
 }
 
 /**
@@ -600,6 +689,7 @@ export function buildMaterialCleaningPage(title: string): string {
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         '<meta http-equiv="refresh" content="2">',
+        materialFavicon,
         `<title>${clean(title)} — AI 提纯中</title>`,
         `<style>${KB_HTML_STYLE}
 .kb-wait { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 60vh; text-align: center }
@@ -611,6 +701,7 @@ export function buildMaterialCleaningPage(title: string): string {
 </style>`,
         '</head>',
         '<body>',
+        `<header class="kb-toolbar">${materialBrandLabel}</header>`,
         '<div class="kb-card">',
         '<div class="kb-wait">',
         '<div class="kb-spin" role="status" aria-label="AI 提纯中"></div>',

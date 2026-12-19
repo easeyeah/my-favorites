@@ -41,6 +41,11 @@ const TASK_ERROR_HINT: Record<string, string> = {
     nothing_to_undo: '这次整理没有已生效的调整',
     version_not_in_task: '该版本不属于这次整理',
     version_not_found_or_reverted: '该版本已撤销',
+    reclassify_scope_required: '只有重新归类任务可以查看或改建议去向',
+    invalid_target: '不能归入收纳盒或私人收藏',
+    task_not_in_review: '这次整理不在待评估状态',
+    preview_expired: '方案已不存在，请重新归类',
+    item_not_found: '条目不存在',
 }
 
 export const fetchers = {
@@ -220,7 +225,7 @@ export const fetchers = {
     navSiteDetail: (cfg: AdminConfig, slug: string) => api<Types.NavSiteDetail>(cfg, `/nav/sites/${slug}`),
     providers: (cfg: AdminConfig) => api<Types.ProviderConfigRow[]>(cfg, '/settings/providers'),
     tokens: (cfg: AdminConfig) => api<{ tokens: Types.TokenRow[] }>(cfg, '/auth/tokens'),
-    entitlement: (cfg: AdminConfig) => api<Types.EntitlementView>(cfg, '/account/entitlement'),
+    entitlement: (cfg: AdminConfig) => api<Types.EntitlementView>(cfg, '/account/entitlement', undefined, 5000),
     revokeToken: (cfg: AdminConfig, tokenId: string) =>
         api<{ revoked: boolean }>(cfg, `/auth/tokens/${tokenId}`, { method: 'DELETE' }),
     privacyRules: (cfg: AdminConfig) => api<{ patterns: string[]; revision: number }>(cfg, '/privacy/rules'),
@@ -307,7 +312,7 @@ export const fetchers = {
         mutateMaterial(cfg, `/materials/${encodeURIComponent(id)}/reinstate`, 'POST'),
     organizeTaskCreate: (
         cfg: AdminConfig,
-        target: { folderId?: string; scope?: Types.OrganizeTask['scope'] },
+        target: { folderId?: string; scope?: Types.OrganizeTask['scope']; bookmarkIds?: string[] },
         requestId: string,
         opts: { preview?: boolean; categoryCount?: number } = {},
     ) =>
@@ -318,6 +323,7 @@ export const fetchers = {
                 scope: target.scope ?? 'folder',
                 requestId,
                 preview: opts.preview === true,
+                ...(target.bookmarkIds ? { bookmarkIds: target.bookmarkIds } : {}),
                 ...(opts.categoryCount !== undefined ? { categoryCount: opts.categoryCount } : {}),
             }),
         }),
@@ -328,10 +334,13 @@ export const fetchers = {
     organizeTaskItems: (
         cfg: AdminConfig,
         id: string,
-        opts: { result?: string; offset?: number } = {},
+        opts: { result?: string; offset?: number; limit?: number } = {},
         signal?: AbortSignal,
     ) => {
-        const p = new URLSearchParams({ limit: '10', offset: String(opts.offset ?? 0) })
+        const p = new URLSearchParams({
+            limit: String(opts.limit ?? 10),
+            offset: String(opts.offset ?? 0),
+        })
         if (opts.result) p.set('result', opts.result)
         return taskRequest<Types.OrganizeTaskItemsPage>(cfg, `/organize/tasks/${encodeURIComponent(id)}/items?${p}`, {
             signal,
@@ -394,6 +403,18 @@ export const fetchers = {
         ),
     organizeReadiness: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
         taskRequest<Types.OrganizeReadiness>(cfg, `/organize/tasks/${encodeURIComponent(id)}/readiness`, { signal }),
+    organizeReclassify: (cfg: AdminConfig, id: string, offset = 0, signal?: AbortSignal) =>
+        taskRequest<{ items: Types.OrganizeReclassifyItem[]; total: number; applicable: number }>(
+            cfg,
+            `/organize/tasks/${encodeURIComponent(id)}/reclassify?limit=10&offset=${offset}`,
+            { signal },
+        ),
+    organizeRetarget: (cfg: AdminConfig, id: string, itemId: string, folderId: string | null) =>
+        taskRequest<{ task: Types.OrganizeTask }>(
+            cfg,
+            `/organize/tasks/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}/target`,
+            { method: 'PATCH', body: JSON.stringify({ folderId }) },
+        ),
     organizeVerdict: (cfg: AdminConfig, id: string, itemId: string, verdict: 'ok' | 'wrong' | null) =>
         taskRequest<{ task: Types.OrganizeTask }>(
             cfg,

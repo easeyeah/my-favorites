@@ -60,7 +60,7 @@ export function Pair({ target, manage }: { target: Target; manage: () => void })
         async function connect() {
             const cfg = await getConfig()
             if (cfg.token && cfg.serverUrl !== target.origin) throw new Error('插件已连接其他服务，请先断开原连接。')
-            // 任意网页都可以伪造路由。未知自建站首次仅核验服务地址。
+            // 任意网页都可以伪造路由。陌生服务首次仅核验服务地址。
             const trusted =
                 cfg.activeServer === target.origin ||
                 (cfg.token && cfg.serverUrl === target.origin) ||
@@ -84,7 +84,7 @@ export function Pair({ target, manage }: { target: Target; manage: () => void })
             <header className="flex items-center gap-2">
                 <img src="/brand/mark-color.svg" alt="" className="size-7" />
                 <h1 role="status" className="text-[15px] font-semibold">
-                    {account ? '浏览器已连接' : error ? '未能连接' : trust ? '首次连接自建服务' : '正在连接管理台…'}
+                    {account ? '浏览器已连接' : error ? '未能连接' : trust ? '确认服务地址' : '正在连接管理台…'}
                 </h1>
             </header>
             <p className="muted break-all text-xs">{target.origin}</p>
@@ -92,7 +92,7 @@ export function Pair({ target, manage }: { target: Target; manage: () => void })
             {error && <p role="alert">{error}</p>}
             {trust && (
                 <>
-                    <p className="text-sm">请确认上方地址是你的自建服务，收藏的网页将保存到这里。</p>
+                    <p className="text-sm">请核对上方地址。连接后，收藏的网页将保存到此服务。</p>
                     <button
                         className="primary"
                         onClick={() => {

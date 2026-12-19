@@ -21,8 +21,10 @@ import type {
     OpsAiReserveResponse,
     OpsAiSettleRequest,
     OpsEntitlementResponse,
-    type OpsAnalyticsRollupAck,
-    type OpsAnalyticsRollupPayload,
+    OpsAnalyticsRollupAck,
+    OpsAnalyticsRollupPayload,
+    OpsBaseUrlObserveAck,
+    OpsBaseUrlObserveRequest,
 } from '@mf/shared'
 
 /** 运营传输抽象：生产用 OpsClient（HTTP+签名）；测试可注入协议模拟实现 */
@@ -34,6 +36,8 @@ export interface OpsTransport {
     getAiReservationStatus(requestId: string): Promise<OpsAiReconcileResponse>
     /** D217：推送产品分析周期聚合（可选：旧 mock 可不实现） */
     pushAnalyticsRollup?(payload: OpsAnalyticsRollupPayload): Promise<OpsAnalyticsRollupAck>
+    /** D245：上报基础网址（可选：旧 mock 可不实现） */
+    observeBaseUrl?(payload: OpsBaseUrlObserveRequest): Promise<OpsBaseUrlObserveAck>
 }
 export class EntitlementDenied extends Error {
     constructor(readonly failure: EntitlementFailure) {

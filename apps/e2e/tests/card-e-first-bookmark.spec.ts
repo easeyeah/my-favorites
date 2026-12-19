@@ -105,7 +105,7 @@ test.describe('Card E · 第一次收藏和找回', () => {
         const idB = String(((await meB.json()) as { userId?: string }).userId ?? 'b')
         expect(idA).not.toBe(idB)
 
-        // 甲：关闭引导
+        // 空库欢迎开场不能关闭。甲已有书签，乙仍是空库。
         await page.goto(`${AUTH_BASE}/`)
         await page.evaluate(
             ({ url, token, uid }) => {
@@ -118,7 +118,6 @@ test.describe('Card E · 第一次收藏和找回', () => {
         await page.goto(`${AUTH_BASE}/#overview`)
         await expect(page.getByTestId('empty-guide')).toHaveCount(0)
 
-        // 同浏览器切到乙：保留甲的 dismiss 键，写乙 token 后整页 reload（SPA cfg 只在启动读 localStorage）
         await page.evaluate(
             ({ url, token }) => {
                 localStorage.setItem('mf-admin-config', JSON.stringify({ serverUrl: url }))
@@ -128,23 +127,8 @@ test.describe('Card E · 第一次收藏和找回', () => {
         )
         await page.goto(`${AUTH_BASE}/#overview`)
         await page.reload()
-        // 乙空库应可见引导（乙从未 dismiss；甲的 mf-guide-dismissed-v1:idA 仍在）
         await expect(page.getByTestId('empty-guide')).toBeVisible({ timeout: 20_000 })
-        const stillHasA = await page.evaluate(uidA => localStorage.getItem(`mf-guide-dismissed-v1:${uidA}`), idA)
-        expect(stillHasA).toBe('1')
-
-        // 切回甲：reload 后引导仍隐藏（dismiss 键或非空库）
-        await page.evaluate(
-            ({ url, token, uid }) => {
-                localStorage.setItem('mf-admin-config', JSON.stringify({ serverUrl: url }))
-                localStorage.setItem('mf-admin-token', token)
-                localStorage.setItem(`mf-guide-dismissed-v1:${uid}`, '1')
-            },
-            { url: AUTH_BASE, token: tokenA, uid: idA },
-        )
-        await page.goto(`${AUTH_BASE}/#overview`)
-        await page.reload()
-        await expect(page.getByTestId('empty-guide')).toHaveCount(0)
+        await expect(page.getByRole('button', { name: '收起引导' })).toHaveCount(0)
 
         const bad = await request.post(`${AUTH_BASE}/api/v1/bookmarks`, {
             headers: { Authorization: `Bearer ${tokenA}`, 'content-type': 'application/json' },

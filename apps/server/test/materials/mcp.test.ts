@@ -89,7 +89,22 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
             params: { protocolVersion: '1999-01-01' },
         })
         const out2 = (await json(res2)) as { result: { protocolVersion: string } }
-        expect(out2.result.protocolVersion).toBe('2025-03-26')
+        expect(out2.result.protocolVersion).toBe('2025-11-25')
+        const latest = await rpc({
+            jsonrpc: '2.0',
+            id: 4,
+            method: 'initialize',
+            params: { protocolVersion: '2025-11-25' },
+        })
+        expect(((await json(latest)) as { result: { protocolVersion: string } }).result.protocolVersion).toBe(
+            '2025-11-25',
+        )
+    })
+
+    it('GET /mcp 明确 405，不提供 SSE', async () => {
+        const res = await env.app.request('/api/v1/mcp', { method: 'GET' })
+        expect(res.status).toBe(405)
+        expect(res.headers.get('Allow')).toBe('POST')
     })
 
     it('通知（无 id）→ 202 空体；未知方法 → -32601', async () => {
@@ -102,7 +117,7 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
         expect(out.error.code).toBe(-32601)
     })
 
-    it('tools/list：资料三工具 + D143 书签三工具齐全且带 inputSchema', async () => {
+    it('tools/list：资料三工具 + 书签工具齐全且带 inputSchema', async () => {
         const res = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
         const out = (await json(res)) as {
             result: { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> }
@@ -111,7 +126,18 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
         expect(names).toEqual([
             'bookmarks_add',
             'bookmarks_get',
+            'bookmarks_list',
+            'bookmarks_move',
+            'bookmarks_recent',
+            'bookmarks_remove',
             'bookmarks_search',
+            'bookmarks_update',
+            'folders_create',
+            'folders_list',
+            'folders_move',
+            'folders_remove',
+            'folders_update',
+            'library_status',
             'materials_get',
             'materials_recent',
             'materials_search',
@@ -170,6 +196,38 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
         }
         expect(data.counts.total).toBeGreaterThanOrEqual(2)
         expect(data.materials.length).toBeLessThanOrEqual(5)
+    })
+
+    it('folders_list / bookmarks_recent / library_status：目录、最近书签与同步状态', async () => {
+        const folders = await callTool('folders_list')
+        const folderData = JSON.parse(folders.text) as {
+            folders: Array<{ name: string; path: string[]; is_inbox: boolean; total_count: number }>
+        }
+        expect(folders.isError).toBeFalsy()
+        expect(folderData.folders.some(f => f.path.includes('MCP存量') || f.name === 'MCP存量')).toBe(true)
+
+        const recent = await callTool('bookmarks_recent', { limit: 5 })
+        const recentData = JSON.parse(recent.text) as {
+            count: number
+            bookmarks: Array<{ title: string; collected_at: string }>
+        }
+        expect(recent.isError).toBeFalsy()
+        expect(recentData.bookmarks.length).toBeGreaterThanOrEqual(1)
+        expect(recentData.bookmarks.length).toBeLessThanOrEqual(5)
+
+        env.store.ensureDevice('dev-d237', '测试浏览器')
+        env.store.setDeviceSyncEnabled('dev-d237', true)
+        const status = await callTool('library_status')
+        const statusData = JSON.parse(status.text) as {
+            bookmarks: number
+            folders: number
+            browser_sync: { enabled: boolean; devices: Array<{ sync_enabled: boolean }> }
+        }
+        expect(status.isError).toBeFalsy()
+        expect(statusData.bookmarks).toBeGreaterThanOrEqual(1)
+        expect(statusData.folders).toBeGreaterThanOrEqual(1)
+        expect(statusData.browser_sync.enabled).toBe(true)
+        expect(statusData.browser_sync.devices.some(d => d.sync_enabled)).toBe(true)
     })
 
     it('未知工具 → isError 工具结果（非协议错误）', async () => {

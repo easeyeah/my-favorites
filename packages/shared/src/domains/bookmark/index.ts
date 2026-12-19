@@ -15,21 +15,15 @@ export interface Folder {
 
 export const INBOX_FOLDER_TITLE = '📥 收纳盒'
 
-export const VIRTUAL_BOOKMARK_ROOT_TITLES: ReadonlySet<string> = new Set([
-    '',
-    '书签栏',
-    '收藏夹栏',
-    '收藏夹',
-    '链接',
-    '其他书签',
-    '其他收藏夹',
-    'Bookmarks Bar',
-    'Favorites Bar',
-    'Favorites',
-    'Links',
-    'Other bookmarks',
-    'Other favorites',
-])
+/**
+ * D233：Chromium 永久节点。0=总根，1=书签栏，2=其他书签，3=移动书签。
+ * 这些 id 永远不是用户目录，不得入库、不得绑定 folder_identity。
+ */
+export const BROWSER_PERMANENT_FOLDER_IDS: ReadonlySet<string> = new Set(['0', '1', '2', '3'])
+
+export function isBrowserPermanentFolderId(id: string | undefined): boolean {
+    return id !== undefined && BROWSER_PERMANENT_FOLDER_IDS.has(id)
+}
 
 /**
  * D145 导入范围：第一层书签容器树别分类。bar = 收藏夹栏/书签栏（含旧「链接」与
@@ -57,10 +51,19 @@ const OTHER_ROOT_TITLES: ReadonlySet<string> = new Set([
     '其他收藏夹',
     '移动书签',
     '手机书签',
+    '移动收藏夹',
     'Other bookmarks',
     'Other favorites',
     'Mobile Bookmarks',
+    'Mobile bookmarks',
     'Mobile favorites',
+])
+
+/** D55/D233：第一层永久根标题。由 bar/other 清单派生，禁止各入口再维护一份残表。 */
+export const VIRTUAL_BOOKMARK_ROOT_TITLES: ReadonlySet<string> = new Set([
+    '',
+    ...BAR_ROOT_TITLES,
+    ...OTHER_ROOT_TITLES,
 ])
 
 /**
@@ -85,6 +88,21 @@ export function classifyBookmarkRoot(node: { id?: string; title?: string }): Boo
     return null
 }
 
+/** 库内根级目录名是否撞上浏览器永久根标题。深层同名仍合法。 */
+export function isVirtualLibraryFolderName(name: string | undefined): boolean {
+    const title = (name ?? '').trim()
+    return title.length > 0 && titleMatchesRootSet(title, VIRTUAL_BOOKMARK_ROOT_TITLES)
+}
+
+/** 剥掉路径开头连续的永久根标题，返回剥掉的层数，供身份 ID 链同步截断。 */
+export function stripVirtualRootPrefix(path: readonly string[]): { path: string[]; dropped: number } {
+    let dropped = 0
+    while (dropped < path.length && titleMatchesRootSet((path[dropped] ?? '').trim(), VIRTUAL_BOOKMARK_ROOT_TITLES)) {
+        dropped++
+    }
+    return { path: path.slice(dropped), dropped }
+}
+
 /**
  * Netscape/ingest 条目按范围过滤：folderPath[0] = 剥虚拟根之前的第一层容器名。
  * 无容器条目（裸链接）只在 all 范围保留——收窄范围时无法证明归属，宁缺毋滥。
@@ -107,11 +125,8 @@ export function isVirtualBookmarkRootTitle(title: string | undefined, depth: num
 export function normalizeFolderPath(path: string[], limits: { maxDepth?: number; maxName?: number } = {}): string[] {
     const maxDepth = limits.maxDepth ?? 16
     const maxName = limits.maxName ?? 256
-    let i = 0
-    while (i < path.length && titleMatchesRootSet((path[i] ?? '').trim(), VIRTUAL_BOOKMARK_ROOT_TITLES)) i++
-    return path
-        .slice(i)
-        .slice(0, maxDepth)
+    return stripVirtualRootPrefix(path)
+        .path.slice(0, maxDepth)
         .map(name => name.trim().slice(0, maxName))
         .filter(name => name.length > 0)
 }

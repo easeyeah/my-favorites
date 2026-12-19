@@ -16,6 +16,8 @@ import {
     type OpsAiSettleRequest,
     type OpsAnalyticsRollupAck,
     type OpsAnalyticsRollupPayload,
+    type OpsBaseUrlObserveAck,
+    type OpsBaseUrlObserveRequest,
     type OpsEntitlementResponse,
 } from '@mf/shared'
 
@@ -236,6 +238,16 @@ export class OpsClient {
         })
         if (res?.protocolVersion !== OPS_PROTOCOL_VERSION || res.ok !== true) {
             throw new OpsError('unsupported_protocol', '运营服务分析汇总协议版本不兼容')
+        }
+        return res
+    }
+
+    async observeBaseUrl(payload: OpsBaseUrlObserveRequest): Promise<OpsBaseUrlObserveAck> {
+        const res = await this.request<OpsBaseUrlObserveAck>('POST', OPS_ENDPOINTS.baseUrlObserve, payload, {
+            retry: true,
+        })
+        if (res?.protocolVersion !== OPS_PROTOCOL_VERSION || res.ok !== true) {
+            throw new OpsError('unsupported_protocol', '运营服务基础网址协议版本不兼容')
         }
         return res
     }

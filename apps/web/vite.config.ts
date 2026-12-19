@@ -5,7 +5,12 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
     plugins: [react(), tailwindcss()],
-    build: { rollupOptions: { input: ['index.html', 'newtab.html'] } },
+    build: {
+        rollupOptions: {
+            input: ['index.html', 'newtab.html', 'src/material-preview.ts'],
+            output: { entryFileNames: chunk => chunk.name === 'material-preview' ? 'material-preview.js' : 'assets/[name]-[hash].js' },
+        },
+    },
     resolve: {
         alias: { '@': path.resolve(__dirname, './src') },
     },

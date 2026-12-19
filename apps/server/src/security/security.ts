@@ -12,7 +12,7 @@ import { writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import type { Hono } from 'hono'
-import type { Registry } from '../db/registry'
+import { MCP_TOKEN_LABEL, type Registry } from '../db/registry'
 import { runAsUser, SELF_USER_ID } from '../db/tenancy'
 import { authEnabled, safeEqual } from './auth'
 import { hashPassword, verifyPasswordHash } from './password'
@@ -184,7 +184,11 @@ export function mountSecurity(
             const resolved = token ? registry.resolveToken(token) : undefined
             // 开放开发模式只豁免「未携带凭据」的本机请求；坏令牌/停用令牌绝不能降级成 owner。
             if (token && !resolved) return c.json({ error: 'unauthorized' }, 401)
-            if (resolved) return runAsUser(resolved.userId, () => next())
+            if (resolved) {
+                const denied = mcpTokenScopeDenied(c.req.path, resolved.label)
+                if (denied) return c.json(denied, 403)
+                return runAsUser(resolved.userId, () => next())
+            }
             await next()
         })
         return
@@ -209,10 +213,16 @@ export function mountTokenAuth(app: Hono, registry: Registry): void {
     })
 }
 
+function mcpTokenScopeDenied(path: string, label: string | null): { error: string; hint: string } | null {
+    if (label !== MCP_TOKEN_LABEL) return null
+    if (path === '/mcp' || path.endsWith('/mcp')) return null
+    return { error: 'mcp_token_scope', hint: 'MCP 令牌只能访问 /api/v1/mcp' }
+}
+
 async function requireToken(
     c: {
-        json: (body: { error: string }, status: number) => Response
-        req: { header: (n: string) => string | undefined }
+        json: (body: { error: string; hint?: string }, status: number) => Response
+        req: { header: (n: string) => string | undefined; path: string }
     },
     registry: Registry,
     next: () => Promise<void>,
@@ -223,6 +233,8 @@ async function requireToken(
     if (!resolved) {
         return c.json({ error: 'unauthorized' }, 401)
     }
+    const denied = mcpTokenScopeDenied(c.req.path, resolved.label)
+    if (denied) return c.json(denied, 403)
     await runAsUser(resolved.userId, () => next())
 }
 

@@ -1,4 +1,4 @@
-import { Connection, Pending } from './connection'
+import { Connection, OnboardingHint, Pending } from './connection'
 import { Pair, pairTarget } from './pair'
 /** 收藏弹窗。推荐只决定初始去向，用户手选优先，展开后可查看理由与其他目录。 */
 import { Icon } from '../../src/components/icon'
@@ -6,7 +6,7 @@ import { DestinationPicker, FolderLabel, folderLocation, folderLocations, inbox,
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browser } from 'wxt/browser'
-import { matchCategoryFolderGlobally, matchFolderByCodePrefix, matchFolderExact, splitCategoryPath } from '@mf/shared'
+import { deploymentLabel, reportedDeployment, type DeploymentKind, matchCategoryFolderGlobally, matchFolderByCodePrefix, matchFolderExact, splitCategoryPath } from '@mf/shared'
 import { api, getConfig, trackEvent, type ExtensionConfig, type FolderDto, type InboxItemDto, type SuggestDto } from '../../src/lib/api'
 import {
     isConfidentCandidate,
@@ -28,6 +28,7 @@ function hostOf(url: string): string {
 function Popup({cfg}:{cfg:ExtensionConfig}) {
     const [account,setAccount]=useState(false)
     const [name,setName]=useState(cfg.accountName)
+    const [deployment, setDeployment] = useState(cfg.deployment)
     const [tabInfo, setTabInfo] = useState<chrome.tabs.Tab | null>()
     const [suggest, setSuggest] = useState<SuggestDto | null>(null)
     // false=正常；字符串=被隐私策略拦截的原因码（区分「命中清单」与「规则未加载」，不误标用户网站为隐私站）
@@ -53,9 +54,10 @@ function Popup({cfg}:{cfg:ExtensionConfig}) {
             if (result?.on && result.info?.state && result.info.state !== 'ok')
                 setAlert(result.info.state === 'pending_confirm' ? '删除待确认' : '同步异常')
         }).catch(() => setAlert('检查同步'))
-        void api<{ username?: string }>('/auth/me', { signal: AbortSignal.timeout(3000), redirect: 'error' })
+        void api<{ username?: string; deployment?: DeploymentKind; deployMode?: string }>('/auth/me', { signal: AbortSignal.timeout(3000), redirect: 'error' })
             .then(me => {
-                setName(me.username || '管理员')
+                setName(me.username || '当前账号')
+                setDeployment(reportedDeployment(me) ?? cfg.deployment)
                 setConnection('已连接')
             })
             .catch(e => setConnection(String(e).includes('401') ? '授权已失效' : '检查连接'))
@@ -308,7 +310,7 @@ function Popup({cfg}:{cfg:ExtensionConfig}) {
         else void sendToInbox()
     }
 
-    if (account) return <Connection initial={{...cfg,accountName:name}} expired={connection==='授权已失效'} back={()=>setAccount(false)}/>
+    if (account) return <Connection initial={{...cfg,accountName:name,deployment}} expired={connection==='授权已失效'} back={()=>setAccount(false)}/>
     return (
         <main className="popup" aria-busy={tabInfo === undefined} onKeyDown={e => {
             if (e.key === 'Escape' && panel) {
@@ -316,6 +318,7 @@ function Popup({cfg}:{cfg:ExtensionConfig}) {
                 setPanel(null)
             }
         }}>
+            <OnboardingHint />
             <header className="flex items-center gap-2.5">
                 <h1 className="sr-only">my-favorites</h1>
                 <span className="site-mark">
@@ -487,10 +490,10 @@ function Popup({cfg}:{cfg:ExtensionConfig}) {
                     {tabInfo === undefined ? '读取中…' : busy ? '收藏中…' : !savable ? '此页不支持收藏' : creating ? '新建并收藏' : '收藏'}
                 </button>
                 <div className="mt-3 flex items-center justify-between text-xs">
-                    <button className="flex max-w-32 items-center gap-1 muted" title={connection+' · '+cfg.serverUrl}
+                    <button className="flex max-w-32 items-center gap-1 muted" title={`${connection} · ${deploymentLabel(deployment)} · ${cfg.serverUrl}`}
                         aria-label="管理插件连接" onClick={()=>setAccount(true)}>
                         <span className={'inline-block size-1.5 shrink-0 rounded-full '+(connection==='已连接'?'bg-green-600':'bg-amber-500')}/>
-                        <span className="truncate">{connection==='已连接'?name:connection}</span>
+                        <span className="truncate">{connection === '已连接' ? [deployment && deploymentLabel(deployment), name].filter(Boolean).join(' · ') : connection}</span>
                         <span aria-hidden="true">▾</span>
                     </button>
                     {alert && (

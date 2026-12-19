@@ -33,6 +33,7 @@ export interface BookmarkRowCtx {
     openDetail: (b: Bookmark) => Promise<void>
     archiveBookmark: (b: Bookmark) => Promise<void>
     convertMaterial: (b: Bookmark) => Promise<void>
+    reclassifyBookmark?: (b: Bookmark) => void
     patch: (id: string, body: Record<string, unknown>, okText: string) => Promise<void>
     openSnapshot: (snapshotId: string) => Promise<void>
     folderPath: (id: string) => string
@@ -43,7 +44,7 @@ export function BookmarkRow({ b, i, ctx }: { b: Bookmark; i: number; ctx: Bookma
     const {
         cfg, failById, firstDead, deadCount, firstSuspect, suspectCount, itemsLength, checked, detailId,
         detailPanel, tree, convertingId, suppressRowClick, setDragId, setCtxMenu, setPendingDelete, setMoveDialogs,
-        toggleChecked, openDetail, archiveBookmark, convertMaterial, patch, openSnapshot, folderPath, folderName,
+        toggleChecked, openDetail, archiveBookmark, convertMaterial, reclassifyBookmark, patch, openSnapshot, folderPath, folderName,
     } = ctx
 const f = failById.get(b.id)
 const suspectRow = f?.verdict === 'suspect' || b.status === 'suspect'
@@ -101,10 +102,10 @@ return (
                 setCtxMenu({ x: e.clientX, y: e.clientY, b })
             }}
             className={cn(
-                'group hover:bg-accent/40 m-1 cursor-pointer rounded-xl px-3 py-2.5 transition-colors',
+                'data-row library-row group m-1 cursor-pointer rounded-xl px-3 py-2.5 transition-colors',
                 checked.has(b.id) && 'bg-primary/5',
                 // 展开时行与详情融合为一张卡：去下圆角与下边距，详情接下半段
-                detailId === b.id && 'bg-accent/40 mb-0 rounded-b-none',
+                detailId === b.id && 'mb-0 rounded-b-none bg-accent/40',
             )}
             onClick={e => {
                 if (suppressRowClick.current) return
@@ -128,7 +129,7 @@ return (
                             : 'bg-background',
                         checked.has(b.id) || checked.size > 0
                             ? 'opacity-100'
-                            : 'opacity-0 group-hover:opacity-100',
+                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
                     )}
                     onClick={e => {
                         e.stopPropagation()
@@ -168,7 +169,8 @@ return (
                             href={b.url_canonical}
                             target="_blank"
                             rel="noreferrer"
-                            className="truncate text-sm font-medium underline-offset-2 hover:text-primary hover:underline"
+                            className="list-title truncate underline-offset-2 hover:text-primary hover:underline"
+                            data-current={checked.has(b.id) || detailId === b.id}
                             title={`${b.title}（点击打开原页，点行其余位置展开详情）`}
                             onClick={e => {
                                 e.stopPropagation()
@@ -235,6 +237,7 @@ return (
             patch={patch}
             convertingId={convertingId}
             convertMaterial={convertMaterial}
+            reclassifyBookmark={reclassifyBookmark}
             setPendingDelete={setPendingDelete}
             setMoveDialogs={setMoveDialogs}
             openSnapshot={openSnapshot}

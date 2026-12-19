@@ -1,7 +1,9 @@
 import { MIN_NEW_FOLDER_ITEMS_FRESH, MOVE_CONFIDENCE, MOVE_CONFIDENCE_FRESH, MAX_NEW_FOLDERS, MAX_NEW_FOLDERS_LIBRARY, MAX_NEW_TOP_FOLDERS, MAX_NEW_TOP_FOLDERS_FRESH, MIN_NEW_FOLDER_ITEMS, PlanError, type FolderNode, type RawVerdict, type PlanContext } from './plan-contract'
-import { normalizeFolderName } from '@mf/shared'
+import { normalizeFolderName, PRIVATE_FOLDER_NAME } from '@mf/shared'
+import { isCatchAllFolderName } from '../pipeline/purpose'
 import { fail, keep, folderNameOf } from './plan-helpers'
 import { judgeGrouping } from './plan-grouping'
+import { matchExistingAnyFolder } from './plan-match'
 
 export function placeBookmarks(ctx: PlanContext): void {
     const { store, usable, verdicts, plans, preferExistingDirs, library, pool, fallback, folderNodes, nodeByKey, taxonomyMeta } = ctx
@@ -56,7 +58,7 @@ export function placeBookmarks(ctx: PlanContext): void {
     if (preferExistingDirs) {
         const existing = store.listFolders().filter(f => f.is_system_inbox !== 1)
         for (const node of folderNodes) {
-            if (node.reuseId || node.key === 't:未归类') continue
+            if (node.reuseId || node.key === 't:未归类' || isCatchAllFolderName(node.name)) continue
             // 目标父：top → 根级；under → 指定 parentId；inside → 来源目录（无法校验则不动）
             const targetParentId =
                 node.placement === 'top' ? null : node.placement === 'under' ? (node.parentId ?? null) : undefined
@@ -66,7 +68,8 @@ export function placeBookmarks(ctx: PlanContext): void {
             const hits = existing.filter(
                 f =>
                     (f.parent_id ?? null) === targetParentId &&
-                    normalizeFolderName(f.name) === want,
+                    normalizeFolderName(f.name) === want &&
+                    !(ctx.task.scope === 'selection' && isCatchAllFolderName(f.name)),
             )
             // 歧义（两个同名候选）不猜——宁可不复用也不误落
             if (hits.length !== 1) continue
@@ -79,7 +82,7 @@ export function placeBookmarks(ctx: PlanContext): void {
         }
     }
     // ---------- D156 同义闸结束 ----------
-    if (!preferExistingDirs) {
+    if (!preferExistingDirs && ctx.task.scope !== 'selection') {
         // D120 全新分类：完全拿不准（unsure / 无主题）的条目归入唯一的「未归类」目录——
         // 不再散落旧目录（那会让新旧两套并存、顶级永远清不空）。应用后旧目录自然清空，壳目录一眼可见。
         // D121（第三次修正）：需要「未归类」兜底的 = 无判定 / unsure / 置信低于 fresh 阈值的条目。
@@ -272,5 +275,72 @@ export function placeBookmarks(ctx: PlanContext): void {
             kind: 'bookmark',
             evidenceRef: null,
         })
+    }
+
+    // D230：所选重新归类经常只有一两条。同类不够新建目录时，优先归入库内唯一同名的现有目录，
+    // 避免单条操作总是「保留原位」。歧义不猜。
+    if (ctx.task.scope === 'selection') {
+        const folders = store.listFolders().filter(f => f.is_system_inbox !== 1 && f.name !== PRIVATE_FOLDER_NAME)
+        const uniqueByName = (name: string): string | null => {
+            const want = normalizeFolderName(name)
+            if (!want || isCatchAllFolderName(name)) return null
+            const hits = folders.filter(f => normalizeFolderName(f.name) === want && !isCatchAllFolderName(f.name))
+            if (hits.length === 1) return hits[0]!.id
+            if (hits.length > 1) return null
+            return matchExistingAnyFolder(name, folders)
+        }
+        const reuseExisting = (it: (typeof usable)[number], folderId: string, reason: string): void => {
+            const bm = store.getBookmark(it.bookmark_id)
+            if (!bm) return
+            if (bm.folder_id === folderId) {
+                plans.set(it.bookmark_id, keep(it, 'already_placed'))
+                return
+            }
+            const key = `e:${folderId}`
+            if (!nodeByKey.has(key)) {
+                const node: FolderNode = {
+                    key,
+                    name: folderNameOf(store, folderId),
+                    parentKey: null,
+                    reuseId: folderId,
+                    id: folderId,
+                }
+                folderNodes.push(node)
+                nodeByKey.set(key, node)
+            }
+            plans.set(it.bookmark_id, {
+                itemId: it.id,
+                bookmarkId: it.bookmark_id,
+                decision: 'move',
+                targetKey: key,
+                category: null,
+                materialType: null,
+                reason,
+                retryable: 0,
+                kind: 'bookmark',
+                evidenceRef: null,
+            })
+        }
+        for (const it of usable) {
+            const plan = plans.get(it.bookmark_id)
+            if (!plan || plan.decision !== 'keep' || plan.reason !== 'too_few_to_group') continue
+            const v = verdicts.get(it.bookmark_id)
+            if (!v) continue
+            const folderId = uniqueByName(v.subtopic) ?? uniqueByName(v.topic)
+            if (!folderId) continue
+            reuseExisting(it, folderId, 'fallback_category')
+        }
+        // D232：重新归类不得把书签建议进「未归类」这类兜底目录。有具体现有目录就改过去，否则留在原处。
+        for (const it of usable) {
+            const plan = plans.get(it.bookmark_id)
+            if (!plan || plan.decision !== 'move' || !plan.targetKey) continue
+            const node = nodeByKey.get(plan.targetKey)
+            const targetName = node?.reuseId ? folderNameOf(store, node.reuseId) : (node?.name ?? '')
+            if (plan.targetKey !== 't:未归类' && !isCatchAllFolderName(targetName)) continue
+            const v = verdicts.get(it.bookmark_id)
+            const folderId = v ? (uniqueByName(v.subtopic) ?? uniqueByName(v.topic)) : null
+            if (folderId) reuseExisting(it, folderId, 'fallback_category')
+            else plans.set(it.bookmark_id, keep(it, 'reclassify_unsure'))
+        }
     }
 }

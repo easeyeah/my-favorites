@@ -37,7 +37,7 @@ import {
     type OrganizePreviewTree,
     type OrganizeReadiness,
 } from '@/lib/api'
-import { approvalRate, taskReasonLabel } from '@/lib/organize-task'
+import { approvalRate, isUnrootedOrganizeScope, taskReasonLabel } from '@/lib/organize-task'
 
 const PAGE_SIZE = 25
 type NodeView = 'in' | 'keep' | 'out'
@@ -124,7 +124,7 @@ export function OrganizePreview({
                     setSelected(prev =>
                         keepSelection && prev && findNode(r.tree, prev) ? prev : (r.tree[0]?.key ?? null),
                     )
-                    setOnlyChanged(prev => prev ?? r.task.scope === 'library')
+                    setOnlyChanged(prev => prev ?? isUnrootedOrganizeScope(r.task.scope))
                 })
                 .catch(e => {
                     if (mine !== seq.current) return
@@ -311,7 +311,12 @@ export function OrganizePreview({
         )
     }
 
-    const scopeLabel = data.task.scope === 'library' ? '全部书签' : `「${data.task.folder_name}」`
+    const scopeLabel =
+        data.task.scope === 'library'
+            ? '全部书签'
+            : data.task.scope === 'selection'
+              ? data.task.folder_name
+              : `「${data.task.folder_name}」`
     const applicable = readiness?.applicable ?? data.summary.move + data.summary.convert
     const canApply = applicable > 0 && !readiness?.rootMissing
     // D125：服务端回填的大类数量（0 = 未指定 → 默认 8）
@@ -575,7 +580,7 @@ function TreePanel({
     expanded: Set<string>
     selected: string | null
     renaming: { key: string; value: string } | null
-    scope: 'folder' | 'library'
+    scope: 'folder' | 'library' | 'selection'
     skipConverts: boolean
     onToggle: (key: string) => void
     onSelect: (key: string) => void
@@ -625,7 +630,7 @@ function TreePanel({
                 <button
                     className={cn(
                         'data-row flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left',
-                        selected === 'materials' && 'bg-accent/60',
+                        selected === 'materials' && 'font-semibold',
                     )}
                     onClick={() => onSelect('materials')}
                     data-preview-materials
@@ -647,7 +652,7 @@ function TreePanel({
                                 <button
                                     className={cn(
                                         'data-row flex w-full items-center gap-1.5 rounded-lg py-1.5 pr-2 pl-6 text-left text-xs',
-                                        selected === c.key && 'bg-accent/60',
+                                        selected === c.key && 'font-semibold',
                                     )}
                                     onClick={() => onSelect(c.key)}
                                 >
@@ -698,7 +703,7 @@ function TreeRow({
             <div
                 className={cn(
                     'data-row group flex items-center gap-1 rounded-lg py-1.5 pr-2 text-left',
-                    isSelected && 'bg-accent/60',
+                    isSelected && 'font-semibold',
                     dimmed && 'opacity-50',
                 )}
                 style={{ paddingLeft: `${depth * 14 + 4}px` }}
@@ -822,7 +827,7 @@ function NodePanel({
     total: number
     page: number
     setPage: (p: number) => void
-    scope: 'folder' | 'library'
+    scope: 'folder' | 'library' | 'selection'
     skipConverts: boolean
     busy: boolean
     onVerdict: (itemId: string, verdict: 'ok' | 'wrong' | null) => void
@@ -994,6 +999,9 @@ function NodePanel({
             />
             {scope === 'library' && node.kind === 'folder' && (
                 <p className="text-muted-foreground/70 px-2 pt-1 text-[11px]">收纳盒与「私人收藏」不参与这次整理。</p>
+            )}
+            {scope === 'selection' && node.kind === 'folder' && (
+                <p className="text-muted-foreground/70 px-2 pt-1 text-[11px]">这次只重新归类你点名的书签。</p>
             )}
         </div>
     )
