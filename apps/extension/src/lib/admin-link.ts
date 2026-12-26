@@ -1,16 +1,25 @@
 import { makeChallenge, connectAccount, PAIR_HASH, RETRY } from './connect-account'
-import { isBrowserAction, type BrowserAction } from '@mf/shared'
+import { isBrowserAction, sameServiceOrigin, type BrowserAction, type BrowserImportPayload } from '@mf/shared'
 import { tokenDigest } from './token-digest'
 import { browser } from 'wxt/browser'
-import { getConfig, type ExtensionConfig } from './api'
+import { extensionClientHeaders, getConfig, type ExtensionConfig } from './api'
 
 const LAUNCH_WINDOW_MS = 30_000 // 仅允许刚由插件创建的标签发起免密衔接
 // 允许填写登录或注册表单，服务端一次性授权仍仅有效 30 秒。
 const PAIR_LAUNCH_MS = 10 * 60_000
-type Execute = (action: BrowserAction, cfg: ExtensionConfig, username: string, userId: string) => Promise<unknown>
+type Execute = (
+    action: BrowserAction,
+    cfg: ExtensionConfig,
+    username: string,
+    userId: string,
+    payload: BrowserImportPayload,
+) => Promise<unknown>
 export function installAdminLink(execute: Execute, setupInbox: () => Promise<unknown>) {
     let redeeming = false
-    async function handle(message: { action: string; code?: string }, sender: chrome.runtime.MessageSender) {
+    async function handle(
+        message: { action: string; code?: string; scope?: unknown; revision?: unknown },
+        sender: chrome.runtime.MessageSender,
+    ) {
         if (!sender.url || sender.frameId !== 0 || !sender.tab?.id || sender.id) return
         const url = new URL(sender.url)
         if (
@@ -22,10 +31,10 @@ export function installAdminLink(execute: Execute, setupInbox: () => Promise<unk
         )
             return
         const cfg = await getConfig()
-        if (url.origin !== new URL(cfg.serverUrl).origin) return
+        if (!sameServiceOrigin(url.origin, cfg.serverUrl)) return
         // 仅限曾经联动退出、尚未切服或重新连接的本机。摘要不离开插件。
         if (message.action === 'resume') {
-            if (cfg.token || !cfg.resumeAccount || cfg.activeServer !== url.origin || redeeming) return
+            if (cfg.token || !cfg.resumeAccount || !cfg.activeServer || !sameServiceOrigin(cfg.activeServer, url.origin) || redeeming) return
             const pair = await makeChallenge()
             await browser.storage.session.set({
                 pairLaunch: {
@@ -39,11 +48,15 @@ export function installAdminLink(execute: Execute, setupInbox: () => Promise<unk
             return { challenge: pair.challenge }
         }
         if (message.action === 'pair') {
-            if (redeeming || cfg.token || cfg.activeServer !== url.origin) return
+            if (redeeming || cfg.token || !cfg.activeServer || !sameServiceOrigin(cfg.activeServer, url.origin)) return
             redeeming = true
             try {
                 // 管理台已通过 replaceState 清理启动片段，消息来源可能仍带初始 URL。
-                if ((await browser.tabs.get(sender.tab.id)).url !== url.origin + '/' + PAIR_HASH) return
+                const tabUrl = (await browser.tabs.get(sender.tab.id)).url
+                if (!tabUrl) return
+                const parsed = new URL(tabUrl)
+                if (parsed.pathname !== '/' || parsed.search || parsed.hash !== PAIR_HASH || !sameServiceOrigin(parsed.origin, url.origin))
+                    return
                 const { pairLaunch: launch } = (await browser.storage.session.get('pairLaunch')) as {
                     pairLaunch?: {
                         tab: number
@@ -58,7 +71,7 @@ export function installAdminLink(execute: Execute, setupInbox: () => Promise<unk
                     !launch ||
                     (launch.resume && launch.resume !== cfg.resumeAccount) ||
                     launch.tab !== sender.tab.id ||
-                    launch.serverUrl !== url.origin ||
+                    !sameServiceOrigin(launch.serverUrl, url.origin) ||
                     launch.challenge !== message.code ||
                     Date.now() - launch.at > PAIR_LAUNCH_MS
                 )
@@ -72,7 +85,7 @@ export function installAdminLink(execute: Execute, setupInbox: () => Promise<unk
             }
         }
         if (!cfg.token)
-            return (message.action === 'status' || message.action === 'logout') && cfg.activeServer === url.origin
+            return (message.action === 'status' || message.action === 'logout') && !!cfg.activeServer && sameServiceOrigin(cfg.activeServer, url.origin)
                 ? { error: 'disconnected' }
                 : undefined
         const { action, code } = message
@@ -82,7 +95,11 @@ export function installAdminLink(execute: Execute, setupInbox: () => Promise<unk
                 credentials: 'omit',
                 redirect: 'error',
                 signal: AbortSignal.timeout(5000),
-                headers: { authorization: 'Bearer ' + cfg.token, 'content-type': 'application/json' },
+                headers: {
+                    authorization: 'Bearer ' + cfg.token,
+                    'content-type': 'application/json',
+                    ...(await extensionClientHeaders()),
+                },
                 body: JSON.stringify(body),
             })
             if (!res.ok) {
@@ -90,7 +107,7 @@ export function installAdminLink(execute: Execute, setupInbox: () => Promise<unk
                 throw new Error('连接验证失败，请在工具栏插件中断开后重新连接。')
             }
             const current = await getConfig()
-            if (current.token !== cfg.token || current.serverUrl !== cfg.serverUrl)
+            if (current.token !== cfg.token || !sameServiceOrigin(current.serverUrl, cfg.serverUrl))
                 throw new Error('连接已变化，请刷新页面。')
             return res.json()
         }
@@ -105,7 +122,7 @@ export function installAdminLink(execute: Execute, setupInbox: () => Promise<unk
                     !g ||
                     g.tab !== sender.tab.id ||
                     g.digest !== (await tokenDigest(cfg.token)) ||
-                    g.serverUrl !== cfg.serverUrl ||
+                    !sameServiceOrigin(g.serverUrl, cfg.serverUrl) ||
                     Date.now() - g.at > LAUNCH_WINDOW_MS
                 )
                     return
@@ -117,11 +134,14 @@ export function installAdminLink(execute: Execute, setupInbox: () => Promise<unk
         }
         if (!isBrowserAction(action) || typeof code !== 'string' || !/^[a-f0-9]{64}$/.test(code)) return
         const { username, userId } = await post('verify', { action, code })
-        const result = await execute(action, cfg, username, userId)
+        const payload: BrowserImportPayload = {}
+        if (message.scope === 'all' || message.scope === 'bar' || message.scope === 'other') payload.scope = message.scope
+        if (typeof message.revision === 'string' && message.revision) payload.revision = message.revision
+        const result = await execute(action, cfg, username, userId, payload)
         // 退出在断开前再次检查身份，成功时旧凭据必须已清空。
         if (action === 'logout') return result
         const current = await getConfig()
-        if (current.token !== cfg.token || current.serverUrl !== cfg.serverUrl)
+        if (current.token !== cfg.token || !sameServiceOrigin(current.serverUrl, cfg.serverUrl))
             throw new Error('连接已变化，请刷新页面。')
         return result
     }

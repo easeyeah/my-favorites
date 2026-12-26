@@ -67,6 +67,7 @@ describe('Capabilities 导航（D191）', () => {
         expect(aside().getByRole('button', { name: /AI 学习/ })).toBeInTheDocument()
         expect(aside().getByRole('button', { name: /用量报表/ })).toBeInTheDocument()
         expect(aside().getByRole('button', { name: /MCP 接入/ })).toBeInTheDocument()
+        expect(aside().getByRole('button', { name: /捕获通道/ })).toBeInTheDocument()
         expect(aside().getByRole('button', { name: /集成与自动化/ })).toBeInTheDocument()
     })
 
@@ -79,5 +80,13 @@ describe('Capabilities 导航（D191）', () => {
     it('未知 sub 回退功能模块', () => {
         renderCapabilities('no-such')
         expect(screen.getByRole('heading', { name: '功能模块' })).toBeInTheDocument()
+    })
+
+    it('MCP 介绍深链不进左栏，但仍高亮 MCP 接入', () => {
+        const { aside } = renderCapabilities('mcp-guide')
+        expect(aside().queryByRole('button', { name: /MCP 介绍/ })).not.toBeInTheDocument()
+        expect(aside().getByRole('button', { name: /MCP 接入/ })).toHaveAttribute('aria-current', 'page')
+        expect(screen.getByRole('heading', { name: 'MCP 介绍' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: '返回 MCP 接入' })).toBeInTheDocument()
     })
 })

@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Search } from 'lucide-react'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Btn } from '@/components/shared'
 import type { FolderTreeNode } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -158,7 +159,8 @@ export function NavFolderPicker({
                 ) : visible.length === 0 ? (
                     <p className="text-muted-foreground py-6 text-center text-xs">没有匹配的目录</p>
                 ) : (
-                    <div role="listbox" aria-multiselectable="true" aria-label={title} className="scroll-slim max-h-72 space-y-0.5 overflow-y-auto">
+                    <ScrollArea className="max-h-72">
+                    <div role="listbox" aria-multiselectable="true" aria-label={title} className="space-y-0.5">
                         {visible.map(row => {
                             const locked = lockedIds?.has(row.id) === true
                             const covered = coveredBy(row.id)
@@ -201,6 +203,7 @@ export function NavFolderPicker({
                             )
                         })}
                     </div>
+                    </ScrollArea>
                 )}
                 <DialogFooter>
                     <span className="text-muted-foreground mr-auto text-xs">已选 {draft.size} 个目录</span>

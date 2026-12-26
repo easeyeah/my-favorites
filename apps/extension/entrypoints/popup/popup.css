@@ -72,3 +72,22 @@ button:focus-visible, .field:focus { outline: 2px solid var(--accent); outline-o
 .primary:focus-visible { outline-color: white; outline-offset: -4px; }
 .connection { overflow-y: auto; }
 .connection .field { background: Canvas; color: CanvasText; min-width: 0; }
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 600;
+}
+.btn:enabled:hover { background: var(--hover); }
+.btn-danger { background: #dc2626; color: #fff; }
+.btn-danger:enabled:hover { background: #b91c1c; }
+@media (prefers-color-scheme: dark) {
+    .btn-danger { background: #ef4444; }
+    .btn-danger:enabled:hover { background: #dc2626; }
+}

@@ -1,10 +1,12 @@
 /**
  * 扩展端共享骨架（切片 A：全屏页/popup 骨架统一）。
- * 品牌图形标（三卡片阶梯）+ 产品名一行头：popup 紧凑档、全屏页标准档。
+ * 品牌图形标（纸舟）+ 产品名一行头：popup 紧凑档、全屏页标准档。
  * 品牌规则见 assets/brand/README.md：不换色、不加渐变/阴影/描边。
  */
+import { PRODUCT_NAME } from '@mf/shared'
+
 export function BrandHeader({
-    title = 'my-favorites',
+    title = PRODUCT_NAME,
     compact = false,
     center = false,
 }: {

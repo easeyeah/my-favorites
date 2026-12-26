@@ -216,6 +216,21 @@ export interface OrganizeTaskRow {
     review_wrong: number
     /** D125 整理大类体系：期望顶层大类数量（5–15；0 = 未指定，按 prefs/默认 8） */
     category_count: number
+    /** D252 规划检查点 */
+    checkpoint_json?: string | null
+    vision_json?: string | null
+    structure_json?: string | null
+    tree_fingerprint?: string | null
+}
+
+export interface OrganizeTaskEventRow {
+    id: string
+    task_id: string
+    seq: number
+    phase: string
+    message: string
+    bookmark_id: string | null
+    created_at: string
 }
 
 /** 任务内一条来源收藏：await 前基线 + 逐条判断。decision = remaining | moved | converted | keep | skip | fail */
@@ -269,12 +284,9 @@ export interface MaterialFilter {
 
 /**
  * 「失效」页判定口径（单一来源：列表 listBookmarks、计数 countInvalid、一键归档 archiveDead 共用——
- * D103「报告与执行同源」）。疑似有两种来源，必须并集：① 链接检测探测后标为 status='suspect'；
- * ② 内容抓取被 403 拦截（status 仍为 normal、fail_reason 以 403 开头，尚未经过检测）。
- * 曾只认 ②——全库检测后的 597 条疑似在「失效」页一条都看不到，页面却写着「疑似 599 条——都列在下方」
- * （D108 修正）。b / cc 是固定别名，使用处必须带同别名的 LEFT JOIN content_cache。
+ * D103「报告与执行同源」）。D248 起只认确认失效 status='dead'。
+ * b 是固定别名，使用处必须带同别名。
  */
-export const INVALID_SUSPECT_COND = "(b.status = 'suspect' OR (b.status = 'normal' AND cc.fail_reason LIKE '403%'))"
 export const INVALID_DEAD_COND = "b.status = 'dead'"
 export const INVALID_BASE_WHERE = 'b.archived_into IS NULL AND b.materialized_at IS NULL'
 
@@ -284,7 +296,14 @@ export interface DuplicateSuggestion {
     keep: string
     title: string
     dupes: string[]
-    items: Array<{ id: string; title: string; url: string; added_at: string; isKeep: boolean }>
+    items: Array<{
+        id: string
+        title: string
+        url: string
+        added_at: string
+        isKeep: boolean
+        favicon_url: string | null
+    }>
 }
 
 /** D156 合并建议行（v31）：method = name（确定性判据）；语义证据在 evidence JSON（只供展示） */
@@ -300,3 +319,5 @@ export interface FolderMergeSuggestionRow {
     created_at: string
     updated_at: string
 }
+
+export type OrganizeInventoryRow = Pick<BookmarkRow, 'id' | 'folder_id' | 'title' | 'url_canonical' | 'url_raw' | 'is_private' | 'archived_into' | 'materialized_at' | 'materialized_from_folder_id' | 'status' | 'content_revision'>

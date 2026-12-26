@@ -5,7 +5,7 @@
  *  - 写入/配额/官方 AI 预留的实际消耗点统一收口在这里（routes/services 只调用决策结果）；
  *  - 到期/超额不删除数据、不向浏览器传播删除，查看与导出永远放行。
  */
-import { firstImportAt, isFirstImport } from './import-trial'
+import { firstImportAt } from './import-trial'
 import { randomUUID } from 'node:crypto'
 import {
     ENTITLEMENT_ERROR_CODES,
@@ -38,6 +38,15 @@ export interface OpsTransport {
     pushAnalyticsRollup?(payload: OpsAnalyticsRollupPayload): Promise<OpsAnalyticsRollupAck>
     /** D245：上报基础网址（可选：旧 mock 可不实现） */
     observeBaseUrl?(payload: OpsBaseUrlObserveRequest): Promise<OpsBaseUrlObserveAck>
+    billingCatalog?(): Promise<import('@mf/shared').BillingCatalog>
+    createCheckout?(input: import('@mf/shared').BillingCheckoutRequest): Promise<import('@mf/shared').BillingOrderView>
+    getBillingOrder?(orderId: string): Promise<import('@mf/shared').BillingOrderView>
+    listUserBillingOrders?(
+        userId: string,
+        query?: import('@mf/shared').BillingOrderListQuery,
+    ): Promise<import('@mf/shared').BillingOrderListResponse>
+    getUserBillingOrder?(userId: string, orderId: string): Promise<import('@mf/shared').BillingOrderView>
+    mockPay?(orderId: string, userId: string): Promise<import('@mf/shared').BillingOrderView>
 }
 export class EntitlementDenied extends Error {
     constructor(readonly failure: EntitlementFailure) {
@@ -97,7 +106,8 @@ export interface EntitlementService {
 
 const READ_ONLY_HINT = '托管已到期，当前为只读模式；可完整导出数据或续费后恢复写入。已有数据不会被自动删除。'
 const UNAVAILABLE_HINT = '订阅服务暂时不可用；查看、导出与自建不受影响。请稍后重试受限写入或官方 AI 调用。'
-const UNAVAILABLE_AI_HINT = '订阅服务暂时不可用，无法预留官方 AI 点数；已暂停官方付费调用，结果不明时会自动对账。'
+const UNAVAILABLE_AI_HINT = '订阅服务暂时不可用，已暂停官方模型调用。请稍后重试，或改用自备模型。'
+const OFFICIAL_AI_HINT = '官方模型仅对 Pro 且托管有效的账号开放；可改用规则整理或配置自备模型。'
 
 function unavailable(resource?: string): EntitlementDecision {
     return {
@@ -129,8 +139,6 @@ function normalizeSnapshot(raw: unknown, expectedUserId: string): EntitlementSna
         if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.floor(v)
         throw new OpsError('invalid_entitlement_snapshot', `${name} 非法`)
     }
-    const aiPoints = typeof r.aiPoints === 'number' && Number.isFinite(r.aiPoints) && r.aiPoints >= 0 ? Math.floor(r.aiPoints) : null
-    if (aiPoints === null) throw new OpsError('invalid_entitlement_snapshot', 'aiPoints 非法')
     const validUntil = typeof r.validUntil === 'string' && Number.isFinite(Date.parse(r.validUntil)) ? r.validUntil : null
     if (!validUntil) throw new OpsError('invalid_entitlement_snapshot', 'validUntil 非法')
     const updatedAt =
@@ -140,6 +148,8 @@ function normalizeSnapshot(raw: unknown, expectedUserId: string): EntitlementSna
         throw new OpsError('invalid_entitlement_snapshot', 'hostingExpiresAt 非法')
     }
     if (typeof r.readOnly !== 'boolean') throw new OpsError('invalid_entitlement_snapshot', 'readOnly 非法')
+    // 协议仍校验运营快照里的 bookmarkLimit；书签条数不再作为套餐上限，执行与对外展示一律不限。
+    limitOf(r.bookmarkLimit, 'bookmarkLimit')
     return {
         userId: expectedUserId,
         plan,
@@ -150,10 +160,12 @@ function normalizeSnapshot(raw: unknown, expectedUserId: string): EntitlementSna
         ...(r.firstImportUnlimited === true ? { firstImportUnlimited: true } : {}),
         ...(hostingState === 'trial' && typeof r.trialEndsAt === 'string' && Number.isFinite(Date.parse(r.trialEndsAt))
             ? { trialEndsAt: r.trialEndsAt } : {}),
-        bookmarkLimit: limitOf(r.bookmarkLimit, 'bookmarkLimit'),
+        bookmarkLimit: null,
         snapshotLimitBytes: limitOf(r.snapshotLimitBytes, 'snapshotLimitBytes'),
         navSiteLimit: limitOf(r.navSiteLimit, 'navSiteLimit'),
-        aiPoints,
+        officialAi: typeof r.officialAi === 'boolean'
+            ? r.officialAi
+            : ((r.pro === true || plan === 'pro') && !(r.readOnly || hostingState === 'expired')),
         updatedAt,
         validUntil,
     }
@@ -179,7 +191,7 @@ export class SelfhostedEntitlements implements EntitlementService {
     }
 
     async reserveOfficialAi(): Promise<AiReserveResult> {
-        // 自建官方 env 模型不属于云端计费；不消耗点数、不调用运营
+        // 自建官方 env 模型不属于云端计费；不调用运营
         return {
             ok: true,
             reservation: { settle: async () => {}, release: async () => {}, markUnknown: async () => {} },
@@ -308,16 +320,10 @@ export class CloudEntitlements implements EntitlementService {
                 failure: { code: ENTITLEMENT_ERROR_CODES.readOnly, hint: READ_ONLY_HINT, resource },
             }
         }
-        const limit =
-            resource === 'bookmarks'
-                ? snapshot.bookmarkLimit
-                : resource === 'snapshots'
-                  ? snapshot.snapshotLimitBytes
-                  : snapshot.navSiteLimit
-        if (resource === 'bookmarks' && snapshot.firstImportUnlimited && isFirstImport(this.registry, userId))
-            return { allowed: true, snapshot, source: res.source }
+        if (resource === 'bookmarks') return { allowed: true, snapshot, source: res.source }
+        const limit = resource === 'snapshots' ? snapshot.snapshotLimitBytes : snapshot.navSiteLimit
         if (limit !== null && delta > 0 && current + delta > limit) {
-            const label = resource === 'bookmarks' ? '书签' : resource === 'snapshots' ? '快照存储' : '公开导航站'
+            const label = resource === 'snapshots' ? '快照存储' : '公开导航站'
             return {
                 allowed: false,
                 snapshot,
@@ -334,36 +340,16 @@ export class CloudEntitlements implements EntitlementService {
         return { allowed: true, snapshot, source: res.source }
     }
 
-    async canPropagateDelete(userId: string, currentBookmarks?: number): Promise<boolean> {
+    async canPropagateDelete(userId: string, _currentBookmarks?: number): Promise<boolean> {
         const res = await this.getSnapshot(userId)
         if (res.error || !res.snapshot) return false
         if (res.snapshot.readOnly) return false
-        if (
-            res.snapshot.bookmarkLimit !== null &&
-            currentBookmarks !== undefined &&
-            currentBookmarks >= res.snapshot.bookmarkLimit
-        ) {
-            return false
-        }
         return true
-    }
-
-    private updateCachedBalance(userId: string, balance: number | undefined): void {
-        if (typeof balance !== 'number' || !Number.isFinite(balance)) return
-        const cached = this.registry.getEntitlementCache(userId)
-        if (!cached || cached.instance_id !== this.instanceId) return
-        try {
-            const snap = normalizeSnapshot(JSON.parse(cached.payload), userId)
-            const updated: EntitlementSnapshot = { ...snap, aiPoints: Math.max(0, Math.floor(balance)) }
-            this.registry.saveEntitlementCache(userId, updated, cached.fetched_at, this.instanceId)
-        } catch {
-            // 缓存损坏时忽略，下次向运营刷新
-        }
     }
 
     async reserveOfficialAi(
         userId: string,
-        input: { requestId: string; action: string; model: string; estimatedPoints: number },
+        _input?: { requestId: string; action: string; model: string; estimatedPoints: number },
     ): Promise<AiReserveResult> {
         const res = await this.getSnapshot(userId)
         if (res.error || !res.snapshot) {
@@ -379,144 +365,20 @@ export class CloudEntitlements implements EntitlementService {
                 failure: { code: ENTITLEMENT_ERROR_CODES.readOnly, hint: READ_ONLY_HINT },
             }
         }
-        if (snapshot.aiPoints < input.estimatedPoints) {
+        if (!snapshot.officialAi) {
             return {
                 ok: false,
-                failure: {
-                    code: ENTITLEMENT_ERROR_CODES.insufficientPoints,
-                    hint: `官方 AI 点数不足（剩余 ${snapshot.aiPoints}，本次需要 ${input.estimatedPoints}）；可配置自备模型或续费获取点数。`,
-                    used: snapshot.aiPoints,
-                    limit: input.estimatedPoints,
-                },
+                failure: { code: ENTITLEMENT_ERROR_CODES.officialAiDenied, hint: OFFICIAL_AI_HINT },
             }
         }
-        const { requestId } = input
-        // 先持久化再发请求。预留结果不明时尚未调用模型，只能撤销预留。
-        if (!this.registry.createAiReservation({ ...input, userId, status: 'reserving' })) {
-            return { ok: false, failure: { code: ENTITLEMENT_ERROR_CODES.unavailable, hint: '该请求已处理，请勿重复调用。' } }
-        }
-        this.inFlight.add(requestId)
-        try {
-            const reserved = await this.client.reserveAi({ ...input, userId })
-            if (reserved.requestId !== requestId) throw new OpsError('invalid_response', '预留请求编号不匹配')
-            if (reserved.status !== 'reserved') {
-                if (reserved.status !== 'insufficient' && reserved.status !== 'denied') {
-                    throw new OpsError('invalid_response', '预留状态非法')
-                }
-                this.registry.updateAiReservation(requestId, 'denied')
-                return {
-                    ok: false,
-                    failure: {
-                        code:
-                            reserved.status === 'insufficient'
-                                ? ENTITLEMENT_ERROR_CODES.insufficientPoints
-                                : ENTITLEMENT_ERROR_CODES.unavailable,
-                        hint:
-                            reserved.reason ??
-                            (reserved.status === 'insufficient'
-                                ? '官方 AI 点数不足；可配置自备模型或续费获取点数。'
-                                : '官方 AI 调用未获授权。'),
-                        used: reserved.balance,
-                    },
-                }
-            }
-            this.updateCachedBalance(userId, reserved.balance)
-            this.registry.updateAiReservation(requestId, 'pending')
-            const complete = async (
-                intent: 'settling' | 'releasing' | 'unknown',
-                status: 'settled' | 'released',
-                send: () => Promise<{ balance?: number }>,
-            ) => {
-                this.inFlight.add(requestId)
-                try {
-                    this.registry.updateAiReservation(requestId, intent)
-                    const result = await send()
-                    this.registry.updateAiReservation(requestId, status)
-                    this.updateCachedBalance(userId, result.balance)
-                } catch (err) {
-                    this.registry.updateAiReservation(requestId, intent, String(err))
-                } finally {
-                    this.inFlight.delete(requestId)
-                }
-            }
-            return {
-                ok: true,
-                reservation: {
-                    // 当前按次固定扣点。仅在台账可还原准确金额时允许重发结算。
-                    settle: actualPoints => complete(
-                        actualPoints === input.estimatedPoints ? 'settling' : 'unknown',
-                        'settled',
-                        () => this.client.settleAi({ requestId, userId, actualPoints, outcome: 'success' }),
-                    ),
-                    release: reason => complete('releasing', 'released', () =>
-                        this.client.releaseAi({ requestId, userId, reason }),
-                    ),
-                    markUnknown: async reason => {
-                        this.registry.updateAiReservation(requestId, 'unknown', reason)
-                    },
-                },
-            }
-        } catch (err) {
-            if (err instanceof OpsError && err.status !== undefined && err.status >= 400 && err.status < 500) {
-                this.registry.updateAiReservation(requestId, 'denied', err.code)
-                if (err.code === 'insufficient_points') {
-                    return {
-                        ok: false,
-                        failure: {
-                            code: ENTITLEMENT_ERROR_CODES.insufficientPoints,
-                            hint: '官方 AI 点数不足；可配置自备模型或续费获取点数。',
-                        },
-                    }
-                }
-                return { ok: false, failure: { code: ENTITLEMENT_ERROR_CODES.unavailable, hint: UNAVAILABLE_AI_HINT } }
-            }
-            this.registry.updateAiReservation(requestId, 'releasing', String(err))
-            return { ok: false, failure: { code: ENTITLEMENT_ERROR_CODES.unavailable, hint: UNAVAILABLE_AI_HINT } }
-        } finally {
-            this.inFlight.delete(requestId)
+        return {
+            ok: true,
+            reservation: { settle: async () => {}, release: async () => {}, markUnknown: async () => {} },
         }
     }
 
     async reconcilePending(): Promise<number> {
-        if (this.reconciling) return 0
-        this.reconciling = true
-        let updated = 0
-        try {
-            for (const row of this.registry.listPendingAiReservations()) {
-                const { request_id: requestId, user_id: userId } = row
-                if (this.inFlight.has(requestId)) continue
-                try {
-                    const remote = await this.client.getAiReservationStatus(requestId)
-                    if (remote.requestId !== requestId) throw new OpsError('invalid_response', '对账请求编号不匹配')
-                    // 查询期间模型调用可能已经完成，不能覆盖更新后的本地状态。
-                    if (this.registry.getAiReservation(requestId)?.status !== row.status) continue
-                    let balance = remote.balance
-                    let status = remote.status
-                    if (status === 'reserved' && (row.status === 'releasing' || row.status === 'reserving')) {
-                        balance = (await this.client.releaseAi({ requestId, userId, reason: 'reconcile' })).balance
-                        status = 'released'
-                    } else if (status === 'reserved' && row.status === 'settling') {
-                        balance = (await this.client.settleAi({
-                            requestId, userId, actualPoints: row.estimated_points, outcome: 'success',
-                        })).balance
-                        status = 'settled'
-                    }
-                    if (status === 'settled' || status === 'released') {
-                        this.registry.updateAiReservation(requestId, status)
-                        this.updateCachedBalance(userId, balance)
-                        updated++
-                    } else {
-                        // 仅凭 reserved 不能推断模型成功。轮转待查行，避免最早一批长期占满队列。
-                        this.registry.touchAiReservation(requestId, row.status, row.last_error)
-                    }
-                } catch (err) {
-                    this.registry.touchAiReservation(requestId, row.status, String(err))
-                }
-            }
-            return updated
-        } finally {
-            this.reconciling = false
-        }
+        return 0
     }
 }
 

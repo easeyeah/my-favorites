@@ -106,7 +106,8 @@ export const crawlMethods = {
                 res.dispose()
                 throw new Error(`HTTP ${res.status}`)
             }
-            const html = (await res.readBody(budget.maxBytes)).toString('utf8')
+            const timer = setTimeout(() => res.dispose(), budget.totalTimeoutMs)
+            const html = (await res.readBody(budget.maxBytes).finally(() => clearTimeout(timer))).toString('utf8')
             const { title, description, text } = extractPageSnippet(html, 20_000, bm.url_raw)
             if (opts.expected && !this.store.materialCandidateMatches(opts.expected))
                 return { ok: false, reason: 'stale_candidate' }

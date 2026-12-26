@@ -8,6 +8,7 @@ import { usePrivateVisible } from '@/lib/use-private-visible'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Loader2, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import {
     Dialog,
     DialogContent,
@@ -33,7 +34,6 @@ import {
     formatReason,
     versionHeadline,
 } from '@/lib/organize-version-copy'
-import { cn } from '@/lib/utils'
 
 const PAGE_SIZE = 10
 
@@ -158,7 +158,8 @@ export function OrganizeVersionDetailDialog({
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="scroll-slim min-h-0 flex-1 overflow-y-auto px-5 py-3" aria-busy={loading}>
+                <ScrollArea className="min-h-0 flex-1" aria-busy={loading}>
+                <div className="px-5 py-3">
                     {error && (
                         <p className="text-muted-foreground mb-3 text-xs" role="status">
                             详情暂时无法加载：{error}
@@ -208,6 +209,7 @@ export function OrganizeVersionDetailDialog({
                         </ul>
                     )}
                 </div>
+                </ScrollArea>
 
                 <div className="shrink-0 border-t px-3 py-2">
                     <NumberedPagination
@@ -254,48 +256,16 @@ export function VersionFeedPreview({
     version: VersionRow
     onOpen: () => void
 }) {
-    const sample = version.sample
     const count = version.visibleActionCount ?? version.actionCount
+    const headline = versionHeadline(version)
     return (
-        <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium">{versionHeadline(version)}</p>
-            {sample && (sample.title || sample.fromLabel || sample.toLabel) ? (
-                <div className="text-muted-foreground mt-1 space-y-0.5 text-xs">
-                    <p className="truncate font-medium text-foreground/80">
-                        {sample.title ?? '原条目已不可用'}
-                    </p>
-                    {(sample.fromLabel || sample.toLabel) && (
-                        <p className="truncate">
-                            {sample.fromLabel && sample.toLabel
-                                ? `${versionFolderLabel(sample.fromLabel)} → ${versionFolderLabel(sample.toLabel)}`
-                                : versionFolderLabel(sample.toLabel ?? sample.fromLabel ?? '')}
-                        </p>
-                    )}
-                    {(sample.reason || sample.reasonMissing) && (
-                        <p className="truncate">
-                            归类依据：{sample.reason ?? '当时未记录原因'}
-                        </p>
-                    )}
-                </div>
-            ) : null}
-            {count > 1 && (
-                <button
-                    type="button"
-                    className={cn('text-primary mt-1.5 text-xs hover:underline')}
-                    onClick={onOpen}
-                >
-                    查看全部变更
-                </button>
-            )}
-            {count === 1 && sample && (
-                <button
-                    type="button"
-                    className="text-muted-foreground mt-1.5 text-xs hover:underline"
-                    onClick={onOpen}
-                >
-                    查看详情
-                </button>
-            )}
-        </div>
+        <button
+            type="button"
+            className="min-w-0 flex-1 truncate text-left text-sm font-medium hover:underline"
+            onClick={onOpen}
+            aria-label={count > 1 ? `查看全部变更：${headline}` : `查看详情：${headline}`}
+        >
+            {headline}
+        </button>
     )
 }

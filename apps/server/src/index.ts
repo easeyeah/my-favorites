@@ -35,6 +35,7 @@ import {
     startSnapshotTextIndex,
     startAnalyticsJob,
     startBaseUrlReportSweep,
+    startFaviconSweep,
 } from './jobs/scheduler'
 import { LinkCheckTaskService } from './services/maintenance/links-task'
 import { backfillMaterials, sweepOrphanCovers, makeCoverExistsAnywhere } from './services/materials/materials'
@@ -117,7 +118,7 @@ const llmFor: LlmFor = purpose => {
     for (const c of store.enabledProviderConfigs()) {
         const model = c.purpose_models[purpose]
         if (model) {
-            // 个人自备模型（BYOK）不消耗官方点数
+            // 个人自备模型不走官方模型授权
             return clientFor(purpose, c.base_url, c.api_key, model)
         }
     }
@@ -205,6 +206,7 @@ startEmbeddingProtoSweep(embedProto, registry) // D97：嵌入补扫+原型重�
 startLearningJob(store, registry) // D129：逐用户夜间私有分类训练与候选发现
 startFolderSynonymPatrol(store, registry) // D156：目录同义体检涓流（零出站，建议由用户拍板合并）
 startSnapshotTextIndex(store, registry) // D175：快照正文索引涓流（查询不读文件）
+startFaviconSweep(store, pipeline, registry) // 缺图书签按站点后台补齐
 startAnalyticsJob(store, registry, {
     ops: runtimeDeployment.ops,
     instanceId: runtimeDeployment.instanceId,

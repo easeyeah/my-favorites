@@ -1,3 +1,4 @@
+import { PRODUCT_NAME, sameServiceOrigin } from '@mf/shared'
 import { makeChallenge } from './connect-account'
 import { tokenDigest } from './token-digest'
 import { browser } from 'wxt/browser'
@@ -14,7 +15,7 @@ export async function openConnection() {
         await browser.tabs.create({ url: browser.runtime.getURL('/popup.html') })
         return
     } catch {
-        const hint = '请点击浏览器工具栏中的 my-favorites 连接服务。'
+        const hint = `请点击浏览器工具栏中的 ${PRODUCT_NAME} 连接服务。`
         if (typeof window === 'undefined') throw new Error(hint)
         window.alert(hint)
     }
@@ -24,7 +25,7 @@ export async function openConnection() {
 export async function openAdminPage(route = 'overview') {
     const { serverUrl, token, activeServer, servers } = await getConfig()
     // 首次使用或已移除地址时，不将用户带到开发环境的默认回环地址。
-    if (!token && !activeServer && !servers?.some(s => s.url === serverUrl)) return openConnection()
+    if (!token && !activeServer && !servers?.some(s => sameServiceOrigin(s.url, serverUrl))) return openConnection()
     const target = new URL(serverUrl)
     if (!/^https?:$/.test(target.protocol)) throw new Error('请检查服务地址')
     const pair = token ? undefined : await makeChallenge()

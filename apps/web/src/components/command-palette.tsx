@@ -28,6 +28,7 @@ import { createSearchTracker, type SearchTracker } from '@/lib/analytics'
 import { cn } from '@/lib/utils'
 import type { TabKey } from '@/components/layout'
 import { NumberedPagination, toast } from '@/components/shared'
+import { ScrollArea } from '@/components/ui/scroll-area'
 
 type Item =
     | { kind: 'hit'; hit: UnifiedSearchItem }
@@ -395,7 +396,8 @@ export function CommandPalette({
                     </div>
                 )}
 
-                <ul className="max-h-[48vh] overflow-y-auto overflow-x-hidden p-1.5">
+                <ScrollArea className="max-h-[48vh]">
+                <ul className="overflow-x-hidden p-1.5">
                     {items.length === 0 && !loading && (
                         <li className="text-muted-foreground px-3 py-6 text-center text-xs">
                             {error
@@ -506,6 +508,7 @@ export function CommandPalette({
                         </li>
                     )}
                 </ul>
+                </ScrollArea>
 
                 {q.trim() && data && data.total > 0 && (
                     <div className="border-border/60 border-t px-3 py-2">

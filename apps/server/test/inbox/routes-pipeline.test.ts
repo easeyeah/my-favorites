@@ -288,7 +288,7 @@ describe('POST /inbox/process（F1.5 收件箱流水线）', () => {
     })
 
     it('LLM 兜底：规则未命中时批量精修（mock 返回确定性分类）', async () => {
-        // mock LLM：返回与 llm-mock 契约一致的 MOCK:: JSON
+        // mock LLM：返回确定性分类 JSON
         const mockLlm = {
             chatJson: async () => ({
                 results: [{ index: 0, category: '视频', confidence: 0.9 }],

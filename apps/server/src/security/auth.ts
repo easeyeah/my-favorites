@@ -24,11 +24,12 @@ export function login(
     adminPassword: string | undefined,
     password: string,
     label: string,
+    clientId?: string,
 ): { token: string; tokenId: string } | { error: string } {
     if (!authEnabled(adminPassword) || !adminPassword) return { error: 'auth_disabled' }
     if (!safeEqual(password, adminPassword)) return { error: 'invalid_password' }
     // DEV-05：原值只在本响应出现一次；库内仅摘要（默认 30 天到期）。
     // tokenId 为非密随机 ID，客户端可保存用于在令牌列表中识别本设备。
-    const created = registry.createToken(SELF_USER_ID, label)
+    const created = registry.createToken(SELF_USER_ID, label, undefined, clientId)
     return { token: created.token, tokenId: created.tokenId }
 }

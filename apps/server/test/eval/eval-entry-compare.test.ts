@@ -124,7 +124,7 @@ async function measure(s: ClassifySample, mode: Mode) {
         const before = folders()
         const original = path()
         if (bookmarkGate(store)(bm)) {
-            const denied = await post('/organize/tasks', { folderId: source, preview: true, requestId: s.id }, 400)
+            const denied = await post('/organize/tasks', { scope: 'selection', bookmarkIds: [bm.id], requestId: s.id }, 400)
             expect(denied.error).toBe('empty_scope')
             expect(path()).toBe(original)
             store.moveBookmark(bm.id, inbox.id)
@@ -135,8 +135,9 @@ async function measure(s: ClassifySample, mode: Mode) {
             expect(calls + crawls).toBe(0)
             return { ...evidence, status: 'protected', calls, crawls, undone: false }
         }
-        const taskId = (await post('/organize/tasks', { folderId: source, preview: true, requestId: s.id }, 202)).task
-            .id
+        const taskId = (
+            await post('/organize/tasks', { scope: 'selection', bookmarkIds: [bm.id], requestId: s.id }, 202)
+        ).task.id
         await tasks.idle()
         const status = store.getOrganizeTask(taskId)!
         const item = store.getOrganizeTaskItemByBookmark(taskId, bm.id)
@@ -148,46 +149,37 @@ async function measure(s: ClassifySample, mode: Mode) {
             converted = false,
             undone = false,
             created = 0
-        if (status.status === 'completed_with_issues' || status.status === 'completed') {
-            // 无可应用动作时现有规划器直接结束，必须证明未写入变更。
+        expect(status.status, s.id + ': ' + status.error).toBe('review')
+        const rec = tasks.reclassifyItems(taskId, 50, 0)
+        const row = rec.items.find(i => i.bookmarkId === bm.id)
+        if (row?.action === 'move') {
+            expect(row.toPath).toBeTruthy()
+            planned = row.toPath!.split(' / ').join('/')
+        }
+        if (rec.applicable === 0) {
+            const denied = await post('/organize/tasks/' + taskId + '/apply', {}, 409)
+            expect(denied.error).toBe('nothing_to_apply')
             expect(store.taskVersions(taskId)).toHaveLength(0)
-            expect(status.moved + status.converted).toBe(0)
-            expect(store.getOrganizeTaskItemByBookmark(taskId, bm.id)?.plan_decision ?? '').not.toMatch(
-                /^(move|convert)$/,
-            )
+            expect(path()).toBe(original)
+            expect(folders()).toEqual(before)
+            expect(current().materialized_at).toBeNull()
+            await post('/organize/tasks/' + taskId + '/discard')
         } else {
-            expect(status.status, s.id + ': ' + status.error).toBe('review')
-            const preview = tasks.previewTree(taskId)
-            const sample = tasks.previewSampleItems(taskId, 10).items.find(i => i.bookmarkId === bm.id)
-            if (preview.summary.move) {
-                expect(sample?.toPath).toBeTruthy()
-                planned = sample!.toPath!.split(' / ').join('/')
-            }
-            if (!preview.summary.move && !preview.summary.convert) {
-                expect(preview.summary.keep).toBe(1)
-                const denied = await post('/organize/tasks/' + taskId + '/apply', {}, 409)
-                expect(denied.error).toBe('nothing_to_apply')
-                expect(store.taskVersions(taskId)).toHaveLength(0)
-                expect(path()).toBe(original)
-                expect(folders()).toEqual(before)
-                expect(current().materialized_at).toBeNull()
-            } else {
-                await post('/organize/tasks/' + taskId + '/apply', {}, 202)
+            await post('/organize/tasks/' + taskId + '/apply', {}, 202)
+            await tasks.idle()
+            applied = path()
+            converted = !!current().materialized_at
+            created = folders().filter(id => !before.includes(id)).length
+            expect(applied, s.id).toBe(planned)
+            expect(converted).toBe(row?.action === 'convert')
+            if (applied !== original || converted) {
+                await post('/organize/tasks/' + taskId + '/undo')
                 await tasks.idle()
-                applied = path()
-                converted = !!current().materialized_at
-                created = folders().filter(id => !before.includes(id)).length
-                expect(applied, s.id).toBe(planned)
-                expect(converted).toBe(!!preview.summary.convert)
-                if (applied !== original || converted) {
-                    await post('/organize/tasks/' + taskId + '/undo')
-                    await tasks.idle()
-                    expect(path()).toBe(original)
-                    expect(current().materialized_at).toBeNull()
-                    undone = true
-                }
-                expect(undone).toBe(true)
+                expect(path()).toBe(original)
+                expect(current().materialized_at).toBeNull()
+                undone = true
             }
+            expect(undone).toBe(true)
         }
         // 同一 ID 在归位入口复测。显式选择应由入口保留，不丢进收纳盒。
         if (!explicit) {

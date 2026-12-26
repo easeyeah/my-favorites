@@ -1,4 +1,4 @@
-import { PRIVATE_FOLDER_NAME, canonicalizeUrl, AUTO_MOVE_CONFIDENCE, classifyByRules, matchCategoryFolderGlobally, matchFolderByCodePrefix, rulePathOf } from '@mf/shared'
+import {  canonicalizeUrl, AUTO_MOVE_CONFIDENCE, classifyByRules, matchCategoryFolderGlobally, matchFolderByCodePrefix, rulePathOf } from '@mf/shared'
 import { type OrganizeTaskItemRow, type OrganizeTaskRow } from '../../db/store'
 import { isUnrootedOrganizeScope } from './organize-scope'
 import { type FolderNode, type ItemPlan, type PlanOutcome, type PlanHost } from './plan-contract'
@@ -12,14 +12,15 @@ import { fail, keep } from './plan-helpers'
  * 不凭固定域名映射造一棵号称智能的新树，也不做任何资料转换；其余保留并说明规则未命中。
  * D110：整库范围没有「来源目录内」这一层——直接看全库是否唯一。
  */
-export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: OrganizeTaskItemRow[]): PlanOutcome {
+export function planRuleOnly(host: Pick<PlanHost, 'store' | 'protoClassify'>, task: OrganizeTaskRow, items: OrganizeTaskItemRow[]): PlanOutcome {
     const { store } = host
     const library = isUnrootedOrganizeScope(task.scope)
     const subtree = new Set(library ? [] : store.folderSubtreeIds(task.folder_id))
     const insideRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = []
     const everywhereRows: Array<{ id: string; name: string; parent_id: string | null; is_system_inbox: number }> = []
+    const protectedIds = new Set(store.protectedFolderIds())
     for (const f of store.listFolders()) {
-        if (f.is_system_inbox === 1 || f.name === PRIVATE_FOLDER_NAME) continue
+        if (protectedIds.has(f.id)) continue
         everywhereRows.push(f)
         if (subtree.has(f.id)) insideRows.push(f)
     }
@@ -36,7 +37,7 @@ export function planRuleOnly(host: PlanHost, task: OrganizeTaskRow, items: Organ
         if (!rule || rule.confidence < AUTO_MOVE_CONFIDENCE) {
             // D97 二阶段：规则未命中 → 原型 margin 直出（负例降级在 classify 内），否则保持原位
             const verdict = host.protoClassify?.(it.bookmark_id)
-            if (verdict?.direct && verdict.top[0] && bm.folder_id !== verdict.top[0].folderId) {
+            if (verdict?.direct && verdict.top[0] && !protectedIds.has(verdict.top[0].folderId) && bm.folder_id !== verdict.top[0].folderId) {
                 const targetId = verdict.top[0].folderId
                 const key = `e:${targetId}`
                 if (!nodes.has(key)) {

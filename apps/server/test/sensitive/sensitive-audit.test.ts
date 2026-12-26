@@ -141,11 +141,18 @@ describe('D123 用户词表', () => {
         const audit = await json<AuditBody>(await env.app.request('/api/v1/sensitive/audit'))
         expect(audit.counts.hit).toBe(1)
 
-        const list = await json<{ words: Array<{ id: string; pattern: string }>; builtinCount: number }>(
+        const list = await json<{
+            words: Array<{ id: string; pattern: string }>
+            builtinCount: number
+            builtinRules: { hostContains: string[]; labelPrefixes: string[]; sensitiveTlds: string[] }
+        }>(
             await env.app.request('/api/v1/sensitive/words'),
         )
         expect(list.words).toHaveLength(1)
-        expect(list.builtinCount).toBeGreaterThan(10)
+        expect(list.builtinCount).toBe(40)
+        expect(list.builtinRules.hostContains).toHaveLength(32)
+        expect(list.builtinRules.labelPrefixes).toEqual(['sex', 'jav', 'nude', 'porn'])
+        expect(list.builtinRules.sensitiveTlds).toEqual(['.xxx', '.porn', '.adult', '.sex'])
         const del = await env.app.request(`/api/v1/sensitive/words/${first.id}`, { method: 'DELETE' })
         expect(del.status).toBe(200)
         const afterDel = await json<AuditBody>(await env.app.request('/api/v1/sensitive/audit'))

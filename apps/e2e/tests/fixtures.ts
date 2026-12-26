@@ -479,7 +479,7 @@ export async function attachFixtureAccount(page: import('@playwright/test').Page
     if(!res.ok) throw new Error('测试账号不可用')
     const data=await res.json()
     await page.evaluate(async({url,token})=>{
-        await chrome.storage.local.set({token,accountName:'admin',serverTokens:{[url]:token}})
+        await chrome.storage.local.set({token,accountName:'admin',serverTokens:{[url]:token},favoritesSync:false,favoritesSyncPref:false})
         const result=await chrome.runtime.sendMessage({type:'setup-inbox'})
         if(result?.error) throw new Error(result.error)
     },{url:serverUrl,token:data.token})

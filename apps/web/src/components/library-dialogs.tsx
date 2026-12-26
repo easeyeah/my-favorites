@@ -11,6 +11,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Btn, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
@@ -282,7 +283,8 @@ export function MaterialScanDialog({
                                     {allSelected ? '取消全选' : '全选'}
                                 </button>
                             </div>
-                            <ul className="scroll-slim divide-border/40 mt-1 max-h-48 divide-y overflow-y-auto">
+                            <ScrollArea className="mt-1 max-h-48">
+                            <ul className="divide-border/40 divide-y">
                                 {failed.map(f => (
                                     <li key={f.id} className="flex items-start gap-2 py-1.5 text-[13px]">
                                         <input
@@ -301,6 +303,7 @@ export function MaterialScanDialog({
                                     </li>
                                 ))}
                             </ul>
+                            </ScrollArea>
                             <div className="mt-2 flex flex-wrap items-center gap-2">
                                 <Btn
                                     onClick={() => void archiveSelected()}

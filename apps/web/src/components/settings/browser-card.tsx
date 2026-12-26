@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { useRoute, useShell } from '@/components/layout'
 import { Btn } from '@/components/shared'
 import type { BrowserStatus, BrowserAction } from '@mf/shared'
+import { sameServiceOrigin } from '@mf/shared'
 import { AccountMismatch, CONNECT_HINT, Disconnected, listenForPair, PAIR_HASH } from '@/lib/browser-link'
-import { SectionTitle } from './section-title'
+import { SectionTitle, SettingsDisclosure } from './section-title'
+import { SettingsGroup, SettingsRow } from './settings-row'
 import { useBrowserControls } from './use-browser-controls'
 
 const REFRESH_MS = 15_000
@@ -58,7 +60,7 @@ export function BrowserCard() {
             location.replace(next)
         }
     }, [pairing, status])
-    const canPair = cfg.serverUrl.replace(/\/$/, '') === location.origin && location.pathname === '/' && !location.search
+    const canPair = sameServiceOrigin(cfg.serverUrl, location.origin) && location.pathname === '/' && !location.search
     const locked = busy || status?.paused
     const guard = status?.on && (status.info?.deleteGuard || status.info?.state === 'pending_confirm')
     const connectionError =
@@ -97,16 +99,16 @@ export function BrowserCard() {
                                 {!mismatch && (pairing ? (
                                     <>
                                         <p>
-                                            保持此页打开，点击浏览器工具栏的 my-favorites，插件会自动登录
+                                            保持此页打开，点击浏览器工具栏的藏舟，插件会自动登录
                                             <b className="ml-1">{currentUser?.username || '管理员'}</b>。
                                         </p>
                                         <p className="settings-help">
-                                            首次连接服务可能需要核对地址。双向同步默认关闭。
+                                            首次连接服务可能需要核对地址。连上后会默认同步收藏夹。
                                         </p>
                                     </>
                                 ) : (
                                     <p className="settings-help">
-                                        连接后可从本机收藏夹导入书签，并按需开启同步。
+                                        连接后可从本机收藏夹导入书签，并默认同步两端改动。
                                     </p>
                                 ))}
                                 {pairError && <p role="alert">{pairError}</p>}
@@ -117,14 +119,15 @@ export function BrowserCard() {
                                         {connectionError && <Btn size="xs" onClick={() => void refresh()}>重新检测</Btn>}
                                     </div>
                                 )}
-                                {!mismatch && <details className="settings-disclosure" open={install || undefined}>
-                                    <summary>安装插件</summary>
-                                    <p className="mt-2 text-[13px] leading-5">
-                                        解压与服务配套的 my-favorites 插件包。在 Chrome 或 Edge
-                                        的「管理扩展」中开启开发者模式，选择「加载已解压的扩展」，选中包含 manifest.json
-                                        的目录。安装后回到此页，按连接提示操作。
-                                    </p>
-                                </details>}
+                                {!mismatch && (
+                                    <SettingsDisclosure summary="安装插件" open={install}>
+                                        <p className="mt-2 text-[13px] leading-5">
+                                            解压与服务配套的藏舟插件包。在 Chrome 或 Edge
+                                            的「管理扩展」中开启开发者模式，选择「加载已解压的扩展」，选中包含 manifest.json
+                                            的目录。安装后回到此页，按连接提示操作。
+                                        </p>
+                                    </SettingsDisclosure>
+                                )}
                             </>
                         )}
                     </section>
@@ -138,25 +141,23 @@ export function BrowserCard() {
                 <>
                     <div>
                         <SectionTitle>收藏夹同步</SectionTitle>
-                        <div className="data-row flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                            <label className="flex items-center gap-2">
-                                <input
-                                    id="sync-master"
-                                    className="accent-primary size-4"
-                                    type="checkbox"
-                                    checked={status.on}
-                                    disabled={locked}
-                                    onChange={() => void run(status.on ? 'disable' : 'enable')}
-                                />
-                                开启双向同步
-                            </label>
-                            <Btn size="xs" disabled={!status.on || locked || !!guard} onClick={() => void run('sync')}>
+                        <SettingsRow
+                            label="开启双向同步"
+                            htmlFor="sync-master"
+                            hint="仅影响当前浏览器。默认开启；首次对齐后，两端的增删和移动会互相同步。"
+                        >
+                            <Btn size="sm" disabled={!status.on || locked || !!guard} onClick={() => void run('sync')}>
                                 立即同步
                             </Btn>
-                        </div>
-                        <p className="settings-help">
-                            仅影响当前浏览器。首次开启将全量对齐，之后两端的增删和移动会互相同步。
-                        </p>
+                            <input
+                                id="sync-master"
+                                className="accent-primary size-4"
+                                type="checkbox"
+                                checked={status.on}
+                                disabled={locked}
+                                onChange={() => void run(status.on ? 'disable' : 'enable')}
+                            />
+                        </SettingsRow>
                         <p id="sync-status-line" role="status" className="mt-2 break-words text-xs">
                             {summary(status)}
                         </p>
@@ -176,26 +177,33 @@ export function BrowserCard() {
                     </div>
                     <div>
                         <SectionTitle>收纳盒</SectionTitle>
-                        <label className="data-row flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                            投递文件夹位置
-                            <select
-                                className="h-8 rounded-md border bg-background px-2 text-sm"
-                                value={status.parent}
-                                disabled={locked}
-                                onChange={e => void run(e.target.value === '2' ? 'other' : 'bar')}
+                        <SettingsGroup>
+                            <SettingsRow
+                                label="投递文件夹位置"
+                                htmlFor="inbox-parent"
+                                hint={
+                                    !status.ready
+                                        ? '未找到投递文件夹'
+                                        : status.pending
+                                          ? status.pending + ' 条待同步'
+                                          : '拖入书签后自动整理，结果可在书签库查看。'
+                                }
                             >
-                                <option value="1">书签栏</option>
-                                <option value="2">其他书签</option>
-                            </select>
-                        </label>
-                        <div className="flex flex-wrap items-center gap-2 settings-help">
-                            {!status.ready
-                                ? '未找到投递文件夹'
-                                : status.pending
-                                  ? status.pending + ' 条待同步'
-                                  : '拖入书签后自动整理，结果可在书签库查看。'}
-                            {status.lastError && <span>{status.lastError}</span>}
-                            {(!status.ready || status.lastError || !!status.pending) && (
+                                <select
+                                    id="inbox-parent"
+                                    className="h-8 rounded-md border bg-background px-2 text-sm"
+                                    value={status.parent}
+                                    disabled={locked}
+                                    onChange={e => void run(e.target.value === '2' ? 'other' : 'bar')}
+                                >
+                                    <option value="1">书签栏</option>
+                                    <option value="2">其他书签</option>
+                                </select>
+                            </SettingsRow>
+                        </SettingsGroup>
+                        {(status.lastError || !status.ready || !!status.pending) && (
+                            <div className="mt-2 flex flex-wrap items-center gap-2 settings-help">
+                                {status.lastError && <span>{status.lastError}</span>}
                                 <Btn
                                     size="xs"
                                     disabled={locked}
@@ -203,8 +211,8 @@ export function BrowserCard() {
                                 >
                                     修复并重试
                                 </Btn>
-                            )}
-                        </div>
+                            </div>
+                        )}
                     </div>
                 </>
             )}

@@ -70,3 +70,47 @@ export function classifyMaterialKind(url: string): MaterialClassification | null
     // ③ 兜底 article：是否入库由调用方结合「已存全文」判定（此处不携带内容）
     return { kind: 'article', signals: [] }
 }
+
+/** 标题里的成篇信号：教程、指南、实践分享等，不依赖站点名单 */
+const CONTENT_TITLE_RE =
+    /教程|实践|分享|简介|手册|笔记|入门|详解|tips|how\s*to|tutorial|walkthrough/i
+/** 路径里的成篇信号：文章、博客、问答、带日期的博文、具体文档页 */
+const CONTENT_PATH_RE =
+    /\/(?:articles?|blog|posts?|wiki|tutorials?|guides?|questions?|content|archives?|p|n|zt)(?:\/|$)/i
+const CONTENT_DOC_PAGE_RE = /\/docs?\/.+/i
+const CONTENT_FILE_RE = /\.(?:html?|shtml|aspx|php|md)$/i
+const CONTENT_DATE_PATH_RE = /\/\d{4}\/\d{1,2}\//
+
+/**
+ * 网站首页：路径为空、`/`，或站点根上的 index 文档。查询串和 hash 不改变首页身份。
+ * 首页是入口，不是一篇可独立阅读的资料。
+ */
+export function isSiteHomepageUrl(url: string): boolean {
+    try {
+        const path = new URL(url).pathname.replace(/\/+$/, '') || '/'
+        return path === '/' || /^\/index\.(html?|php|aspx)$/i.test(path)
+    } catch {
+        return false
+    }
+}
+
+/**
+ * D252：整理任务找资料页候选。主题模型把文章标成 site 时，仍按标题和路径把候选送去取证判定。
+ * 网站首页默认不是候选；是否入库仍由正文判定内核决定。
+ */
+export function looksLikeContentPage(title: string, url: string): boolean {
+    if (isSiteHomepageUrl(url)) return false
+    if (CONTENT_TITLE_RE.test(title)) return true
+    try {
+        const path = new URL(url).pathname
+        if (!path || path === '/') return false
+        return (
+            CONTENT_PATH_RE.test(path) ||
+            CONTENT_DOC_PAGE_RE.test(path) ||
+            CONTENT_DATE_PATH_RE.test(path) ||
+            CONTENT_FILE_RE.test(path)
+        )
+    } catch {
+        return false
+    }
+}

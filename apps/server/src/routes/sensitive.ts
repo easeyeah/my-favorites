@@ -7,7 +7,7 @@
  * - 审计只记条数与词素（用户主动输入），绝不落标题 / URL。
  */
 import type { Hono } from 'hono'
-import { SENSITIVE_BUILTIN_COUNT, normalizeSensitiveWord, type SensitiveAuditTier } from '@mf/shared'
+import { SENSITIVE_BUILTIN_COUNT, SENSITIVE_BUILTIN_RULES, normalizeSensitiveWord, type SensitiveAuditTier } from '@mf/shared'
 import { clientKeyOf, type RouteContext } from './context'
 import { scanSensitiveAudit } from '../services/sensitive/sensitive'
 import { SensitiveSemanticIndex } from '../services/sensitive/sensitive-semantic'
@@ -34,7 +34,7 @@ export function mountSensitive(api: Hono, ctx: RouteContext): void {
     // ---------- 用户词表 ----------
 
     api.get('/sensitive/words', c =>
-        c.json({ words: store.listSensitiveWords(), builtinCount: SENSITIVE_BUILTIN_COUNT }),
+        c.json({ words: store.listSensitiveWords(), builtinCount: SENSITIVE_BUILTIN_COUNT, builtinRules: SENSITIVE_BUILTIN_RULES }),
     )
 
     api.post('/sensitive/words', async c => {

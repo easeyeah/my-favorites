@@ -1,5 +1,12 @@
-import type { BrowserAction, BrowserStatus } from '@mf/shared'
-import { api, loadConfig, probeAuthorized, storeToken, type AdminConfig } from './api'
+import {
+    sameServiceOrigin,
+    type BrowserAction,
+    type BrowserImportPayload,
+    type BrowserMissingStatus,
+    type BrowserReimportUiStatus,
+    type BrowserStatus,
+} from '@mf/shared'
+import { api, clientHeaders, clientId, loadConfig, probeAuthorized, storeToken, type AdminConfig } from './api'
 import { isMock } from './mock'
 
 const KEY = 'mf-browser-id'
@@ -32,7 +39,7 @@ function send<T>(id: string, message: object) {
         runtime.sendMessage(id, message, result => {
             if (runtime.lastError || !result) reject(new Error(CONNECT_HINT))
             else if (result.error === 'disconnected') reject(new Disconnected())
-            else if (result.error)
+            else if (typeof result.error === 'string' && result.error)
                 reject(result.error === 'identity_mismatch' ? new AccountMismatch() : new Error(result.error))
             else resolve(result as T)
         })
@@ -61,7 +68,7 @@ export async function acceptLaunch() {
     )
     if (route === 'overview') sessionStorage.setItem('mf-after-pair', 'overview')
     const cfg = loadConfig()
-    if (cfg.serverUrl.replace(/\/$/, '') !== location.origin) return
+    if (!sameServiceOrigin(cfg.serverUrl, location.origin)) return
     localStorage.setItem(KEY, id)
     if (cfg.token && (await probeAuthorized(cfg)) !== 'unauthorized') {
         // 两端已登录时不覆盖网页身份。若账号冲突，先解释原因，避免误操作另一个库。
@@ -75,8 +82,8 @@ export async function acceptLaunch() {
     const { code } = await send<{ code: string }>(id, { action: 'login' })
     const res = await fetch('/auth/browser-login', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ code }),
+        headers: { 'content-type': 'application/json', ...clientHeaders() },
+        body: JSON.stringify({ code, clientId: clientId() }),
         redirect: 'error',
         signal: AbortSignal.timeout(5000),
     })
@@ -97,26 +104,147 @@ const demo: BrowserStatus = {
     pending: 0,
     info: { state: 'ok', at: Date.now() },
 }
+const demoMissing: BrowserMissingStatus = {
+    account: '127.0.0.1:3000 · 演示账号',
+    scope: 'all',
+    phase: 'ready',
+    sourceCount: 12,
+    imported: 0,
+    skipped: 0,
+    invalid: 0,
+    batch: 0,
+    batches: 0,
+    message: '来源有效链接：12 条（仅 http/https）',
+    error: false,
+}
+const demoReimport: BrowserReimportUiStatus = {
+    account: '127.0.0.1:3000 · 演示账号',
+    scope: 'all',
+    sourceCount: 12,
+    preview: true,
+    counts: { bookmarks: 24, folders: 6, materials: 2, privateBookmarks: 1 },
+    revision: 'mock-revision',
+    task: null,
+    phase: 'idle',
+    busy: false,
+    commitLocked: false,
+    unknownCreate: false,
+    canConfirm: true,
+    canCancel: true,
+    message: '来源 12 条有效链接；请核对全库数量与替换范围，再主动确认。尚未改动管理台或本机书签。',
+    error: false,
+    releaseError: null,
+}
+
 export function browserAction(cfg: AdminConfig, action: 'logout'): Promise<{ revoked: boolean }>
 export function browserAction(cfg: AdminConfig, action: 'status'): Promise<BrowserStatus>
-export function browserAction(cfg: AdminConfig, action: BrowserAction): Promise<unknown>
-export async function browserAction(cfg: AdminConfig, action: BrowserAction): Promise<unknown> {
+export function browserAction(
+    cfg: AdminConfig,
+    action: 'missing-preview' | 'missing-start' | 'missing-status' | 'missing-cancel',
+    payload?: BrowserImportPayload,
+): Promise<BrowserMissingStatus>
+export function browserAction(
+    cfg: AdminConfig,
+    action: 'reimport-preview' | 'reimport-start' | 'reimport-status' | 'reimport-cancel',
+    payload?: BrowserImportPayload,
+): Promise<BrowserReimportUiStatus>
+export function browserAction(cfg: AdminConfig, action: BrowserAction, payload?: BrowserImportPayload): Promise<unknown>
+export async function browserAction(
+    cfg: AdminConfig,
+    action: BrowserAction,
+    payload?: BrowserImportPayload,
+): Promise<unknown> {
     if (isMock()) {
         if (action === 'enable' || action === 'disable') demo.on = action === 'enable'
         if (action === 'bar' || action === 'other') demo.parent = action === 'bar' ? '1' : '2'
-        if (['missing', 'replace', 'import-preview', 'import-start', 'import-status', 'onboarding-done'].includes(action))
+        if (action === 'missing' || action === 'replace')
+            throw new Error('演示模式不会打开本机插件，请在真实服务中操作。')
+        if (action === 'missing-preview' || action === 'missing-status') {
+            if (payload?.scope) demoMissing.scope = payload.scope
+            demoMissing.sourceCount = payload?.scope === 'other' ? 0 : 12
+            demoMissing.phase = demoMissing.sourceCount ? 'ready' : 'error'
+            demoMissing.error = !demoMissing.sourceCount
+            demoMissing.message = demoMissing.sourceCount
+                ? `来源有效链接：${demoMissing.sourceCount} 条（仅 http/https）`
+                : '所选范围没有有效链接，未开始补入。可换一个范围或取消。'
+            return { ...demoMissing }
+        }
+        if (action === 'missing-start') {
+            Object.assign(demoMissing, {
+                phase: 'done',
+                imported: 3,
+                skipped: 9,
+                invalid: 0,
+                batch: 1,
+                batches: 1,
+                message: '补入完成：新增 3 条 · 已存在 9 条原样保留 · 无效跳过 0 条（未移动、未改目录）。',
+                error: false,
+            })
+            return { ...demoMissing }
+        }
+        if (action === 'missing-cancel') {
+            demoMissing.phase = 'stopped'
+            demoMissing.message = '已停止后续批次，已确认新增 0 条；在途批次结果可能未确认，再次补入会按 URL 去重，不撤销已入库数据。'
+            return { ...demoMissing }
+        }
+        if (action === 'reimport-status' && !demoReimport.preview) {
+            return { ...demoReimport, counts: demoReimport.counts ? { ...demoReimport.counts } : null }
+        }
+        if (action === 'reimport-preview' || action === 'reimport-status') {
+            if (payload?.scope) demoReimport.scope = payload.scope
+            demoReimport.sourceCount = payload?.scope === 'other' ? 0 : 12
+            demoReimport.preview = true
+            demoReimport.task = null
+            demoReimport.canConfirm = Boolean(demoReimport.sourceCount)
+            demoReimport.error = !demoReimport.sourceCount
+            demoReimport.message = demoReimport.sourceCount
+                ? `来源 ${demoReimport.sourceCount} 条有效链接；请核对全库数量与替换范围，再主动确认。尚未改动管理台或本机书签。`
+                : '所选范围没有有效链接，未创建任务，也不会清空管理台。请选择其他范围或取消。'
+            return { ...demoReimport, counts: demoReimport.counts ? { ...demoReimport.counts } : null }
+        }
+        if (action === 'reimport-start') {
+            demoReimport.preview = false
+            demoReimport.canConfirm = false
+            demoReimport.phase = 'done'
+            demoReimport.message =
+                '重新导入完成：入库 12 条 · 重复跳过 0 · 无效跳过 0 · 继承私密 1 条。完成后会按重导前的同步开关恢复。'
+            demoReimport.task = {
+                id: 'mock-reimport',
+                clientKey: 'mock-key',
+                deviceId: 'mock-device',
+                scope: demoReimport.scope,
+                state: 'completed',
+                total: 12,
+                received: 12,
+                before: demoReimport.counts ?? { bookmarks: 24, folders: 6, materials: 2, privateBookmarks: 1 },
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                expiresAt: new Date().toISOString(),
+                backup: { filename: 'pre-reimport-mock.json', createdAt: new Date().toISOString() },
+                report: { imported: 12, skippedDuplicate: 0, skippedInvalid: 0, folders: 4, privateRestored: 1 },
+                error: null,
+            }
+            return { ...demoReimport }
+        }
+        if (action === 'reimport-cancel') {
+            demoReimport.preview = false
+            demoReimport.canConfirm = false
+            demoReimport.message = '已取消，未创建重导任务，管理台原库未替换。'
+            return { ...demoReimport, task: null }
+        }
+        if (['import-preview', 'import-start', 'import-status', 'onboarding-done'].includes(action))
             throw new Error('演示模式不会打开本机插件，请在真实服务中操作。')
         return { ...demo }
     }
     const id = localStorage.getItem(KEY)
-    if (!id || !cfg.token || cfg.serverUrl.replace(/\/$/, '') !== location.origin) throw new Error(CONNECT_HINT)
+    if (!id || !cfg.token || !sameServiceOrigin(cfg.serverUrl, location.origin)) throw new Error(CONNECT_HINT)
     const { code } = await api<{ code: string }>(
         cfg,
         '/auth/browser-ticket',
         { method: 'POST', body: JSON.stringify({ action }) },
         5000,
     )
-    return send(id, { action, code })
+    return send(id, { action, code, ...payload })
 }
 
 // D202 只在用户进入连接流程后接收工具栏插件的临时挑战。
@@ -133,7 +261,7 @@ export function listenForPair(
     if (
         isMock() ||
         !cfg.token ||
-        cfg.serverUrl.replace(/\/$/, '') !== location.origin ||
+        !sameServiceOrigin(cfg.serverUrl, location.origin) ||
         location.pathname !== '/' ||
         location.search ||
         window.top !== window
@@ -225,7 +353,7 @@ export async function logoutBrowser(cfg: AdminConfig): Promise<string> {
             }),
         ])
         localStorage.setItem(RESUME, '1')
-        return result.revoked ? '' : '插件已在本机退出，服务端未确认撤销。请在账号与安全中检查插件会话。'
+        return result.revoked ? '' : '插件已在本机退出，服务端未确认撤销。请到用户中心检查登录会话。'
     } catch (e) {
         if (e instanceof Disconnected) return ''
         if (e instanceof AccountMismatch) return '插件登录的是其他账号，已保留该连接。'
@@ -245,7 +373,7 @@ export async function resumeBrowser(cfg: AdminConfig) {
         launchPair ||
         !extensionId ||
         !localStorage.getItem(RESUME) ||
-        cfg.serverUrl !== location.origin ||
+        !sameServiceOrigin(cfg.serverUrl, location.origin) ||
         location.search ||
         location.pathname !== '/' ||
         window.top !== window

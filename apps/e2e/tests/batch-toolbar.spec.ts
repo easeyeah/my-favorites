@@ -30,7 +30,7 @@ test('多选：批量条替换状态 chips、列表不位移、取消后恢复',
     const batch = page.getByText(/^已选 2 条$/)
     await expect(batch).toBeVisible()
     await expect(chips).toHaveCount(0) // 多选时状态筛选不再出现
-    await expect(page.getByRole('button', { name: '移动到…', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '移动', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '归档', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '删除', exact: true })).toBeVisible()
 

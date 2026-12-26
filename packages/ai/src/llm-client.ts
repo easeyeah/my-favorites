@@ -1,8 +1,8 @@
 /**
  * OpenAI 兼容 LLM 客户端（技术方案 §6.1 运行时解析顺序）
  *
- * 零依赖：用全局 fetch。服务端注入 LLM_BASE_URL/LLM_API_KEY/LLM_MODEL，
- * 三档切换（llm-mock / Ollama / 真实端点）只改环境变量。
+ * 零依赖：用全局 fetch。服务端注入 LLM_BASE_URL/LLM_API_KEY/LLM_MODEL。
+ * 未同时提供地址和模型名时返回 null，调用方降级规则引擎。
  * D192：成功调用经 onUsage 上报 token（调用方落库；本模块不碰存储）。
  */
 
@@ -424,10 +424,10 @@ export class LlmClient {
 }
 
 export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): LlmClient | null {
-    if (!env.LLM_BASE_URL) return null
+    if (!env.LLM_BASE_URL || !env.LLM_MODEL) return null
     return new LlmClient({
         baseUrl: env.LLM_BASE_URL,
         apiKey: env.LLM_API_KEY ?? null,
-        model: env.LLM_MODEL ?? 'mock-chat',
+        model: env.LLM_MODEL,
     })
 }

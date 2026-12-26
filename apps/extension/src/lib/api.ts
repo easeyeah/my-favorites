@@ -1,8 +1,24 @@
 /** 服务端 API 客户端与扩展配置（storage 封装） */
 import { browser } from 'wxt/browser'
 import { trackExtensionEvent } from './analytics'
-import type { AnalyticsEventName, AnalyticsSurface, DeploymentKind } from '@mf/shared'
+import {
+    canonicalServiceOrigin,
+    sameServiceOrigin,
+    type AnalyticsEventName,
+    type AnalyticsSurface,
+    type DeploymentKind,
+} from '@mf/shared'
 import { clearCapabilityCache } from './capabilities'
+
+/** 本机设备标识请求头。尚未生成设备 ID 时不发送，避免空值覆盖服务端绑定。 */
+export async function extensionClientHeaders(): Promise<Record<string, string>> {
+    try {
+        const stored = (await browser.storage.local.get('mfDeviceId')).mfDeviceId
+        return typeof stored === 'string' && stored ? { 'X-MF-Device': stored } : {}
+    } catch {
+        return {}
+    }
+}
 
 /** 已保存的服务按完整源区分。 */
 export interface ServerEntry {
@@ -49,11 +65,36 @@ export interface ExtensionConfig {
     /** D44：管理台删除书签时是否同步删除浏览器书签（默认关；仅对有身份映射的条目生效）。
      *  D46 起由总开关 favoritesSync 接管，此字段仅作旧配置兼容（保留=尊重用户历史选择）。 */
     syncDeleteToBrowser?: boolean
-    /** D46：收藏夹双向直接同步总开关（默认关；开启即全量对齐 + 每 10 分钟/事件后增量收敛） */
+    /** D46 / D274：收藏夹双向直接同步引擎开关。连接后默认开启；用户关闭后保持关闭。 */
     favoritesSync?: boolean
+    /** D274：用户对同步开关的选择。缺省表示沿用默认开启；false 表示用户主动关闭。 */
+    favoritesSyncPref?: boolean
 }
 
 const DEFAULTS: ExtensionConfig = { serverUrl: 'http://127.0.0.1:3000' }
+
+function canonicalServers(servers?: ServerEntry[]): ServerEntry[] | undefined {
+    if (!servers) return servers
+    const seen = new Set<string>()
+    const next: ServerEntry[] = []
+    for (const server of servers) {
+        const url = canonicalServiceOrigin(server.url)
+        if (seen.has(url)) continue
+        seen.add(url)
+        next.push({ ...server, url, label: server.label || new URL(url).host })
+    }
+    return next
+}
+
+function canonicalTokens(tokens?: Record<string, string>): Record<string, string> | undefined {
+    if (!tokens) return tokens
+    const next: Record<string, string> = {}
+    for (const [url, token] of Object.entries(tokens)) {
+        if (!token) continue
+        next[canonicalServiceOrigin(url)] = token
+    }
+    return next
+}
 
 export async function getConfig(): Promise<ExtensionConfig> {
     const stored = await browser.storage.local.get([
@@ -73,19 +114,24 @@ export async function getConfig(): Promise<ExtensionConfig> {
         'inboxParent',
         'syncDeleteToBrowser',
         'favoritesSync',
+        'favoritesSyncPref',
     ])
+    const servers = canonicalServers(stored.servers as ServerEntry[] | undefined)
+    const serverTokens = canonicalTokens(stored.serverTokens as Record<string, string> | undefined)
+    const serverUrl = canonicalServiceOrigin((stored.serverUrl as string | undefined) || DEFAULTS.serverUrl)
+    const token = stored.token as string | undefined
     return {
         ...DEFAULTS,
         ...(stored.resumeAccount ? { resumeAccount: stored.resumeAccount as string } : {}),
-        ...(stored.serverUrl ? { serverUrl: stored.serverUrl as string } : {}),
+        serverUrl,
         ...(stored.inboxExtId ? { inboxExtId: stored.inboxExtId as string } : {}),
-        ...(stored.token ? { token: stored.token as string } : {}),
+        ...(token ? { token } : {}),
         ...(stored.accountName ? { accountName: stored.accountName as string } : {}),
         ...(stored.serverMode ? { serverMode: stored.serverMode as 'self' | 'cloud' } : {}),
         ...(stored.deployment ? { deployment: stored.deployment as DeploymentKind } : {}),
-        ...(stored.servers ? { servers: stored.servers as ServerEntry[] } : {}),
-        ...(stored.serverTokens ? { serverTokens: stored.serverTokens as Record<string, string> } : {}),
-        ...(stored.activeServer ? { activeServer: stored.activeServer as string } : {}),
+        ...(servers ? { servers } : {}),
+        ...(serverTokens ? { serverTokens } : {}),
+        ...(stored.activeServer ? { activeServer: canonicalServiceOrigin(stored.activeServer as string) } : {}),
         ...(stored.syncCursor !== undefined ? { syncCursor: stored.syncCursor as number } : {}),
         ...(stored.reportReadDate ? { reportReadDate: stored.reportReadDate as string } : {}),
         ...(stored.notifyStyle ? { notifyStyle: stored.notifyStyle as NotifyStyle } : {}),
@@ -94,6 +140,7 @@ export async function getConfig(): Promise<ExtensionConfig> {
             ? { syncDeleteToBrowser: stored.syncDeleteToBrowser as boolean }
             : {}),
         ...(stored.favoritesSync !== undefined ? { favoritesSync: stored.favoritesSync as boolean } : {}),
+        ...(stored.favoritesSyncPref !== undefined ? { favoritesSyncPref: stored.favoritesSyncPref as boolean } : {}),
     }
 }
 
@@ -110,7 +157,13 @@ export async function saveConfig(patch: Partial<ExtensionConfig>): Promise<void>
     ) {
         clearCapabilityCache()
     }
-    await browser.storage.local.set(patch)
+    const next = { ...patch }
+    if (typeof next.serverUrl === 'string' && next.serverUrl) next.serverUrl = canonicalServiceOrigin(next.serverUrl)
+    if (typeof next.activeServer === 'string' && next.activeServer)
+        next.activeServer = canonicalServiceOrigin(next.activeServer)
+    if (next.servers) next.servers = canonicalServers(next.servers)
+    if (next.serverTokens) next.serverTokens = canonicalTokens(next.serverTokens)
+    await browser.storage.local.set(next)
 }
 
 /** 完成通知专用：按当前服务 + 令牌读取管理台偏好，不缓存、不使用旧本地 notifyStyle。
@@ -121,7 +174,7 @@ export async function getServerNotifyStyle(
 ): Promise<NotifyStyle | null> {
     const account = await getConfig()
     const sameAccount = (other: Pick<ExtensionConfig, 'serverUrl' | 'token'>): boolean =>
-        other.serverUrl === account.serverUrl && other.token === account.token
+        sameServiceOrigin(other.serverUrl, account.serverUrl) && other.token === account.token
     if (expected && !sameAccount(expected)) return null
     // 退出后不匿名读取开发服务的 owner 偏好，也不借用其他服务记忆的令牌。
     if (!account.token) return 'toast'
@@ -131,7 +184,7 @@ export async function getServerNotifyStyle(
     try {
         // 不走 api() 的两次配置读取，避免切服务窗口将旧地址与新令牌拼到同一请求。
         const res = await fetch(`${account.serverUrl.replace(/\/+$/, '')}/api/v1/settings/prefs`, {
-            headers: { authorization: `Bearer ${account.token}` },
+            headers: { authorization: `Bearer ${account.token}`, ...(await extensionClientHeaders()) },
             signal: AbortSignal.timeout(3000),
             cache: 'no-store',
             credentials: 'omit',
@@ -238,6 +291,7 @@ export async function api<T>(pathname: string, init?: RequestInit & { idempotenc
     }
     if (init?.idempotencyKey) headers['Idempotency-Key'] = init.idempotencyKey
     if (token) headers['Authorization'] = `Bearer ${token}`
+    Object.assign(headers, await extensionClientHeaders())
     const res = await fetch(`${serverUrl}/api/v1${pathname}`, { ...init, headers })
     if (!res.ok) {
         // 读响应体里的校验详情（zod 400 会带 issues），错误信息可诊断

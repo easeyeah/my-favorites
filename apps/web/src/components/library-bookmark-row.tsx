@@ -1,6 +1,6 @@
 /**
  * D137③：书签列表行渲染（library.tsx 拆分，零行为变更）。
- * 行卡 + 失效/疑似分组分隔 + 行内详情面板 + 分隔线；状态/handler 经 ctx 单 bundle 传入。
+ * 行卡 + 失效分组分隔 + 行内详情面板 + 分隔线；状态/handler 经 ctx 单 bundle 传入。
  * marquee 框选/拖拽/右键接线仍在 Library（suppressRowClick ref 透传）。
  */
 import { ShieldCheck, Archive, Check, Trash2 } from 'lucide-react'
@@ -16,8 +16,6 @@ export interface BookmarkRowCtx {
     failById: Map<string, { verdict: string; detail: string }>
     firstDead: number
     deadCount: number
-    firstSuspect: number
-    suspectCount: number
     itemsLength: number
     checked: Set<string>
     detailId: string | null
@@ -42,19 +40,17 @@ export interface BookmarkRowCtx {
 
 export function BookmarkRow({ b, i, ctx }: { b: Bookmark; i: number; ctx: BookmarkRowCtx }): ReactNode {
     const {
-        cfg, failById, firstDead, deadCount, firstSuspect, suspectCount, itemsLength, checked, detailId,
+        cfg, failById, firstDead, deadCount, itemsLength, checked, detailId,
         detailPanel, tree, convertingId, suppressRowClick, setDragId, setCtxMenu, setPendingDelete, setMoveDialogs,
         toggleChecked, openDetail, archiveBookmark, convertMaterial, reclassifyBookmark, patch, openSnapshot, folderPath, folderName,
     } = ctx
 const f = failById.get(b.id)
-const suspectRow = f?.verdict === 'suspect' || b.status === 'suspect'
 // D89：正常状态收敛为图标左上角绿点（满屏「正常」文字是噪音）；
-// 失效/疑似/已归档仍保留行尾文字徽章（那才是需要被看见的信号）
-const isNormal = !suspectRow && b.status === 'normal'
+// 失效/已归档仍保留行尾文字徽章（那才是需要被看见的信号）
+const isNormal = b.status === 'normal'
 // D108：失败原因优先取书签行自带的 last_fail_reason（检测写回、实时），报告快照只作兜底
 const failDetail = b.last_fail_reason || f?.detail
-const showFail =
-    Boolean(failDetail) && (b.status === 'dead' || suspectRow)
+const showFail = Boolean(failDetail) && b.status === 'dead'
 return (
     <Fragment>
         {i === firstDead && (
@@ -68,21 +64,6 @@ return (
                 </span>
                 <span className="text-muted-foreground text-[11px]">
                     确认失效 · {deadCount} 条
-                </span>
-            </li>
-        )}
-        {i === firstSuspect && (
-            <li
-                aria-hidden
-                className="mb-1 mt-5 flex items-baseline gap-2 px-4 first:mt-0"
-            >
-                <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
-                    <span className="size-1.5 rounded-full bg-amber-500" />{' '}
-                    疑似失效
-                </span>
-                <span className="text-muted-foreground text-[11px]">
-                    被反爬 / 限流 / 登录墙挡住，未必真失效 ·{' '}
-                    {suspectCount} 条
                 </span>
             </li>
         )}
@@ -144,6 +125,7 @@ return (
                     <SiteIcon
                         title={b.title}
                         url={b.url_canonical}
+                        faviconUrl={b.favicon_url}
                         size="md"
                     />
                     {isNormal && (
@@ -183,11 +165,7 @@ return (
                     <div
                         className={cn(
                             'truncate font-mono text-[11px]',
-                            showFail
-                                ? b.status === 'dead'
-                                    ? 'text-red-600/90 dark:text-red-400/90'
-                                    : 'text-amber-600/90 dark:text-amber-400/90'
-                                : 'text-muted-foreground/80',
+                            showFail ? 'text-red-600/90 dark:text-red-400/90' : 'text-muted-foreground/80',
                         )}
                     >
                         {showFail && failDetail
@@ -196,9 +174,7 @@ return (
                     </div>
                 </div>
                 {!isNormal && (
-                    <StatusBadge
-                        status={suspectRow ? 'suspect' : b.status}
-                    />
+                    <StatusBadge status={b.status} />
                 )}
                 <span
                     className="text-muted-foreground/60 hidden shrink-0 text-xs tabular xl:block"
@@ -238,7 +214,6 @@ return (
             convertingId={convertingId}
             convertMaterial={convertMaterial}
             reclassifyBookmark={reclassifyBookmark}
-            setPendingDelete={setPendingDelete}
             setMoveDialogs={setMoveDialogs}
             openSnapshot={openSnapshot}
             folderPath={folderPath}

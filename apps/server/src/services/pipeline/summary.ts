@@ -1,3 +1,4 @@
+import { modelFolderSamples } from '../sensitive/sensitive'
 /** D137④：Pipeline summary 域方法组（partial-class，this: Pipeline；D130 store 模式） */
 import { sha256Text } from '../../security/hash'
 import { assertLibraryWriteAllowed, isLibraryWriteBlocked } from '../../db/reimport-guard'
@@ -204,7 +205,7 @@ export const summaryMethods = {
      *  按内容证据归纳收录范围，不硬编码分类规则（样本永远比规则新鲜，D65 自组织同源） */
     folderContextForPrompt(this: Pipeline): { context: string; names: string[]; pathOf: (id: string) => string } {
         const folderRows = this.store.listFolders().filter(f => !f.is_system_inbox)
-        const samples = this.store.folderSampleTitles(3)
+        const samples = modelFolderSamples(this.store, 3)
         const byId = new Map(folderRows.map(f => [f.id, f] as const))
         const pathCache = new Map<string, string>()
         const pathOf = (id: string): string => {

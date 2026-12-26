@@ -82,8 +82,8 @@ test('首页与版本历史打开同一版本：内容与计数一致，撤销�
     const page = await browser.newPage({ viewport: { width: 1360, height: 900 } })
 
     await openOverview(page)
-    await expect(page.getByText(firstTitle, { exact: true }).first()).toBeVisible({ timeout: 10_000 })
     await page.getByRole('button', { name: /查看全部变更|查看详情/ }).first().click()
+    await expect(page.getByRole('dialog').getByText(firstTitle, { exact: true }).first()).toBeVisible({ timeout: 10_000 })
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
     await expect(dialog.locator('.data-row').filter({ hasText: firstTitle }).first()).toBeVisible()
@@ -215,7 +215,6 @@ test('私密书签默认不出现在版本详情计数与正文', async () => {
         await history.goto(BASE + '/#bookmarks')
         await history.getByRole('button', { name: /版本历史/ }).click()
         const title = 'D173 私密机密'
-        await expect(home.getByText(title).first()).toBeVisible()
         await expect(history.getByText(title).first()).toBeVisible()
         await home.getByRole('button', {name:/查看全部变更|查看详情/}).first().click()
         await expect(home.getByRole('dialog').getByText(title).first()).toBeVisible()
@@ -224,7 +223,8 @@ test('私密书签默认不出现在版本详情计数与正文', async () => {
         await expect(home.getByText(title)).toHaveCount(0)
         await expect(history.getByText(title)).toHaveCount(0)
         await expect(history.getByRole('button', {name:'显示私密书签'})).toBeVisible()
-        await expect(home.getByText('D173 公开项').first()).toBeVisible()
+        await home.getByRole('button', {name:/查看全部变更|查看详情/}).first().click()
+        await expect(home.getByRole('dialog').getByText('D173 公开项').first()).toBeVisible()
         await expect(history.getByText('D173 公开项').first()).toBeVisible()
     } finally {
         await browser.close()

@@ -64,6 +64,8 @@ async function launch(base = AUTH_BASE) {
                     serverTokens: { [base]: token },
                     servers: [{ url: base, label: '目录身份测试' }],
                     accountName: 'admin',
+                    favoritesSync: false,
+                    favoritesSyncPref: false,
                 }),
             { base, token },
         )

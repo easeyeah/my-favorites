@@ -9,6 +9,7 @@ import { Btn, EmptyHint, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
 import { PROVIDERS } from '@mf/ai'
 import { SectionTitle } from '@/components/settings/section-title'
+import { SettingsGroup, SettingsRow } from '@/components/settings/settings-row'
 import { ApiError, apiCall, fetchers, type ProviderConfigRow } from '@/lib/api'
 
 // ---------- AI 供应商（BYOK · D31） ----------
@@ -336,7 +337,7 @@ export function ProvidersCard() {
                         ))}
                     </ul>
                 )}
-                <p className="text-muted-foreground mt-3 text-[11px] leading-relaxed">
+                <p className="settings-help mt-3">
                     AI 请求只发往你填写的地址；隐私域名永不送 AI。Key 加密保存，仅服务端使用。
                 </p>
             </section>
@@ -346,8 +347,8 @@ export function ProvidersCard() {
             {/* 用途分配：默认显示的核心设置 */}
             <section>
                 <SectionTitle>用途分配</SectionTitle>
-                <p className="text-muted-foreground text-[13px]">同一供应商可承担多个用途；切换即时生效。</p>
-                <ul className="divide-border/60 mt-2 divide-y">
+                <p className="settings-help">同一供应商可承担多个用途；切换即时生效。</p>
+                <SettingsGroup className="mt-2">
                     {PURPOSES.map(pu => {
                         const owner = ownerOf(pu.key)
                         const target = purposeTarget(pu.key)
@@ -363,15 +364,19 @@ export function ProvidersCard() {
                             if (target && v && v !== target.model) void assignPurpose(pu.key, v)
                         }
                         return (
-                            <li key={pu.key} className="flex items-center justify-between gap-6 py-3.5">
-                                <div className="min-w-0">
-                                    <p className="text-sm font-medium">{pu.short}</p>
-                                    <p className="text-muted-foreground mt-0.5 text-xs">{pu.desc}</p>
-                                    {pu.hint && (
-                                        <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">{pu.hint}</p>
-                                    )}
-                                </div>
-                                <div className="w-64 shrink-0">
+                            <SettingsRow
+                                key={pu.key}
+                                label={pu.short}
+                                hint={
+                                    <>
+                                        {pu.desc}
+                                        {pu.hint ? (
+                                            <span className="mt-1 block text-amber-600 dark:text-amber-400">{pu.hint}</span>
+                                        ) : null}
+                                    </>
+                                }
+                            >
+                                <div className="settings-control-wide sm:w-64">
                                     <Input
                                         list={`purpose-models-${pu.key}`}
                                         className="h-8 font-mono text-xs"
@@ -387,7 +392,7 @@ export function ProvidersCard() {
                                             <option key={o} value={o} />
                                         ))}
                                     </datalist>
-                                    <p className="text-muted-foreground mt-0.5 text-[11px]">
+                                    <p className="settings-help mt-0.5">
                                         {owner
                                             ? `供应商：${providerName(owner.providerId)}`
                                             : target
@@ -395,10 +400,10 @@ export function ProvidersCard() {
                                               : '未分配'}
                                     </p>
                                 </div>
-                            </li>
+                            </SettingsRow>
                         )
                     })}
-                </ul>
+                </SettingsGroup>
             </section>
 
             {/* 添加 / 编辑凭据弹窗 */}

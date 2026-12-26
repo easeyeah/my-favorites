@@ -10,7 +10,7 @@ import { planWithAi } from './plan-ai'
  */
 export const PLAN_BATCH = 60
 /** D121 主题结论缓存版本：归纳提示词/主题语义变化时 +1，旧缓存自然失效 */
-export const TOPIC_CACHE_VERSION = 3
+export const TOPIC_CACHE_VERSION = 4
 /** D125 整理大类体系：顶层大类数量（用户可在预览里调；prefs 存默认 8） */
 export const ORGANIZE_CATEGORY_COUNT_DEFAULT = 8
 export const ORGANIZE_CATEGORY_COUNT_MIN = 5
@@ -52,8 +52,14 @@ export const MAX_NEW_FOLDERS_LIBRARY = 128
 export const MAX_CATEGORIES_LIBRARY = 256
 export const TOPIC_NAME_MAX = 12
 /** D194 同标题、网址、模型下，只有相同规则才能复用主题判断。旧缓存未记录规则，统一失效。 */
-export const topicFingerprintOf = (title: string, url: string, model: string, rulesHash: string): string =>
-    sha256Text(JSON.stringify([TOPIC_CACHE_VERSION, model, rulesHash, title.trim(), url]))
+export const topicFingerprintOf = (
+    title: string,
+    url: string,
+    model: string,
+    rulesHash: string,
+    mode: 'prefer_existing' | 'fresh' = 'fresh',
+    treeFingerprint = '',
+): string => sha256Text(JSON.stringify([TOPIC_CACHE_VERSION, model, rulesHash, title.trim(), url, mode, treeFingerprint]))
 export const CATEGORY_LEVEL_MAX = 20
 export const MAX_TOPIC_SAMPLE = 4
 /** 映射时附带的现有目录上限（顶级目录与来源子树优先，其后按书签数降序；其余目录走确定性同名匹配兜底） */
@@ -141,10 +147,7 @@ export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: stri
  * 规划 LLM 预算（D118，两级按语境分级——D102④「需要语境差异时分级而不是复制粘贴」）：
  * - PLAN_LLM_TIMEOUT_MS（90s）：主题归纳 / 合并同义 / 内容判定批——实测整库单批平均 ~31s；
  *   chat 默认 30s 是对话级缺省，在规划语境下是结构性超时。
- * - PLAN_MAP_TIMEOUT_MS（300s）：目录映射是「全部主题 + 全部候选目录样本」的**单发**大 prompt、
- *   输出为全部主题的逐条裁决（长度随主题数线性增长）——它是整次规划的单点阻塞调用，
- *   失败代价 = 30+ 分钟规划整体重来（D110：不能让几十分钟的任务零变更失败），
- *   5 分钟上限是这份代价下最便宜的保险。实测 deepseek-flash 90s 不足。
+ * - PLAN_MAP_TIMEOUT_MS（300s）：每页目录映射的超时上限。页大小单独受输入预算约束，完成页落检查点。
  */
 export const PLAN_LLM_TIMEOUT_MS = 90_000
 export const PLAN_MAP_TIMEOUT_MS = 300_000
@@ -249,6 +252,8 @@ export interface PoolEntry {
  * 引用类型（Map/数组）各阶段以别名原地读写；tree/taxonomyMeta 由阶段末写回。
  */
 export interface PlanContext {
+    ambiguousKeys: Set<string>
+    vision: import('./agent-vision').OrganizeVision
     host: PlanHost
     task: OrganizeTaskRow
     store: Store
@@ -256,6 +261,7 @@ export interface PlanContext {
     root: FolderRow | null | undefined
     scopeName: string
     preferExistingDirs: boolean
+    treeFingerprint: string
     categoryCount: number
     fixedTaxonomy: Array<{ name: string; description: string }> | null
     userRules: string[]

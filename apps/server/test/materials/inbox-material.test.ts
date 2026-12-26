@@ -160,8 +160,9 @@ describe('D70 收纳盒书签/资料自动分流', () => {
         const r = await processInbox(bmId)
         expect((r as { moved: unknown[] }).moved.length).toBe(1)
         await env.pipeline.scanIdle()
-        expect(fetchCalled).toBe(1) // D91：归位的 material=false 只是标题/URL猜测，仍必须读取实际内容
+        expect(fetchCalled).toBe(0) // 网站首页是入口，不必抓取或送模型
         expect(await materialOf(bmId)).toBeNull()
+        expect(env.store.getMaterialCandidate(bmId)).toMatchObject({ state: 'done', fail_reason: 'home_entry' })
     })
 
     it('隐私双保险：loopback 收纳盒层 privacy_hold；crawlOne 层独立拒绝且不触发抓取', async () => {
@@ -370,6 +371,22 @@ describe('D100 显式即入库（POST /materials/convert）', () => {
         )
         const again = await convert(bmId)
         expect(again).toMatchObject({ status: 'already', http: 200 })
+    })
+
+    it('网站首页即使显式转资料也拒绝入库', async () => {
+        env = makeEnv(null, false, {
+            crawlFetcher: async () => ({
+                ok: true,
+                status: 200,
+                readBody: async () => Buffer.from(README_TEXT),
+                dispose: () => undefined,
+            }),
+        })
+        const bmId = await addInboxItem('https://sspai.example/', '少数派 - 高效工作，品质生活')
+        const r = await convert(bmId)
+        expect(r).toMatchObject({ status: 'failed', reason: 'home_entry', http: 400 })
+        expect(env.store.db.prepare('SELECT COUNT(*) c FROM material').get()).toMatchObject({ c: 0 })
+        expect(env.store.getBookmark(bmId)?.materialized_at).toBeFalsy()
     })
 
     it('正文不足且补抓失败 → failed 如实返回，不入库', async () => {

@@ -1,6 +1,6 @@
 /**
  * 书签库的独立控件（自 library.tsx 抽出，纯呈现 + 局部态，无页面状态机依赖）：
- * 目录行内新建输入 / 移动端目录 chip / 书签「移动到…」/ 目录搬家弹窗与树行入口。
+ * 目录行内新建输入 / 移动端目录 chip / 书签「移动」/ 目录搬家弹窗与树行入口。
  */
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronRight, FolderInput } from 'lucide-react'
@@ -79,17 +79,19 @@ export function MobileChip({
     )
 }
 
-/** 移动到…（可搜索目录列表 + 确认）；onOpenChange 上报开合供页面阻塞判定（D82） */
+/** 移动（可搜索目录列表 + 确认）；onOpenChange 上报开合供页面阻塞判定（D82） */
 export function MoveButton({
     tree,
     current,
     onMove,
     onOpenChange,
+    size = 'sm',
 }: {
     tree: FolderTreeNode[]
     current: string
     onMove: (folderId: string) => void
     onOpenChange?: (open: boolean) => void
+    size?: 'xs' | 'sm'
 }) {
     const [open, setOpenState] = useState(false)
     const setOpen = (v: boolean) => {
@@ -101,13 +103,13 @@ export function MoveButton({
     const excludeIds = useMemo(() => new Set([current]), [current])
     return (
         <>
-            <Btn onClick={() => setOpen(true)}>
-                <FolderInput /> 移动到…
+            <Btn size={size} onClick={() => setOpen(true)}>
+                <FolderInput /> 移动
             </Btn>
             <Dialog open={open} onOpenChange={setOpen}>
                 <DialogContent className="sm:max-w-md">
                     <DialogHeader>
-                        <DialogTitle>移动到…</DialogTitle>
+                        <DialogTitle>移动</DialogTitle>
                         <DialogDescription>
                             移动直接生效（单条移动是直接操作，不记整理版本；批量移动可整批撤销）。
                         </DialogDescription>

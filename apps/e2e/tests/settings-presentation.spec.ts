@@ -21,6 +21,8 @@ test('窄屏偏好使用键盘连续切换，保存后仍聚焦当前选项', as
     await expect(title).toHaveCSS('font-weight', '600')
     await row.hover()
     await expect(row).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(row.locator('.settings-help')).toHaveCSS('font-weight', '400')
+    await expect(title).toHaveCSS('font-weight', '600')
     await toast.press('ArrowDown')
     await expect(silent).toBeChecked()
     await expect(silent).toBeEnabled()

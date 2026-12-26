@@ -379,4 +379,24 @@ describe('D61 资料库：识别入库与读取面', () => {
         const detail = await env.app.request(`/api/v1/materials/${item!.id}`)
         expect(detail.status).toBe(404)
     })
+
+    it('写库汇聚点拒绝把网站首页写成文章资料', async () => {
+        const bm = (await post('/api/v1/bookmarks', {
+            url: 'https://sspai.example/',
+            title: '少数派 - 高效工作，品质生活',
+        })) as { id: string }
+        expect(() =>
+            env.store.upsertMaterial({ bookmarkId: bm.id, type: 'article', signals: [], meta: { textLen: 800 } }),
+        ).toThrow('home_entry')
+        expect(env.store.getActiveMaterialByBookmark(bm.id)).toBeUndefined()
+        expect(
+            env.store.convertToMaterialFromTask(bm.id, {
+                type: 'article',
+                signals: [],
+                meta: { textLen: 800 },
+                category: ['生活服务'],
+            }),
+        ).toEqual({ error: 'home_entry' })
+        expect(env.store.getBookmark(bm.id)?.materialized_at).toBeFalsy()
+    })
 })

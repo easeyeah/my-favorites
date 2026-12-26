@@ -226,11 +226,43 @@ export const fetchers = {
     providers: (cfg: AdminConfig) => api<Types.ProviderConfigRow[]>(cfg, '/settings/providers'),
     tokens: (cfg: AdminConfig) => api<{ tokens: Types.TokenRow[] }>(cfg, '/auth/tokens'),
     entitlement: (cfg: AdminConfig) => api<Types.EntitlementView>(cfg, '/account/entitlement', undefined, 5000),
+    billing: (cfg: AdminConfig) => api<Types.BillingCatalog>(cfg, '/account/billing', undefined, 5000),
+    checkout: (cfg: AdminConfig, kind: 'purchase' | 'renew', channel: string) =>
+        api<Types.BillingOrderView>(cfg, '/account/billing/checkout', {
+            method: 'POST',
+            body: JSON.stringify({ kind, channel }),
+        }),
+    billingOrders: (
+        cfg: AdminConfig,
+        query: { status?: string; page?: number; pageSize?: number } = {},
+    ) => {
+        const params = new URLSearchParams()
+        if (query.status) params.set('status', query.status)
+        if (query.page) params.set('page', String(query.page))
+        if (query.pageSize) params.set('pageSize', String(query.pageSize))
+        const suffix = params.toString()
+        return api<Types.PaymentRecordListView>(cfg, `/account/billing/orders${suffix ? `?${suffix}` : ''}`)
+    },
+    billingOrder: async (cfg: AdminConfig, orderId: string) => {
+        const record = await api<Types.PaymentRecordView & { error?: string; hint?: string }>(
+            cfg,
+            `/account/billing/orders/${encodeURIComponent(orderId)}`,
+        )
+        if (record.error) throw new ApiError(404, `/account/billing/orders/${orderId}`, record.hint ?? '未找到该支付记录。')
+        return record
+    },
+    mockPay: (cfg: AdminConfig, orderId: string) =>
+        api<Types.BillingOrderView>(cfg, `/account/billing/orders/${encodeURIComponent(orderId)}/mock-pay`, {
+            method: 'POST',
+        }),
     revokeToken: (cfg: AdminConfig, tokenId: string) =>
         api<{ revoked: boolean }>(cfg, `/auth/tokens/${tokenId}`, { method: 'DELETE' }),
     privacyRules: (cfg: AdminConfig) => api<{ patterns: string[]; revision: number }>(cfg, '/privacy/rules'),
     sensitiveWords: (cfg: AdminConfig) =>
-        api<{ words: Types.SensitiveWordRow[]; builtinCount: number }>(cfg, '/sensitive/words'),
+        api<{ words: Types.SensitiveWordRow[]; builtinCount: number; builtinRules: Types.SensitiveBuiltinRules }>(
+            cfg,
+            '/sensitive/words',
+        ),
     addSensitiveWord: (cfg: AdminConfig, pattern: string) =>
         api<{ id: string; pattern: string; created: boolean }>(cfg, '/sensitive/words', {
             method: 'POST',
@@ -314,7 +346,7 @@ export const fetchers = {
         cfg: AdminConfig,
         target: { folderId?: string; scope?: Types.OrganizeTask['scope']; bookmarkIds?: string[] },
         requestId: string,
-        opts: { preview?: boolean; categoryCount?: number } = {},
+        opts: { categoryCount?: number } = {},
     ) =>
         taskRequest<{ task: Types.OrganizeTask; created: boolean; existing: boolean }>(cfg, '/organize/tasks', {
             method: 'POST',
@@ -322,7 +354,6 @@ export const fetchers = {
                 folderId: target.folderId,
                 scope: target.scope ?? 'folder',
                 requestId,
-                preview: opts.preview === true,
                 ...(target.bookmarkIds ? { bookmarkIds: target.bookmarkIds } : {}),
                 ...(opts.categoryCount !== undefined ? { categoryCount: opts.categoryCount } : {}),
             }),
@@ -331,6 +362,18 @@ export const fetchers = {
         taskRequest<Types.OrganizeTaskList>(cfg, `/organize/tasks?limit=10&offset=${offset}`, { signal }),
     organizeTask: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
         taskRequest<{ task: Types.OrganizeTask }>(cfg, `/organize/tasks/${encodeURIComponent(id)}`, { signal }),
+    organizeTaskEvents: (cfg: AdminConfig, id: string, after = 0, signal?: AbortSignal) =>
+        taskRequest<{ events: Types.OrganizeTaskEvent[]; total: number }>(
+            cfg,
+            `/organize/tasks/${encodeURIComponent(id)}/events?after=${after}`,
+            { signal },
+        ),
+    organizeTaskConfirmEmpty: (cfg: AdminConfig, id: string, folderIds: string[]) =>
+        taskRequest<{ deleted: number; task: Types.OrganizeTask }>(
+            cfg,
+            `/organize/tasks/${encodeURIComponent(id)}/empty-folders/confirm`,
+            { method: 'POST', body: JSON.stringify({ folderIds }) },
+        ),
     organizeTaskItems: (
         cfg: AdminConfig,
         id: string,
@@ -378,31 +421,6 @@ export const fetchers = {
             `/organize/tasks/${encodeURIComponent(id)}/undo`,
             { method: 'POST', body: '{}', headers: privateHeaders() },
         ),
-    organizePreview: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
-        taskRequest<Types.OrganizePreviewTree>(cfg, `/organize/tasks/${encodeURIComponent(id)}/preview`, { signal }),
-    organizePreviewItems: (
-        cfg: AdminConfig,
-        id: string,
-        node: string,
-        view: 'in' | 'keep' | 'out',
-        offset = 0,
-        signal?: AbortSignal,
-    ) => {
-        const p = new URLSearchParams({ node, view, limit: '25', offset: String(offset) })
-        return taskRequest<{ items: Types.OrganizePreviewItem[]; total: number }>(
-            cfg,
-            `/organize/tasks/${encodeURIComponent(id)}/preview/items?${p}`,
-            { signal },
-        )
-    },
-    organizePreviewSample: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
-        taskRequest<{ items: Types.OrganizePreviewItem[]; pool: number }>(
-            cfg,
-            `/organize/tasks/${encodeURIComponent(id)}/preview/sample?limit=10`,
-            { signal },
-        ),
-    organizeReadiness: (cfg: AdminConfig, id: string, signal?: AbortSignal) =>
-        taskRequest<Types.OrganizeReadiness>(cfg, `/organize/tasks/${encodeURIComponent(id)}/readiness`, { signal }),
     organizeReclassify: (cfg: AdminConfig, id: string, offset = 0, signal?: AbortSignal) =>
         taskRequest<{ items: Types.OrganizeReclassifyItem[]; total: number; applicable: number }>(
             cfg,
@@ -415,31 +433,6 @@ export const fetchers = {
             `/organize/tasks/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}/target`,
             { method: 'PATCH', body: JSON.stringify({ folderId }) },
         ),
-    organizeVerdict: (cfg: AdminConfig, id: string, itemId: string, verdict: 'ok' | 'wrong' | null) =>
-        taskRequest<{ task: Types.OrganizeTask }>(
-            cfg,
-            `/organize/tasks/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}/verdict`,
-            {
-                method: 'PUT',
-                body: JSON.stringify({ verdict }),
-            },
-        ),
-    organizePreviewNodePatch: (
-        cfg: AdminConfig,
-        id: string,
-        node: string,
-        patch: { name?: string; rejected?: boolean },
-    ) =>
-        taskRequest<{ task: Types.OrganizeTask }>(
-            cfg,
-            `/organize/tasks/${encodeURIComponent(id)}/preview/node?${new URLSearchParams({ node })}`,
-            { method: 'PATCH', body: JSON.stringify(patch) },
-        ),
-    organizeReviewPatch: (cfg: AdminConfig, id: string, skipConverts: boolean) =>
-        taskRequest<{ task: Types.OrganizeTask }>(cfg, `/organize/tasks/${encodeURIComponent(id)}/review`, {
-            method: 'PATCH',
-            body: JSON.stringify({ skipConverts }),
-        }),
     organizeApply: (cfg: AdminConfig, id: string) =>
         taskRequest<{ task: Types.OrganizeTask }>(cfg, `/organize/tasks/${encodeURIComponent(id)}/apply`, {
             method: 'POST',

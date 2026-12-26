@@ -22,6 +22,8 @@ import { pushAnalyticsRollupToOps } from '../services/analytics-ops-push'
 import type { OpsTransport } from '../deployment/entitlements'
 import { sweepBaseUrlReports } from '../services/base-url-report'
 import type { Pipeline } from '../services/pipeline'
+import { fetchGuardConfigFromEnv, type FetchGuardConfig } from '../security/fetch-guard'
+import { FAVICON_SWEEP_BATCH, sweepFavicons } from '../services/favicon-fill'
 
 /**
  * D58：增长表保留裁剪（常驻，不依赖 MF_MAINTENANCE_INTERVAL_HOURS——
@@ -34,6 +36,8 @@ export function startRetentionPrune(store: Store, registry?: Registry): void {
         // D107：令牌死行裁剪（主库部署级，一次即可——不在逐用户循环里）
         if (registry) {
             try {
+                const staleSessions = registry.sweepStaleLoginSessions()
+                if (staleSessions > 0) console.log(`[retention] revoked ${staleSessions} stale login sessions`)
                 const deadTokens = registry.pruneDeadTokens()
                 if (deadTokens > 0) console.log(`[retention] pruned ${deadTokens} dead token rows`)
             } catch (err) {
@@ -59,6 +63,16 @@ export function startRetentionPrune(store: Store, registry?: Registry): void {
     }
     prune()
     setInterval(prune, 86400_000)
+    if (registry) {
+        setInterval(() => {
+            try {
+                const staleSessions = registry.sweepStaleLoginSessions()
+                if (staleSessions > 0) console.log(`[retention] revoked ${staleSessions} stale login sessions`)
+            } catch (err) {
+                console.error('[retention] stale session sweep failed:', String(err))
+            }
+        }, 3600_000)
+    }
 }
 
 /**
@@ -465,4 +479,42 @@ export function startBaseUrlReportSweep(
     }
     kick()
     setInterval(kick, 30 * 60_000)
+}
+
+/**
+ * 书签图标常驻补扫：启动稍后跑，之后每 30 秒最多 4 个站点。
+ * 不挂维护开关。隐私判定与出站守卫在 sweepFavicons 内执行。
+ */
+export const FAVICON_SWEEP_INTERVAL_MS = 30_000
+
+export function startFaviconSweep(
+    store: Store,
+    pipeline: Pipeline,
+    registry?: Registry,
+    guardConfig: FetchGuardConfig = fetchGuardConfigFromEnv(),
+): void {
+    let running = false
+    const sweep = async (): Promise<void> => {
+        if (running) return
+        running = true
+        try {
+            const users = registry ? registry.listUserIds() : ['self']
+            for (const uid of users) {
+                await runAsUser(uid, async () => {
+                    try {
+                        assertLibraryWriteAllowed(store.db)
+                        const filled = await sweepFavicons({ store, pipeline, guardConfig }, FAVICON_SWEEP_BATCH)
+                        if (filled > 0) console.log(`[favicon] sweep filled ${filled} hosts`)
+                    } catch (err) {
+                        console.error('[favicon] sweep failed:', String(err))
+                    }
+                })
+            }
+        } finally {
+            running = false
+        }
+    }
+    setTimeout(() => void sweep(), 5_000)
+    setInterval(() => void sweep(), FAVICON_SWEEP_INTERVAL_MS)
+    console.log('[favicon] resident sweep on')
 }

@@ -71,7 +71,13 @@ export const captureMethods = {
             }
         }
         if (input.faviconDataUrl) {
-            this.store.updateBookmark(input.bookmarkId, { favicon_url: input.faviconDataUrl })
+            const existing = this.store.getBookmark(input.bookmarkId)
+            const incomingData = /^data:image\//i.test(input.faviconDataUrl)
+            const existingData = Boolean(existing?.favicon_url && /^data:image\//i.test(existing.favicon_url))
+            // 扩展上报的远程地址不算完成；已入库的原始图标不被远程 href 覆盖
+            if (incomingData || !existingData) {
+                this.store.updateBookmark(input.bookmarkId, { favicon_url: input.faviconDataUrl })
+            }
         }
         this.store.rebaseMaterialCandidate(input.bookmarkId, bm?.content_revision ?? 1)
         if (l2) this.store.authorizeMaterialCandidateText(input.bookmarkId, l2)

@@ -7,7 +7,7 @@ export default defineConfig({
     plugins: [react(), tailwindcss()],
     build: {
         rollupOptions: {
-            input: ['index.html', 'newtab.html', 'src/material-preview.ts'],
+            input: ['index.html', 'src/material-preview.ts'],
             output: { entryFileNames: chunk => chunk.name === 'material-preview' ? 'material-preview.js' : 'assets/[name]-[hash].js' },
         },
     },

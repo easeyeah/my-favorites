@@ -1,3 +1,4 @@
+import type { OrganizeInventoryRow } from './rows'
 import { isPrivacyDomain } from '@mf/shared'
 import { newId, now } from '../connection'
 import { protectKeyForStorage, keyForUse } from '../../security/secret-box'
@@ -243,20 +244,28 @@ export const settingsMethods = {
     /** D76：每目录代表书签（置顶优先→新入库；排除用户归档与合并软归档）——整理 prompt 用内容
      *  归纳目录语义，不再只给扁平目录名让模型凭字面猜（「在线工具」吞掉原生远控客户端的教训）。
      *  D92 隐私前置：样本会进入模型输入，私密书签与隐私域名的标题一律不作为代表书签外发。 */
-    folderSampleTitles(this: Store, perFolder = 3, allow?: (url: string, title: string) => boolean): Map<string, string[]> {
+    organizeBookmarkInventory(this: Store) {
+        return this.db.prepare(
+            `SELECT id, folder_id, title, url_canonical, url_raw, is_private, archived_into,
+                materialized_at, materialized_from_folder_id, status, content_revision
+             FROM bookmarks ORDER BY folder_id, pinned DESC, added_at DESC, id`,
+        ).all() as unknown as OrganizeInventoryRow[]
+    },
+
+    folderSampleTitles(this: Store, perFolder = 3, allow?: (url: string, title: string, id: string) => boolean): Map<string, string[]> {
         const rows = this.db
             .prepare(
-                `SELECT folder_id, title, url_canonical, url_raw FROM (
-           SELECT folder_id, title, url_canonical, url_raw, ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY pinned DESC, added_at DESC) AS rn
+                `SELECT id, folder_id, title, url_canonical, url_raw FROM (
+           SELECT id, folder_id, title, url_canonical, url_raw, ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY pinned DESC, added_at DESC) AS rn
            FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL AND status <> 'archived' AND title <> '' AND is_private = 0
          ) WHERE rn <= ?`,
             )
-            .all(perFolder + 6) as Array<{ folder_id: string; title: string; url_canonical: string; url_raw: string }>
+            .all(perFolder + 6) as Array<{ id: string; folder_id: string; title: string; url_canonical: string; url_raw: string }>
         const patterns = this.privacyPatterns()
         const out = new Map<string, string[]>()
         for (const r of rows) {
             if (isPrivacyDomain(r.url_canonical, { patterns })) continue
-            if (allow && !allow(r.url_raw, r.title)) continue
+            if (allow && !allow(r.url_raw, r.title, r.id)) continue
             const arr = out.get(r.folder_id) ?? []
             if (arr.length >= perFolder) continue
             arr.push(r.title)

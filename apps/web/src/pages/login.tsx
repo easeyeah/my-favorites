@@ -2,7 +2,7 @@
  * D214 统一登录：账号属于当前服务，部署能力决定注册和首启入口。
  * 留空用户名仍可使用旧单管理员密码登录；旧服务兼容 registrationOpen。
  */
-import { reportedDeployment } from '@mf/shared'
+import { PRODUCT_NAME, reportedDeployment } from '@mf/shared'
 import { useEffect, useRef, useState } from 'react'
 import { CircleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -213,10 +213,11 @@ export function LoginPage({
         <main className="bg-muted/40 flex min-h-screen items-center justify-center px-4 py-8 text-foreground">
             <div className="bg-card w-full max-w-sm rounded-2xl p-6 shadow-sm sm:p-8">
                 <header className="mb-6 text-center">
-                    <img src="/brand/mark-color.svg" alt="my-favorites" className="mx-auto size-10" />
-                    <h1 className="mt-3 text-xl font-semibold tracking-tight">{title}</h1>
+                    <img src="/brand/mark-color.svg" alt="" className="mx-auto size-10" />
+                    <p className="mt-3 text-sm font-semibold tracking-tight">{PRODUCT_NAME}</p>
+                    <h1 className="mt-1 text-xl font-semibold tracking-tight">{title}</h1>
                     {pairing && health && !registerMode && !needsSetup && (
-                        <p className="text-muted-foreground mt-2 text-xs">登录后连接当前浏览器，同步保持关闭。</p>
+                        <p className="text-muted-foreground mt-2 text-xs">登录后连接当前浏览器，并默认同步收藏夹。</p>
                     )}
                 </header>
 

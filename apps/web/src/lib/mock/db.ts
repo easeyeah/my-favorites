@@ -44,17 +44,6 @@ export interface MockDb {
     siteDetail: Record<string, NavSiteDetail>
     providers: ProviderConfigRow[]
     tokens: TokenRow[]
-    /** D240：MCP 待确认删除清单（演示态） */
-    mcpPendingDeletes: Array<{
-        id: string
-        kind: 'bookmark' | 'folder'
-        target_id: string
-        title: string
-        url: string | null
-        folder_path: string[]
-        bookmark_count: number
-        created_at: string
-    }>
     registrationOpen: boolean
     users: SystemUser[]
     /** D28 整理通知方式（管理台侧演示态） */
@@ -73,6 +62,7 @@ export interface MockDb {
         appliedAt: string
     } | null
     learningEnabled: boolean
+    learningModelVersion: number | null
     learningSignals: Array<{
         id: string
         bookmark_id: string
@@ -309,11 +299,6 @@ export function seed(): MockDb {
     ]
 
     const dead = bookmarks.filter(b => b.status === 'dead')
-    const suspect = bookmarks.filter(
-        b =>
-            b.status === 'normal' &&
-            (b as Bookmark & { cache?: { fail_reason?: string } }).cache?.fail_reason?.startsWith('403'),
-    )
 
     const lastLink: LinkCheckReport = {
         id: 'rpt-link-seed',
@@ -321,24 +306,15 @@ export function seed(): MockDb {
         findings: {
             checked: bookmarks.filter(b => b.status !== 'archived').length,
             dead: dead.length,
-            suspect: suspect.length,
-            normal: bookmarks.filter(b => b.status !== 'archived').length - dead.length - suspect.length,
-            results: [
-                ...dead.map(b => ({
-                    id: b.id,
-                    url: b.url_canonical,
-                    title: b.title,
-                    verdict: 'dead' as const,
-                    detail: cacheFail(b) ?? '探测失败',
-                })),
-                ...suspect.map(b => ({
-                    id: b.id,
-                    url: b.url_canonical,
-                    title: b.title,
-                    verdict: 'suspect' as const,
-                    detail: cacheFail(b) ?? '403（反爬拦截）',
-                })),
-            ],
+            suspect: 0,
+            normal: bookmarks.filter(b => b.status !== 'archived').length - dead.length,
+            results: dead.map(b => ({
+                id: b.id,
+                url: b.url_canonical,
+                title: b.title,
+                verdict: 'dead' as const,
+                detail: cacheFail(b) ?? '探测失败',
+            })),
         },
     }
     const versions: MockVersion[] = [
@@ -469,28 +445,6 @@ export function seed(): MockDb {
                 last_used_at: h(4),
             },
         ],
-        mcpPendingDeletes: [
-            {
-                id: 'mcp-del-1',
-                kind: 'bookmark',
-                target_id: 'b-6',
-                title: 'Can I Use',
-                url: 'https://caniuse.com/',
-                folder_path: ['开发工具', '前端'],
-                bookmark_count: 1,
-                created_at: h(2),
-            },
-            {
-                id: 'mcp-del-2',
-                kind: 'folder',
-                target_id: 'f-design',
-                title: '设计灵感',
-                url: null,
-                folder_path: ['设计灵感'],
-                bookmark_count: 5,
-                created_at: h(5),
-            },
-        ],
         registrationOpen: true,
         users: [
             {
@@ -525,6 +479,7 @@ export function seed(): MockDb {
         organizeCategoryCount: 8,
         organizeTaxonomy: null,
         learningEnabled: true,
+        learningModelVersion: 3,
         learningSignals: [
             {
                 id: 'ls-1',
@@ -548,6 +503,20 @@ export function seed(): MockDb {
                 source: 'web',
                 created_at: h(8),
             },
+            ...bookmarks
+                .filter(bookmark => !bookmark.is_private && bookmark.folder_id !== 'f-inbox')
+                .slice(0, 34)
+                .map((bookmark, index) => ({
+                    id: `ls-demo-${index}`,
+                    bookmark_id: bookmark.id,
+                    title: bookmark.title,
+                    from_name: null,
+                    to_name: folders.find(folder => folder.id === bookmark.folder_id)?.name ?? null,
+                    kind: 'move',
+                    weight: 1,
+                    source: 'web',
+                    created_at: h(24 + index * 4),
+                })),
         ],
         learningCandidates: [
             {
@@ -656,7 +625,7 @@ export function cacheFail(b: Bookmark): string | undefined {
 }
 
 // globalThis 单例：HMR / 路由切换不丢；数据结构变更时升版本自动重播种
-export const DB_VERSION = 7
+export const DB_VERSION = 8
 
 export const g = globalThis as typeof globalThis & { __mfMockDb?: MockDb; __mfMockDbV?: number }
 

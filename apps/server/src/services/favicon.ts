@@ -183,3 +183,19 @@ export function resetFaviconCaches(): void {
     negativeCache.clear()
     inflight.clear()
 }
+
+/** 站点图标按 host 复用；含非默认端口，小写 */
+export function faviconHostOf(url: string): string | null {
+    try {
+        const parsed = new URL(url)
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+        return parsed.host.toLowerCase() || null
+    } catch {
+        return null
+    }
+}
+
+/** 入库图标必须是 data URL；扩展上报的远程地址不算完成 */
+export function isDataFavicon(value: string | null | undefined): value is string {
+    return typeof value === 'string' && /^data:image\//i.test(value)
+}

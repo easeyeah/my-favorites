@@ -19,6 +19,11 @@ import {
     type OpsBaseUrlObserveAck,
     type OpsBaseUrlObserveRequest,
     type OpsEntitlementResponse,
+    type BillingCatalog,
+    type BillingCheckoutRequest,
+    type BillingOrderListQuery,
+    type BillingOrderListResponse,
+    type BillingOrderView,
 } from '@mf/shared'
 
 export class OpsError extends Error {
@@ -250,5 +255,55 @@ export class OpsClient {
             throw new OpsError('unsupported_protocol', '运营服务基础网址协议版本不兼容')
         }
         return res
+    }
+
+    async billingCatalog(): Promise<BillingCatalog> {
+        const res = await this.request<BillingCatalog>('GET', OPS_ENDPOINTS.billingCatalog)
+        if (res?.protocolVersion !== OPS_PROTOCOL_VERSION) {
+            throw new OpsError('unsupported_protocol', '运营服务支付目录协议版本不兼容')
+        }
+        return res
+    }
+
+    async createCheckout(input: BillingCheckoutRequest): Promise<BillingOrderView> {
+        const res = await this.request<BillingOrderView>('POST', OPS_ENDPOINTS.billingCheckout, input, { retry: true })
+        if (res?.protocolVersion !== OPS_PROTOCOL_VERSION || !res.orderId) {
+            throw new OpsError('unsupported_protocol', '运营服务下单协议版本不兼容')
+        }
+        return res
+    }
+
+    async getBillingOrder(orderId: string): Promise<BillingOrderView> {
+        const res = await this.request<BillingOrderView>('GET', OPS_ENDPOINTS.billingOrder(orderId))
+        if (res?.protocolVersion !== OPS_PROTOCOL_VERSION || res.orderId !== orderId) {
+            throw new OpsError('unsupported_protocol', '运营服务查单协议版本不兼容')
+        }
+        return res
+    }
+
+    async listUserBillingOrders(userId: string, query: BillingOrderListQuery = {}): Promise<BillingOrderListResponse> {
+        const params = new URLSearchParams()
+        if (query.status) params.set('status', query.status)
+        if (query.page) params.set('page', String(query.page))
+        if (query.pageSize) params.set('pageSize', String(query.pageSize))
+        const suffix = params.toString()
+        const path = OPS_ENDPOINTS.billingUserOrders(userId) + (suffix ? `?${suffix}` : '')
+        const res = await this.request<BillingOrderListResponse>('GET', path)
+        if (res?.protocolVersion !== OPS_PROTOCOL_VERSION || res.userId !== userId || !Array.isArray(res.orders)) {
+            throw new OpsError('unsupported_protocol', '运营服务订单列表协议版本不兼容')
+        }
+        return res
+    }
+
+    async getUserBillingOrder(userId: string, orderId: string): Promise<BillingOrderView> {
+        const res = await this.request<BillingOrderView>('GET', OPS_ENDPOINTS.billingUserOrder(userId, orderId))
+        if (res?.protocolVersion !== OPS_PROTOCOL_VERSION || res.orderId !== orderId || res.userId !== userId) {
+            throw new OpsError('unsupported_protocol', '运营服务订单详情协议版本不兼容')
+        }
+        return res
+    }
+
+    async mockPay(orderId: string, userId: string): Promise<BillingOrderView> {
+        return this.request<BillingOrderView>('POST', OPS_ENDPOINTS.billingMockPay(orderId), { userId }, { retry: true })
     }
 }

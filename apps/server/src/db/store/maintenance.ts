@@ -344,6 +344,7 @@ export const maintenanceMethods = {
                     url: b.url_canonical,
                     added_at: b.added_at,
                     isKeep: b.id === keep.id,
+                    favicon_url: b.favicon_url,
                 })),
             }
         })

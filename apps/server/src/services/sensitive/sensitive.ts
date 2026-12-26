@@ -1,3 +1,4 @@
+import { SensitiveSemanticIndex } from './sensitive-semantic'
 /**
  * 敏感内容治理内核（D123）：出网唯一闸 + 体检扫描。
  *
@@ -202,4 +203,14 @@ export function scanSensitiveAudit(
         }
     }
     return result
+}
+
+
+/** Shared model-facing samples use the same decision as direct bookmark classification. */
+export function modelFolderSamples(store: Store, perFolder: number) {
+    const gate = bookmarkGate(store, { semantic: new SensitiveSemanticIndex(store) })
+    const samples = store.folderSampleTitles(perFolder, (url, title, id) =>
+        !gate({ id, url_raw: url, url_canonical: url, title, is_private: 0 }))
+    for (const id of store.protectedFolderIds()) samples.delete(id)
+    return samples
 }

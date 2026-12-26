@@ -113,6 +113,104 @@ describe('有序版本号迁移', () => {
         expect(db.prepare(`SELECT 1 FROM folder_identity WHERE browser_folder_id = '3'`).get()).toBeUndefined()
         db.close()
     })
+
+    it('v45 去掉疑似状态：521 升为失效，其余恢复正常', () => {
+        const dir = tmpDir()
+        const db = openDb(dir)
+        db.prepare(
+            `INSERT INTO folders (id, parent_id, name, sort, source, is_system_inbox, created_at, root, rev)
+             VALUES ('f-d248', NULL, '检测', 0, 'user', 0, ?, 'bar', 0)`,
+        ).run(new Date().toISOString())
+        const now = new Date().toISOString()
+        db.prepare(
+            `INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, status, added_at, pinned, created_at, last_fail_reason, suspect_streak)
+             VALUES ('bm-403', 'f-d248', 'https://a.example/', 'https://a.example/', 'A', 'suspect', ?, 0, ?, 'HTTP 403（疑似反爬/限流/需登录，不代表失效）', 1)`,
+        ).run(now, now)
+        db.prepare(
+            `INSERT INTO bookmarks (id, folder_id, url_raw, url_canonical, title, status, added_at, pinned, created_at, last_fail_reason, suspect_streak)
+             VALUES ('bm-521', 'f-d248', 'https://b.example/', 'https://b.example/', 'B', 'suspect', ?, 0, ?, 'HTTP 521（疑似反爬/限流/需登录，不代表失效）', 1)`,
+        ).run(now, now)
+        MIGRATIONS.find(m => m.version === 45)!.up(db)
+        const a = db.prepare(`SELECT status, last_fail_reason, suspect_streak FROM bookmarks WHERE id = 'bm-403'`).get() as {
+            status: string
+            last_fail_reason: string | null
+            suspect_streak: number
+        }
+        const b = db.prepare(`SELECT status, last_fail_reason, suspect_streak FROM bookmarks WHERE id = 'bm-521'`).get() as {
+            status: string
+            last_fail_reason: string | null
+            suspect_streak: number
+        }
+        expect(a).toEqual({ status: 'normal', last_fail_reason: null, suspect_streak: 0 })
+        expect(b.status).toBe('dead')
+        expect(b.last_fail_reason).toBe('HTTP 521 源站不可用')
+        expect(b.suspect_streak).toBe(0)
+        db.close()
+    })
+
+    it('v49 为登录会话增加客户端标识', () => {
+        const dir = tmpDir()
+        const db = openDb(dir)
+        migrateWithBackup(db, dir)
+        const cols = db.prepare('PRAGMA table_info(tokens)').all() as Array<{ name: string }>
+        expect(cols.some(c => c.name === 'client_id')).toBe(true)
+        db.close()
+    })
+
+    it('v48 建立站点图标缓存表', () => {
+        const dir = tmpDir()
+        const db = openDb(dir)
+        migrateWithBackup(db, dir)
+        const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='site_favicon'`).get() as
+            | { name: string }
+            | undefined
+        expect(tables?.name).toBe('site_favicon')
+        db.close()
+    })
+
+    it('v47 增加整理过程表和任务检查点列', () => {
+        const dir = tmpDir()
+        const db = openDb(dir)
+        migrateWithBackup(db, dir)
+        const cols = db.prepare(`PRAGMA table_info(organize_task)`).all() as Array<{ name: string }>
+        expect(cols.some(c => c.name === 'checkpoint_json')).toBe(true)
+        expect(cols.some(c => c.name === 'vision_json')).toBe(true)
+        const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='organize_task_event'`).get() as
+            | { name: string }
+            | undefined
+        expect(tables?.name).toBe('organize_task_event')
+        db.close()
+    })
+
+    it('v46 放弃目录与整库待评估预览，所选重新归类保留', () => {
+        const dir = tmpDir()
+        const db = openDb(dir)
+        const now = new Date().toISOString()
+        db.prepare(
+            `INSERT INTO organize_task (id, request_id, scope, folder_id, folder_name, status, phase, created_at, preview)
+             VALUES ('t-folder', 'r1', 'folder', 'f1', '目录', 'review', 'done', ?, 1)`,
+        ).run(now)
+        db.prepare(
+            `INSERT INTO organize_task (id, request_id, scope, folder_id, folder_name, status, phase, created_at, preview)
+             VALUES ('t-lib', 'r2', 'library', '', '全部书签', 'review', 'done', ?, 1)`,
+        ).run(now)
+        db.prepare(
+            `INSERT INTO organize_task (id, request_id, scope, folder_id, folder_name, status, phase, created_at, preview)
+             VALUES ('t-sel', 'r3', 'selection', '', '所选', 'review', 'done', ?, 1)`,
+        ).run(now)
+        MIGRATIONS.find(m => m.version === 46)!.up(db)
+        const rows = db.prepare(`SELECT id, status, error FROM organize_task ORDER BY id`).all() as Array<{
+            id: string
+            status: string
+            error: string | null
+        }>
+        expect(rows).toEqual([
+            { id: 't-folder', status: 'discarded', error: 'preview_removed' },
+            { id: 't-lib', status: 'discarded', error: 'preview_removed' },
+            { id: 't-sel', status: 'review', error: null },
+        ])
+        db.close()
+    })
 })
 
 describe('备份一致性（WAL 活跃）', () => {

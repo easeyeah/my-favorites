@@ -1,6 +1,6 @@
 {
-    "name": "my-favorites 管理台",
-    "short_name": "my-favorites",
+    "name": "藏舟",
+    "short_name": "藏舟",
     "description": "集中管理个人书签与资料，支持 AI 整理、搜索与同步",
     "lang": "zh-CN",
     "start_url": "/",

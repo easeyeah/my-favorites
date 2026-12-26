@@ -1,5 +1,5 @@
 import { isMock, db, sleep, type MockCtx } from './db'
-import { mockDeploymentView } from '../mock-mode'
+import { mockCloudExpired } from '../mock-mode'
 import { ApiError } from '../api/client'
 import { mockRequest } from './router'
 
@@ -7,7 +7,7 @@ import { mockRequest } from './router'
 export async function mockRequestAsync(method: string, rawPath: string, ctx: MockCtx): Promise<unknown> {
     await sleep(140 + Math.random() * 240)
     const path = rawPath.replace(/^\/api\/v1/, '').split('?')[0] ?? ''
-    if (mockDeploymentView() === 'cloud-expired' &&
+    if (mockCloudExpired() &&
         (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || path === '/materials/scan/stream') &&
         !/^\/(auth|account|analytics|devices)\//.test(path)) {
         throw new ApiError(403, path, '演示托管已到期。你仍可查看和导出数据。')

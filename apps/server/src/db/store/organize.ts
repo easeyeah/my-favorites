@@ -48,6 +48,10 @@ const TASK_COLUMNS = new Set([
     'started_at',
     'phase_at',
     'finished_at',
+    'checkpoint_json',
+    'vision_json',
+    'structure_json',
+    'tree_fingerprint',
 ])
 
 const TASK_ITEM_COLUMNS = new Set([
@@ -698,7 +702,7 @@ export const organizeMethods = {
            AND id IN (SELECT id FROM organize_task WHERE status IN ${terminal} ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET 20)`,
             )
             .run()
-        this.db.prepare('UPDATE organize_task SET plan_json = NULL WHERE can_continue = 0').run()
+        this.db.prepare('UPDATE organize_task SET plan_json = NULL, checkpoint_json = NULL WHERE can_continue = 0').run()
         return Number(
             this.db
                 .prepare(
@@ -749,5 +753,49 @@ export const organizeMethods = {
     /** 整理任务明细版本回写（原 services 内联 UPDATE 收口） */
     setOrganizeTaskItemVersion(this: Store, itemId: string, versionId: string): void {
         this.db.prepare('UPDATE organize_task_item SET version_id = ? WHERE id = ?').run(versionId, itemId)
+    },
+
+    appendOrganizeTaskEvent(
+        this: Store,
+        taskId: string,
+        phase: string,
+        message: string,
+        bookmarkId?: string | null,
+    ): number {
+        const row = this.db
+            .prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM organize_task_event WHERE task_id = ?')
+            .get(taskId) as { seq: number }
+        const seq = (row?.seq ?? 0) + 1
+        this.db
+            .prepare(
+                'INSERT INTO organize_task_event (id, task_id, seq, phase, message, bookmark_id, created_at) VALUES (?,?,?,?,?,?,?)',
+            )
+            .run(newId(), taskId, seq, phase, message.slice(0, 240), bookmarkId ?? null, now())
+        return seq
+    },
+
+    listOrganizeTaskEvents(
+        this: Store,
+        taskId: string,
+        after = 0,
+        limit = 200,
+    ): Array<{ seq: number; phase: string; message: string; bookmark_id: string | null; created_at: string }> {
+        return this.db
+            .prepare(
+                `SELECT seq, phase, message, bookmark_id, created_at
+         FROM organize_task_event WHERE task_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+            )
+            .all(taskId, after, Math.min(500, Math.max(1, limit))) as Array<{
+            seq: number
+            phase: string
+            message: string
+            bookmark_id: string | null
+            created_at: string
+        }>
+    },
+
+    countOrganizeTaskEvents(this: Store, taskId: string): number {
+        return (this.db.prepare('SELECT COUNT(*) AS n FROM organize_task_event WHERE task_id = ?').get(taskId) as { n: number })
+            .n
     },
 }

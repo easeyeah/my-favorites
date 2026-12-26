@@ -1,5 +1,5 @@
 /** D137④：Pipeline material 域方法组（partial-class，this: Pipeline；D130 store 模式） */
-import { checkPrivacy, classifyMaterialKind, MATERIAL_ARTICLE_MIN_TEXT } from '@mf/shared'
+import { checkPrivacy, classifyMaterialKind, isSiteHomepageUrl, MATERIAL_ARTICLE_MIN_TEXT } from '@mf/shared'
 import { sha256Text } from '../../security/hash'
 import { fetchMaterialCover, saveCoverFile } from '../materials/materials'
 import { judgeContentPages, MATERIAL_JUDGE_CONFIDENCE } from '../materials/material-judge'
@@ -78,6 +78,10 @@ export const materialMethods = {
         if (this.store.getMaterialByBookmark(bookmarkId)) return { status: 'failed', reason: 'material_dismissed' }
         const cls = classifyMaterialKind(bm.url_canonical)
         if (!cls) return { status: 'failed', reason: 'invalid_url' }
+        // 网站首页是入口，显式转资料也不能入库
+        if (cls.kind === 'article' && isSiteHomepageUrl(bm.url_canonical)) {
+            return { status: 'failed', reason: 'home_entry' }
+        }
 
         if (cls.kind !== 'article') {
             await this.materialize(bookmarkId, undefined, { awaitCover: true })
@@ -247,6 +251,10 @@ export const materialMethods = {
                 if (!report({ ...base, status: made ? 'created' : 'not_content' })) break
                 continue
             }
+            if (isSiteHomepageUrl(bm.url_canonical)) {
+                if (!report({ ...base, status: 'not_content', reason: 'home_entry' })) break
+                continue
+            }
             // article：已有全文（扩展就地捕获）则跳过抓取，否则服务端补抓
             const cache = this.store.getCache(bm.id)
             let text = typeof cache?.l2_text === 'string' ? cache.l2_text : ''
@@ -349,6 +357,10 @@ export const materialMethods = {
             const it = items[idx]!
             const base = { id: it.id, title: it.title, url: it.url }
             const verdict = verdicts[idx]
+            if (isSiteHomepageUrl(it.url)) {
+                if (!report({ ...base, status: 'not_content', reason: 'home_entry' })) return
+                continue
+            }
             if (!verdict) {
                 // 未判定：不落判定缓存，下轮扫描/整理会重新问模型
                 if (!report({ ...base, status: 'not_content', reason: 'model_output_incomplete' })) return

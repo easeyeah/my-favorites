@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { isLlmContentModeration, LlmClient, LlmUnavailableError, parseUsageBlock } from './llm-client'
+import { isLlmContentModeration, LlmClient, LlmUnavailableError, llmFromEnv, parseUsageBlock } from './llm-client'
 import http from 'node:http'
 
-// 本地起一个最小 mock（与 docker/llm-mock.mjs 契约一致），测客户端而非网络
+// 本地起一个最小 HTTP 桩，测客户端而非网络
 let server: http.Server
 const PORT = 18099
 
@@ -207,5 +207,21 @@ describe('LlmClient', () => {
     it('不可达端点 → LlmUnavailableError（不裸抛 fetch 错误）', async () => {
         const bad = new LlmClient({ baseUrl: 'http://localhost:1/v1', apiKey: null, model: 'x' })
         await expect(bad.chat([{ role: 'user', content: 'hi' }])).rejects.toThrow(LlmUnavailableError)
+    })
+})
+
+describe('llmFromEnv', () => {
+    it('地址或模型名缺一则返回 null', () => {
+        expect(llmFromEnv({})).toBeNull()
+        expect(llmFromEnv({ LLM_BASE_URL: 'http://127.0.0.1:11434/v1' })).toBeNull()
+        expect(llmFromEnv({ LLM_MODEL: 'qwen2.5:7b' })).toBeNull()
+    })
+
+    it('地址和模型名齐全时创建客户端', () => {
+        const client = llmFromEnv({
+            LLM_BASE_URL: 'http://127.0.0.1:11434/v1',
+            LLM_MODEL: 'qwen2.5:7b',
+        })
+        expect(client).toBeInstanceOf(LlmClient)
     })
 })

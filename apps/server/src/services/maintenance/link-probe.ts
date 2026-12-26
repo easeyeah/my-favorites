@@ -1,13 +1,13 @@
 /**
- * 死链探测内核（F5 维护的判定层）：单跳探测 → 三级判定 → 单条书签落库。
+ * 死链探测内核（F5 维护的判定层）：单跳探测 → 确认判定 → 单条书签落库。
  *
- * 判定策略（保守，D3）：normal（HEAD/GET 2xx-3xx）/ suspect（401/403/429/5xx/超时——仅标注）
- * / dead（DNS 失败、连接拒绝、404/410）。
+ * 判定策略（D248）：只给出确认结果。
+ * normal = 未能确认打不开（含 2xx–3xx，以及 403 / 超时 / 登录墙等不确定结果）；
+ * dead = 404/410、确定性 DNS 失败、连接拒绝、HTTP 521 源站不可用。
+ * 不再写入 suspect：服务端一次探测回答不了「用户浏览器能否打开」。
  * DEV-04（2026-11-18）：探测走统一 guardedFetch（IP 校验 + 连接固定 + 每跳重新校验 +
  * 超时预算），不再用原生 fetch 自动跟随重定向绕过网络守卫。
- * 判定策略（DEV-20 预备）：DNS 暂态/超时 → suspect 而非 dead（避免网络抖动批量判死）；
- * D134：确定性 NXDOMAIN（ENOTFOUND）→ dead——域名过期是最常见死因，此前被守卫折叠
- * dns_forbidden → suspect「网络策略拦截」永不判死且文案误导；暂态（EAI_AGAIN 等）仍保守 suspect。
+ * D134：确定性 NXDOMAIN（ENOTFOUND）→ dead；暂态（EAI_AGAIN 等）不判死。
  * 隐私域书签不自动探测（探测行为本身会向第三方暴露该域名在册）。
  *
  * 消费方：MaintenanceService（调度涓流）与 LinkCheckTaskService（管理台后台任务）
@@ -28,7 +28,7 @@ export interface LinkCheckResult {
     url: string
     /** 书签标题（报告快照：书签删除后仍可见当时标题） */
     title?: string
-    verdict: 'normal' | 'suspect' | 'dead'
+    verdict: 'normal' | 'dead'
     detail: string
     /** 原型 14 报告明细：📸 有快照 → 直接回看入口（失效≠丢失） */
     hasSnapshot?: boolean
@@ -78,18 +78,52 @@ async function probe(
     }
 }
 
+/** Cloudflare 源站不可用。与 404 一样能确认页面当前打不开（D248）。 */
+export const LINK_CHECK_ORIGIN_DOWN_STATUS = 521
+/** 站点明确不接受 HEAD 后，同一主机在此时长内直接 GET，避免每条都先打一次无效 HEAD。 */
+export const LINK_CHECK_HEAD_SKIP_TTL_MS = 6 * 60 * 60 * 1000
+const HEAD_UNSUPPORTED_STATUS = new Set([403, 405, 501])
+const headSkipUntil = new Map<string, number>()
+
+function hostKey(url: string): string {
+    try {
+        return new URL(url).host.toLowerCase()
+    } catch {
+        return url
+    }
+}
+
+function shouldSkipHead(url: string): boolean {
+    const until = headSkipUntil.get(hostKey(url))
+    return until !== undefined && until > Date.now()
+}
+
+function rememberHeadUnsupported(url: string): void {
+    headSkipUntil.set(hostKey(url), Date.now() + LINK_CHECK_HEAD_SKIP_TTL_MS)
+}
+
+/** 测试用：清空 HEAD 跳过缓存，避免用例互相污染。 */
+export function resetLinkProbeCache(): void {
+    headSkipUntil.clear()
+}
+
 /**
- * 三级判定：HEAD 先行，异常才 GET 复验（省 80% 请求成本，技术方案 §6 F5.1）。
- * 返回 verdict + detail（为什么打不开：HTTP 状态 / DNS / 连接 / 超时 / 网络策略拦截）。
- * DEV-20 保守判定：DNS 暂态与超时归 suspect（不批量判死）；404/410 才判 dead。
+ * 确认判定：HEAD 先行，异常才 GET 复验（省 80% 请求成本，技术方案 §6 F5.1）。
+ * 只返回 normal / dead。403、超时、内网拦截等不确定结果记为 normal，不进入失效列表。
+ * 同一主机若已确认不接受 HEAD，后续条目直接 GET。
  */
 export async function checkLink(
     url: string,
     guardConfig: FetchGuardConfig = fetchGuardConfigFromEnv(),
 ): Promise<{ verdict: LinkCheckResult['verdict']; detail: string }> {
-    const head = await probe(url, 'HEAD', guardConfig)
-    if (head.kind === 'http' && head.status >= 200 && head.status < 400) {
-        return { verdict: 'normal', detail: `HTTP ${head.status}` }
+    if (!shouldSkipHead(url)) {
+        const head = await probe(url, 'HEAD', guardConfig)
+        if (head.kind === 'http' && head.status >= 200 && head.status < 400) {
+            return { verdict: 'normal', detail: `HTTP ${head.status}` }
+        }
+        if (head.kind === 'http' && HEAD_UNSUPPORTED_STATUS.has(head.status)) {
+            rememberHeadUnsupported(url)
+        }
     }
 
     const get = await probe(url, 'GET', guardConfig)
@@ -97,18 +131,12 @@ export async function checkLink(
         if (get.status >= 200 && get.status < 400) return { verdict: 'normal', detail: `HTTP ${get.status}` }
         if (get.status === 404 || get.status === 410)
             return { verdict: 'dead', detail: `HTTP ${get.status} 页面不存在` }
-        return { verdict: 'suspect', detail: `HTTP ${get.status}（疑似反爬/限流/需登录，不代表失效）` }
-    }
-    if (get.kind === 'blocked') {
-        // 目标命中内网禁段等网络策略：不判死（探测被拒 ≠ 页面失效），标 suspect 留人工确认
-        return { verdict: 'suspect', detail: '网络策略拦截（内网/保留地址，无法自动探测）' }
-    }
-    if (get.kind === 'dns_transient') {
-        // D134：DNS 暂态故障（EAI_AGAIN 等）——DEV-20 保守口径，不判死，下轮复检
-        return { verdict: 'suspect', detail: 'DNS 解析暂态故障，保守不判死（下轮复检）' }
+        if (get.status === LINK_CHECK_ORIGIN_DOWN_STATUS)
+            return { verdict: 'dead', detail: `HTTP ${LINK_CHECK_ORIGIN_DOWN_STATUS} 源站不可用` }
+        return { verdict: 'normal', detail: `HTTP ${get.status}` }
     }
     if (get.kind === 'unreachable') return { verdict: 'dead', detail: 'DNS 解析失败（域名不存在）或连接被拒' }
-    return { verdict: 'suspect', detail: '超时（8s 无响应，可能被墙或限流）' }
+    return { verdict: 'normal', detail: get.kind === 'blocked' ? '网络策略拦截，未能确认' : '未能确认页面是否可打开' }
 }
 
 export interface LinkCheckProgressItem {
@@ -138,7 +166,7 @@ export async function probeBookmark(
     const rules = store.privacyRules()
     // 隐私红线：隐私域书签不自动探测（探测即向第三方发送"该域名在册"信号）。
     // 例外：部署显式 allowlist 且目标为字面内网 IP（如自建 NAS 服务）时放行——
-    // 网络层守卫仍逐跳校验；域名主机不预放行（由守卫的 GuardError 归 suspect）。
+            // 网络层守卫仍逐跳校验；域名主机不预放行（守卫拒绝时不判死）。
     const privacy = checkPrivacy('server_fetch', bm.url_raw, rules, {
         isPrivateBookmark: bm.is_private === 1,
     })
@@ -157,7 +185,7 @@ export async function probeBookmark(
             id: bm.id,
             url: bm.url_raw,
             title: bm.title,
-            verdict: 'suspect',
+            verdict: 'normal',
             detail,
             hasSnapshot: store.hasSnapshot(bm.id),
             folderName: store.getFolder(bm.folder_id)?.name ?? null,
@@ -166,24 +194,15 @@ export async function probeBookmark(
         }
     }
     const { verdict, detail } = await checkLink(bm.url_raw, guardConfig)
-    // 原型 14：疑似失效连续周期（连续 2 周期 → 确认候选）+ 可解释失败原因落库 + 复活检测
-    let streak = bm.suspect_streak ?? 0
     let finalDetail = detail
-    if (verdict === 'suspect') {
-        streak += 1
-        if (streak >= 2) finalDetail = `${detail} · 连续 ${streak} 个周期拦截（确认候选，持续观察）`
-    }
     if (verdict === 'normal' && bm.status === 'dead') {
         finalDetail = `${detail} · 复活检测：原页已恢复`
     }
     store.updateBookmark(bm.id, {
         status: verdict,
         last_checked_at: new Date().toISOString(),
-        ...(verdict === 'suspect'
-            ? { suspect_streak: streak, last_fail_reason: detail }
-            : verdict === 'dead'
-              ? { suspect_streak: 0, last_fail_reason: detail }
-              : { suspect_streak: 0, last_fail_reason: null }),
+        suspect_streak: 0,
+        last_fail_reason: verdict === 'dead' ? detail : null,
     })
     return {
         id: bm.id,

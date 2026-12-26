@@ -79,7 +79,7 @@ function readDurable(url: string): { hit: boolean; value: string | null } {
 function writeDurable(url: string, value: string | null): void {
     const host = hostOf(url)
     if (!host) return
-    if (value != null && value.length > MAX_DURABLE_VALUE_CHARS) return
+    if (value != null && (!/^data:image\//i.test(value) || value.length > MAX_DURABLE_VALUE_CHARS)) return
     const map = prune(readStore())
     map[host] = { v: value, at: Date.now() }
     writeStore(map)
@@ -89,12 +89,12 @@ function writeDurable(url: string, value: string | null): void {
 export function peekCachedSiteIcon(url: string | undefined | null): string | null {
     if (!url) return null
     const d = readDurable(url)
-    return d.hit && d.value ? d.value : null
+    return d.hit && d.value && /^data:image\//i.test(d.value) ? d.value : null
 }
 
 /** 列表已带回 favicon_url 时写入本机，刷新后同 host 秒开 */
 export function rememberSiteIcon(url: string | undefined | null, faviconUrl: string | null | undefined): void {
-    if (!url || !faviconUrl) return
+    if (!url || !faviconUrl || !/^data:image\//i.test(faviconUrl)) return
     memory.set(url, Promise.resolve(faviconUrl))
     writeDurable(url, faviconUrl)
 }
@@ -131,7 +131,7 @@ export function resolveSiteIcon(url: string): Promise<string | null> {
     if (p) return p
 
     const durable = readDurable(url)
-    if (durable.hit) {
+    if (durable.hit && (durable.value == null || /^data:image\//i.test(durable.value))) {
         p = Promise.resolve(durable.value)
         memory.set(url, p)
         // 本机正缓存命中：后台暖服务端入库，不占并发闸、不挡 UI
@@ -149,8 +149,9 @@ export function resolveSiteIcon(url: string): Promise<string | null> {
             ),
         )
         .then(r => {
-            writeDurable(url, r.favicon_url)
-            return r.favicon_url
+            const icon = r.favicon_url && /^data:image\//i.test(r.favicon_url) ? r.favicon_url : null
+            writeDurable(url, icon)
+            return icon
         })
         .catch(() => {
             writeDurable(url, null)

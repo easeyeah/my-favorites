@@ -1,6 +1,6 @@
 import type { Bookmark, MaterialDetail, MaterialRow } from '../../api'
 import { type MockMaterial, type DemoBookmark, db, now, type MockCtx } from '../db'
-import { privateVisibleIn, subtreeIds } from '../helpers'
+import { privateVisibleIn } from '../helpers'
 
     // ---------- D61 资料库 ----------
 const materialRow = (m: MockMaterial, detail: boolean): MaterialRow | MaterialDetail | null => {
@@ -178,35 +178,6 @@ export function handleMaterials(method: string, path: string, seg: string[], ctx
 
     if (method === 'POST' && seg[0] === 'materials' && seg[2] === 'reformat') {
         return db.materials.some(m => m.id === seg[1]) ? { state: 'clean' } : { error: 'not_found' }
-    }
-
-    // D240：MCP 待确认删除（演示态与真实端同契约）
-    if (method === 'GET' && path === '/mcp/pending-deletes') {
-        return { items: db.mcpPendingDeletes, total: db.mcpPendingDeletes.length }
-    }
-    if (method === 'POST' && seg[0] === 'mcp' && seg[1] === 'pending-deletes' && seg.length === 4) {
-        const item = db.mcpPendingDeletes.find(x => x.id === seg[2])
-        if (!item) return { error: 'not_found', hint: '待确认删除不存在或已处理。' }
-        if (seg[3] === 'dismiss') {
-            db.mcpPendingDeletes = db.mcpPendingDeletes.filter(x => x.id !== item.id)
-            return { ok: true }
-        }
-        if (seg[3] === 'confirm') {
-            if (item.kind === 'bookmark') {
-                const bm = db.bookmarks.find(b => b.id === item.target_id)
-                if (bm?.is_private === 1) return { error: 'private_bookmark', hint: '私密书签不能通过 MCP 删除。' }
-                db.bookmarks = db.bookmarks.filter(b => b.id !== item.target_id)
-            } else {
-                const ids = subtreeIds(item.target_id)
-                if (db.bookmarks.some(b => ids.has(b.folder_id) && b.is_private === 1)) {
-                    return { error: 'private_bookmark', hint: '目录内含私密书签，不能通过 MCP 删除。' }
-                }
-                db.folders = db.folders.filter(f => !ids.has(f.id))
-                db.bookmarks = db.bookmarks.filter(b => !ids.has(b.folder_id))
-            }
-            db.mcpPendingDeletes = db.mcpPendingDeletes.filter(x => x.id !== item.id)
-            return { ok: true, deleted: item }
-        }
     }
 
     if (method === 'POST' && seg[0] === 'materials' && seg.length === 3 && seg[2] === 'recapture') {

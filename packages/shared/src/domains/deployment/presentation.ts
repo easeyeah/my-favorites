@@ -9,7 +9,7 @@ export const DEPLOYMENT_PRESENTATION = {
     cloud: {
         label: '官方云',
         hosting: '书签和快照由官方云托管。',
-        models: '官方模型使用云端 AI 点数。自备模型按供应商规则计费。',
+        models: 'Pro 且托管有效期内可使用官方模型。也可配置自备模型。',
     },
 } as const satisfies Record<DeploymentKind, { label: string; hosting: string; models: string }>
 

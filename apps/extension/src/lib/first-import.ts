@@ -7,6 +7,7 @@ import type { FirstImportPreview, FirstImportStatus } from '@mf/shared'
 import { importItems, INGEST_BATCH, newImportKey, type ImportStat } from './ingest'
 import { flattenBookmarkTree, type BookmarkImportItem, type TreeNode } from './import'
 import { markOnboardingComplete } from './onboarding'
+import { ensureDefaultFavoritesSync, stopSyncEngine } from './sync'
 
 export const FIRST_IMPORT_KEY = 'mfFirstImport'
 
@@ -89,6 +90,8 @@ export async function startFirstImport(): Promise<FirstImportStatus> {
     const previous = await readStatus()
     const key = previous.key && previous.phase !== 'done' ? previous.key : newImportKey('first')
     try {
+        // 连接后默认同步可能已经开始对齐；导入必须先停引擎，避免半导入时改浏览器树。
+        await stopSyncEngine()
         await writeStatus(fromStat('reading', null, { key }))
         const items = await readTreeItems()
         if (items.length === 0) {
@@ -124,5 +127,6 @@ export async function startFirstImport(): Promise<FirstImportStatus> {
         })
     } finally {
         running = false
+        void ensureDefaultFavoritesSync().catch(() => undefined)
     }
 }

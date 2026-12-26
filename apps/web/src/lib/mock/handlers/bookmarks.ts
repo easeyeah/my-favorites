@@ -1,6 +1,6 @@
 import { filterItemsByRootScope, parseNetscapeBookmarks } from '@mf/shared'
 import type { Bookmark } from '../../api'
-import { type DemoBookmark, cacheFail, g, db, nid, now, type MockCtx } from '../db'
+import { type DemoBookmark, g, db, nid, now, type MockCtx } from '../db'
 import { buildLinkReport, suggestFolder, privateVisibleIn, subtreeIds } from '../helpers'
 
 export function handleBookmarks(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
@@ -20,9 +20,7 @@ interface BookmarkDetailLike {
         // D43 边界与服务端一致：默认过滤私密，X-MF-Private 为已鉴权管理面的显式显示开关
         if (!privateVisibleIn(ctx)) list = list.filter(b => b.is_private !== 1)
         const invalidScope = status === 'invalid' || status === 'suspect'
-        const suspectRow = (b: Bookmark) =>
-            b.status === 'suspect' || (b.status === 'normal' && Boolean(cacheFail(b)?.startsWith('403')))
-        // G：普通列表 folderId = 直属书签。D246：失效 / 疑似与检测同为子树。
+        // G：普通列表 folderId = 直属书签。D246：失效与检测同为子树。
         if (folderId) {
             if (invalidScope) {
                 const ids = subtreeIds(folderId)
@@ -32,10 +30,9 @@ interface BookmarkDetailLike {
             }
         }
         if (status === 'invalid') {
-            // D108：「失效」页合并视图——确认失效在前、疑似在后（与服务端 status=invalid 同序，可翻页）
-            list = [...list.filter(b => b.status === 'dead'), ...list.filter(suspectRow)]
+            list = list.filter(b => b.status === 'dead')
         } else if (status === 'suspect') {
-            list = list.filter(suspectRow)
+            list = []
         } else if (status) {
             list = list.filter(b => b.status === status)
         }

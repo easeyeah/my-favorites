@@ -146,8 +146,10 @@ for (const { kind, syncEnabled } of [
             await web.goto(`${AUTH_BASE}/#materials`)
             const row = web.locator('li').filter({ hasText: title })
             await expect(row).toHaveCount(1)
+            await row.hover()
             await expect(row.getByRole('button', { name: /恢复为书签/ })).toBeVisible()
             await row.getByRole('button', { name: /恢复为书签/ }).click()
+            await row.hover()
             await expect(row.getByTitle('移出资料库（书签保留）')).toBeVisible()
             if (syncEnabled) {
                 await expect.poll(() => browserNodes(page, url), { timeout: 30_000 }).toHaveLength(1)

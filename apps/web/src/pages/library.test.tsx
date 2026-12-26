@@ -187,8 +187,8 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
         // 可见文字（桌面树底 + 移动端 chips 各一份，md:hidden 仅 CSS 隐藏 DOM 同在）
         const direct = screen.getAllByRole('button', { name: '直接整理全部书签' })
         expect(direct.length).toBeGreaterThanOrEqual(2)
-        const preview = screen.getAllByRole('button', { name: '预览整理方案' })
-        expect(preview.length).toBeGreaterThanOrEqual(2)
+        expect(screen.queryByRole('button', { name: '预览整理方案' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: '预览整理' })).not.toBeInTheDocument()
         // 旧文案不再存在（禁止 title 代替可见文字：title 归 title，name 归 name）
         expect(screen.queryByRole('button', { name: '整理全部书签' })).not.toBeInTheDocument()
         expect(screen.queryByRole('button', { name: '预览整理全部书签' })).not.toBeInTheDocument()
@@ -196,7 +196,6 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
         expect(direct[0]!.title).toContain('整理记录里可整次撤销')
         expect(direct[0]!.title).toContain('版本历史可撤销单个批次')
         expect(direct[0]!.title).not.toContain('版本历史整次撤销')
-        expect(preview[0]!.title).toContain('整理记录里可整次撤销')
         // 移动端入口补齐：整理记录（桌面树底 OrganizeTaskEntry + 移动端 chip ≥2）
         const records = screen.getAllByRole('button', { name: '整理记录' })
         expect(records.length).toBeGreaterThanOrEqual(2)
@@ -264,7 +263,7 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
         renderLibrary()
         await waitFor(() => expect(screen.getByText('全部书签 · 38 条')).toBeInTheDocument(), { timeout: 5000 })
         expect(screen.getByRole('button', { name: '重新归类全部书签' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: '预览整理' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: '预览整理' })).not.toBeInTheDocument()
 
         fireEvent.click(screen.getAllByRole('checkbox', { name: '选择' })[0]!)
         expect(screen.getByRole('button', { name: 'AI 重新归类' })).toBeInTheDocument()
@@ -277,6 +276,24 @@ describe('Library 整页（mock 后端，拆分回归网）', () => {
         })
         expect(screen.queryByRole('button', { name: '预览重新归类' })).not.toBeInTheDocument()
         fireEvent.click(screen.getByTitle('收起'))
+    })
+
+    it('D259：展开详情后操作按钮同一套小号描边样式', async () => {
+        renderLibrary()
+        await waitFor(() => expect(screen.getByText('全部书签 · 38 条')).toBeInTheDocument(), { timeout: 5000 })
+        fireEvent.click(screen.getAllByText('rust-lang.org')[0]!)
+        const actions = await waitFor(() => {
+            const row = document.querySelector('[data-detail-actions]')
+            expect(row).toBeTruthy()
+            return row as HTMLElement
+        })
+        for (const name of ['编辑', '转资料', 'AI 重新归类', '移动', '归档', '设为私密']) {
+            const btn = screen.getByRole('button', { name })
+            expect(actions.contains(btn)).toBe(true)
+            expect(btn.className).toMatch(/h-7/)
+            expect(btn.className).toMatch(/border/)
+        }
+        expect([...actions.querySelectorAll('button')].some(btn => /删除/.test(btn.textContent ?? ''))).toBe(false)
     })
 
     it('多选出现批量条（D74），取消恢复 chips', async () => {
@@ -541,7 +558,7 @@ describe('查询与操作范围一致性', () => {
         click('隐藏私密书签')
         await screen.findByText('「面馆」的搜索结果 · 0 条')
         expect(screen.queryByText('已选 1 条')).toBeNull()
-        for (const name of ['归档', '删除', '移动到…']) expect(screen.queryByRole('button', { name })).toBeNull()
+        for (const name of ['归档', '删除', '移动']) expect(screen.queryByRole('button', { name })).toBeNull()
         submit('React')
         await screen.findByText('React 官方文档')
         pick()
@@ -627,6 +644,25 @@ describe('查询与操作范围一致性', () => {
         click('归档')
         await waitFor(() => expect(screen.queryByText('已选 2 条')).toBeNull(), { timeout: 4000 })
         expect(db.bookmarks.map(row => row.status)).toEqual(before)
+    })
+
+    it('失效检测进行中切到全部，失效 chip 仍显示检测中', async () => {
+        renderLibrary()
+        await waitFor(() => expect(screen.getByText(/共 38 条/)).toBeInTheDocument(), { timeout: 5000 })
+        fireEvent.click(screen.getAllByRole('button', { name: '失效' })[0]!)
+        await waitFor(() => expect(screen.getByRole('button', { name: '检测全部书签' })).toBeInTheDocument(), {
+            timeout: 5000,
+        })
+        fireEvent.click(screen.getByRole('button', { name: '检测全部书签' }))
+        await waitFor(() => expect(screen.getByRole('button', { name: /检测中/ })).toBeInTheDocument(), { timeout: 5000 })
+        fireEvent.click(screen.getAllByRole('button', { name: '全部' })[0]!)
+        await waitFor(() => {
+            const chip = screen.getAllByRole('button', { name: '失效' })[0]!
+            expect(chip.querySelector('.animate-spin')).not.toBeNull()
+        })
+        fireEvent.click(screen.getAllByRole('button', { name: '失效' })[0]!)
+        const stop = await screen.findByRole('button', { name: '停止检测' }, { timeout: 5000 })
+        fireEvent.click(stop)
     })
 
 })

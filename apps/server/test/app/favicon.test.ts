@@ -139,6 +139,41 @@ describe('GET /api/v1/favicon 端点', () => {
         site.close()
     })
 
+    it('同一站点只抓一次，并回填同站其他书签', async () => {
+        let icoServed = 0
+        const site = http.createServer((req, res) => {
+            const p = new URL(req.url ?? '/', 'http://x').pathname
+            if (p === '/favicon.ico') {
+                icoServed++
+                res.writeHead(200, { 'content-type': 'image/x-icon' })
+                res.end(ICO)
+            } else {
+                res.writeHead(404)
+                res.end(HTML)
+            }
+        })
+        const port = await listen(site)
+        env = makeEnv()
+        const firstUrl = `http://127.0.0.1:${port}/one`
+        const secondUrl = `http://127.0.0.1:${port}/two`
+        const folderId = env.store.ensurePath(['开发']).id
+        env.store.createBookmark({ folderId, urlRaw: firstUrl, urlCanonical: firstUrl, title: '一' })
+        env.store.createBookmark({ folderId, urlRaw: secondUrl, urlCanonical: secondUrl, title: '二' })
+
+        const first = (await (await env.app.request(`/api/v1/favicon?url=${encodeURIComponent(firstUrl)}`)).json()) as {
+            favicon_url: string
+        }
+        expect(first.favicon_url).toMatch(/^data:image\/x-icon;base64,/)
+        expect(env.store.findByCanonical(secondUrl)?.favicon_url).toBe(first.favicon_url)
+        const hitsAfterFirst = icoServed
+        const second = (await (await env.app.request(`/api/v1/favicon?url=${encodeURIComponent(secondUrl)}`)).json()) as {
+            favicon_url: string
+        }
+        expect(second.favicon_url).toBe(first.favicon_url)
+        expect(icoServed).toBe(hitsAfterFirst)
+        site.close()
+    })
+
     it('隐私红线：隐私域不发起取图；非法 url 400；私密书签拒绝', async () => {
         env = makeEnv()
         const res = await env.app.request(`/api/v1/favicon?url=${encodeURIComponent('https://www.icloud.com/mail')}`)
@@ -163,5 +198,38 @@ describe('GET /api/v1/favicon 端点', () => {
         }
         expect(priv.favicon_url).toBeNull()
         expect(priv.reason).toBe('privacy_private_bookmark')
+    })
+
+    it('扩展上报的远程图标地址视为未完成，改抓原始图标入库', async () => {
+        let icoServed = 0
+        const site = http.createServer((req, res) => {
+            const p = new URL(req.url ?? '/', 'http://x').pathname
+            if (p === '/favicon.ico') {
+                icoServed++
+                res.writeHead(200, { 'content-type': 'image/x-icon' })
+                res.end(ICO)
+            } else {
+                res.writeHead(404)
+                res.end(HTML)
+            }
+        })
+        const port = await listen(site)
+        env = makeEnv()
+        const url = `http://127.0.0.1:${port}/remote`
+        const bm = env.store.createBookmark({
+            folderId: env.store.ensurePath(['开发']).id,
+            urlRaw: url,
+            urlCanonical: url,
+            title: '远程图标',
+        })
+        env.store.updateBookmark(bm.id, { favicon_url: `http://127.0.0.1:${port}/favicon.ico` })
+
+        const body = (await (await env.app.request(`/api/v1/favicon?url=${encodeURIComponent(url)}`)).json()) as {
+            favicon_url: string
+        }
+        expect(body.favicon_url).toMatch(/^data:image\/x-icon;base64,/)
+        expect(env.store.findByCanonical(url)?.favicon_url).toBe(body.favicon_url)
+        expect(icoServed).toBe(1)
+        site.close()
     })
 })

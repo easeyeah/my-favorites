@@ -1,6 +1,6 @@
 /**
  * 导航站管理（navsite 模块，单站点心智）：
- * 顶部站点状态条和双栏设置。各栏目共用一份草稿。
+ * 有站点时顶部状态条，页头之后直接进入双栏设置。各栏目共用一份草稿。
  * 全页一个保存按钮：公开范围变了（或站点未发布）走发布，否则走配置更新——不重新发布，
  * 已通过密码进入的访客凭证不失效。无改动时按钮置灰显示「已保存」。
  * 公开页仅元数据 + 摘要，快照内容永不可见（红线④）；不点发布不公开。
@@ -415,12 +415,6 @@ export function NavSites() {
                     )}
                 </div>
             )}
-            {ready && !site && (
-                <p className="text-muted-foreground mb-3 text-xs">
-                    还没有发布站点——默认公开全部目录（私密内容除外），点「发布导航站」；只想公开部分目录，在「内容」里把公开范围切到「指定目录」。
-                </p>
-            )}
-
             <div className="settings-layout">
                 <aside>
                     <nav aria-label="导航站设置分类" className="settings-nav">
@@ -463,6 +457,7 @@ export function NavSites() {
                         onPreview={() => void openPreview()}
                         previewBusy={previewBusy}
                         noScopeHint={noScopeHint}
+                        unpublishedHint={ready && !site ? '尚未发布' : null}
                     />
                 </section>
             </div>

@@ -17,14 +17,15 @@ import { fetchGuardConfigFromEnv, type FetchGuardConfig } from '../../security/f
 import { probeBookmark, type LinkCheckResult } from './link-probe'
 
 /**
- * 常数即决策（D102）：
- * - 并发 3：探测类出站的进程级闸（D62 限流三件套；favicon 闸 ≤2、资料抓取 ≤1 同族——
- *   探测只取状态码不读正文，占连接时间短，3 路不饿死数据请求）。
+ * 常数即决策（D102 / D257）：
+ * - 并发 6：探测只取状态码、占连接短；比旧值 3 更快跑完全库，仍低于资料抓取那种读正文的压力。
+ * - 同域并发 2：同一站点不被 6 路同时打满，其它域名可以继续往前走。
  * - 批 25：每轮从库里取待检的批量；批间让出事件循环，UI 请求不被长循环挤占。
  * - 礼貌间隔 150ms：批间全局节流（对目标站点的礼貌限速由单条 300ms 调度涓流保留，
  *   后台任务以并发闸为主）。
  */
-export const LINK_CHECK_CONCURRENCY = 3
+export const LINK_CHECK_CONCURRENCY = 6
+export const LINK_CHECK_HOST_CONCURRENCY = 2
 export const LINK_CHECK_BATCH_SIZE = 25
 export const LINK_CHECK_POLITE_DELAY_MS = 150
 /** 进度明细环上限（与 web 进度列表展示条数一致） */
@@ -34,7 +35,7 @@ export const LINK_CHECK_RECENT_LIMIT = 8
 export interface LinkCheckRecentItem {
     title: string
     host: string
-    verdict: 'normal' | 'suspect' | 'dead'
+    verdict: 'normal' | 'dead'
     detail: string
 }
 
@@ -202,31 +203,57 @@ export class LinkCheckTaskService {
         }
     }
 
-    /** 批内并发闸（≤LINK_CHECK_CONCURRENCY 路）；逐条回填任务计数（进度真相随时可查） */
+    /** 批内并发闸（全局 ≤6、同域 ≤2）；逐条回填任务计数（进度真相随时可查） */
     private async processBatch(
         runner: Runner,
         task: LinkCheckTaskRow,
         batch: BookmarkRow[],
         results: LinkCheckResult[],
     ): Promise<void> {
-        let idx = 0
+        const claimed = batch.map(() => false)
+        const inflightHost = new Map<string, number>()
+        const hostOf = (bm: BookmarkRow): string => {
+            try {
+                return new URL(bm.url_raw).host.toLowerCase()
+            } catch {
+                return bm.id
+            }
+        }
+        const claimNext = (): BookmarkRow | null => {
+            for (let i = 0; i < batch.length; i++) {
+                if (claimed[i]) continue
+                const bm = batch[i]!
+                const host = hostOf(bm)
+                if ((inflightHost.get(host) ?? 0) >= LINK_CHECK_HOST_CONCURRENCY) continue
+                claimed[i] = true
+                inflightHost.set(host, (inflightHost.get(host) ?? 0) + 1)
+                return bm
+            }
+            return null
+        }
         const workers = Array.from({ length: Math.min(LINK_CHECK_CONCURRENCY, batch.length) }, async () => {
-            while (idx < batch.length && !runner.stopRequested) {
-                const bm = batch[idx++]!
-                const res = await probeBookmark(this.store, bm, this.guardConfig)
-                results.push(res)
-                this.pushRecent(bm, res)
-                if (res.skipped) {
-                    this.store.updateLinkTask(task.id, { checked: 1, skipped: 1 })
-                } else {
-                    this.store.updateLinkTask(task.id, {
-                        checked: 1,
-                        ...(res.verdict === 'dead'
-                            ? { dead: 1 }
-                            : res.verdict === 'suspect'
-                              ? { suspect: 1 }
-                              : { normal: 1 }),
-                    })
+            while (!runner.stopRequested) {
+                const bm = claimNext()
+                if (!bm) {
+                    if (claimed.every(Boolean)) return
+                    await new Promise(r => setTimeout(r, 25))
+                    continue
+                }
+                const host = hostOf(bm)
+                try {
+                    const res = await probeBookmark(this.store, bm, this.guardConfig)
+                    results.push(res)
+                    this.pushRecent(bm, res)
+                    if (res.skipped) {
+                        this.store.updateLinkTask(task.id, { checked: 1, skipped: 1 })
+                    } else {
+                        this.store.updateLinkTask(task.id, {
+                            checked: 1,
+                            ...(res.verdict === 'dead' ? { dead: 1 } : { normal: 1 }),
+                        })
+                    }
+                } finally {
+                    inflightHost.set(host, Math.max(0, (inflightHost.get(host) ?? 1) - 1))
                 }
             }
         })
@@ -262,7 +289,7 @@ export class LinkCheckTaskService {
             return {
                 title: bm.title,
                 host,
-                verdict: skippedByPrivacy ? 'suspect' : (bm.status as LinkCheckRecentItem['verdict']),
+                verdict: bm.status === 'dead' ? 'dead' : 'normal',
                 detail: skippedByPrivacy ? reason : reason || '正常',
             }
         })
@@ -281,12 +308,12 @@ export class LinkCheckTaskService {
             this.runners.delete(uid)
             if (!task || (task.status !== 'running' && task.status !== 'stopping')) return
             // 报告计数以任务行计数为准（重启续跑后内存 results 只有后半程）；
-            // 隐私拦截条目沿用旧报告口径计入 suspect（results 明细带「隐私策略拦截」可解释理由）；
+            // D248 起不再把隐私跳过计入 suspect；suspect 字段保留为 0 以兼容旧客户端。
             // deadWithSnapshot/明细只在内存已知范围内（报告为快照工件，接受此近似）
             const reportId = this.store.saveReport('link_check', {
                 checked: Math.max(task.checked, results.length),
                 dead: task.dead,
-                suspect: task.suspect + task.skipped,
+                suspect: 0,
                 normal: task.normal,
                 skipped: task.skipped,
                 deadWithSnapshot: results.filter(r => r.verdict === 'dead' && r.hasSnapshot).length,

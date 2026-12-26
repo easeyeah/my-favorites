@@ -36,6 +36,10 @@ async function bookmarks(): Promise<Array<{ id: string; title: string; folder_id
     }>
 }
 
+async function folders(): Promise<Array<{ id: string; name: string }>> {
+    return (await (await env.app.request('/api/v1/folders')).json()) as Array<{ id: string; name: string }>
+}
+
 describe('D229 所选书签重新归类', () => {
     it('只整理提交的 ID；缺 ID、空选择、非法范围被拒', async () => {
         env = makeEnv(null)
@@ -110,7 +114,7 @@ describe('D229 所选书签重新归类', () => {
         expect(items.items.map(i => i.bookmark_id)).toEqual([open.id])
     })
 
-    it('所选预览停在待评估且零变更；与整库预览互不取代', async () => {
+    it('所选重新归类停在待确认且零变更；目录整理带 preview 仍直接提交', async () => {
         env = makeEnv(null)
         await ingest([
             { url: 'https://github.com/d229/preview', title: 'GitHub 仓库', folderPath: ['待整理'] },
@@ -119,14 +123,6 @@ describe('D229 所选书签重新归类', () => {
         const rows = await bookmarks()
         const picked = rows.find(b => b.title === 'GitHub 仓库')!
         const before = env.store.getBookmark(picked.id)!.folder_id
-
-        const libraryPreview = await post('/organize/tasks', {
-            scope: 'library',
-            preview: true,
-            requestId: 'lib-preview',
-        })
-        expect(libraryPreview.status).toBe(202)
-        await env.organizeTasks.idle()
 
         const selectionPreview = await post('/organize/tasks', {
             scope: 'selection',
@@ -141,14 +137,23 @@ describe('D229 所选书签重新归类', () => {
             task: { status: string; scope: string }
         }
         expect(view.task.scope).toBe('selection')
-        expect(['review', 'completed', 'completed_with_issues']).toContain(view.task.status)
+        expect(view.task.status).toBe('review')
         expect(env.store.getBookmark(picked.id)?.folder_id).toBe(before)
 
-        const libView = (await libraryPreview.json()) as { task: { id: string } }
-        const libAfter = (await (await env.app.request(`/api/v1/organize/tasks/${libView.task.id}`)).json()) as {
+        await post(`/organize/tasks/${sel.task.id}/discard`)
+        const folder = (await folders()).find(f => f.name === '待整理')!
+        const direct = await post('/organize/tasks', {
+            folderId: folder.id,
+            preview: true,
+            requestId: 'folder-preview-ignored',
+        })
+        expect(direct.status).toBe(202)
+        await env.organizeTasks.idle()
+        const directView = (await direct.json()) as { task: { id: string } }
+        const after = (await (await env.app.request(`/api/v1/organize/tasks/${directView.task.id}`)).json()) as {
             task: { status: string }
         }
-        expect(libAfter.task.status).not.toBe('discarded')
+        expect(after.task.status).not.toBe('review')
     })
 
     it('超量 ID 被拒；所选范围里的收纳盒书签参与重新归类', async () => {

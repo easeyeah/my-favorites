@@ -2304,11 +2304,11 @@ describe('D110 整库整理任务（scope=library）', () => {
     })
 })
 
-describe('D119 同义节点归并（预览树 = 应用结果）', () => {
-    it('多个主题/子主题被映射到同一现有目录：规划合并为单节点，预览树只有一个同名目录，应用后条数一致', async () => {
+describe('D119 同义节点归并（应用结果）', () => {
+    it('多个主题/子主题被映射到同一现有目录：规划合并为单节点，应用后条数一致', async () => {
         // 复现：模型把 数据库 / 数据库技术 / 后端架构 / 前端开发(/组件库) 全部映射到同一个现有目录——
         // 提交期 ensureNode 会把它们落进同一个目录，规划层必须先合并成同一个节点（D119），
-        // 否则预览树呈现 N 个同名节点而应用只有 1 个目录，且成组门槛被同名碎片稀释。
+        // 否则成组门槛被同名碎片稀释。
         let reuseTarget = ''
         const script: Script = { map: nodes => nodes.map(n => ({ key: n.key, reuseId: reuseTarget || null })) }
         const { client } = scriptedLlm(script)
@@ -2324,37 +2324,8 @@ describe('D119 同义节点归并（预览树 = 应用结果）', () => {
             { url: 'https://fe92.example/2', title: '[site:前端开发/组件库] 己', folderPath: ['来源92'] },
         ])
         const root = folderByName(await folders(), '来源92')
-        const res = await post('/organize/tasks', {
-            folderId: root.id,
-            requestId: `req-${Math.random()}`,
-            preview: true,
-        })
-        expect(res.status).toBe(202)
-        await waitIdle()
-        const t = await view(((await res.json()) as { task: { id: string } }).task.id)
-        expect(t.status).toBe('review')
-
-        const treeRes = await env.app.request(`/api/v1/organize/tasks/${t.id}/preview`)
-        const tree = (await treeRes.json()) as {
-            tree: Array<{ name: string; after: number; children: unknown[] }>
-            outside: Array<{ name: string; after: number; children: unknown[] }>
-        }
-        const named: Array<{ name: string; after: number }> = []
-        const collect = (nodes: Array<{ name: string; after: number; children?: unknown[] }>): void => {
-            for (const n of nodes) {
-                if (n.name === '开发文档与API') named.push({ name: n.name, after: n.after })
-                collect((n.children ?? []) as Array<{ name: string; after: number; children?: unknown[] }>)
-            }
-        }
-        collect([...tree.tree, ...tree.outside]) // 复用目标在来源子树之外 → 「目录外」组
-        expect(named).toHaveLength(1) // 红：修复前为 5 个同名节点
-        expect(named[0]!.after).toBe(6) // 合并后承接全部 6 条（目录当前为空）
-
-        const applyRes = await post(`/organize/tasks/${t.id}/apply`)
-        expect(applyRes.status).toBe(202)
-        await waitIdle()
-        const done = await view(t.id)
-        expect(done.moved).toBe(6)
+        const t = await runTask(root.id)
+        expect(t.moved).toBe(6)
         const inFolder = (
             env.store.db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?').get(reuseTarget) as {
                 c: number
@@ -2365,12 +2336,11 @@ describe('D119 同义节点归并（预览树 = 应用结果）', () => {
 })
 
 describe('D120 已有目录优先开关（默认关 = 全新分类）', () => {
-    it('关闭时：不做目录映射、不复用现有目录，按主题建全新分类（建在来源目录之下）', async () => {
+    it('关闭时：仍对照已有目录映射，匹配的现有目录会被复用', async () => {
         const { client, calls } = scriptedLlm()
         env = makeEnv(client)
-        // 生产缺省 = 关（prefs 缺席即全新分类）；测试环境种子为 true 以便存量用例锁定「已有目录优先」行为，此处显式关
         env.store.setPref('organize_prefer_existing_dirs', false)
-        env.store.createFolder('数据库', null, 'user', false, 'bar') // 顶级同名现有目录——fresh 模式不得复用它
+        env.store.createFolder('数据库', null, 'user', false, 'bar')
         await ingest([
             { url: 'https://db120.example/1', title: '[site:数据库] 甲', folderPath: ['来源120'] },
             { url: 'https://db120.example/2', title: '[site:数据库] 乙', folderPath: ['来源120'] },
@@ -2381,30 +2351,22 @@ describe('D120 已有目录优先开关（默认关 = 全新分类）', () => {
         ])
         const root = folderByName(await folders(), '来源120')
         const t = await runTask(root.id)
-        expect(calls.some(c => c.kind === 'map')).toBe(false) // 全新分类不调目录映射阶段
+        expect(calls.some(c => c.kind === 'map')).toBe(true)
         expect(t.moved).toBe(6)
         const rows = await folders()
-        const src = folderByName(rows, '来源120')
-        const fresh = rows.find(f => f.name === '数据库' && f.parent_id === src.id && f.source === 'ai_created')
-        expect(fresh).toBeDefined() // 主题目录建在来源目录之下（不是复用顶级同名目录）
-        const count = (
-            env.store.db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?').get(fresh!.id) as {
-                c: number
-            }
-        ).c
-        expect(count).toBe(3)
         const topLevelSameName = rows.find(f => f.name === '数据库' && f.parent_id === null)
+        expect(topLevelSameName).toBeDefined()
         const topCount = (
             env.store.db
                 .prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?')
                 .get(topLevelSameName!.id) as { c: number }
         ).c
-        expect(topCount).toBe(0) // 顶级同名旧目录分毫未动
+        expect(topCount).toBe(3)
     })
 })
 
 describe('D120 全新分类 · 同名折叠', () => {
-    it('整库全新分类：主题名与现有顶级目录同名 → 折叠为复用（预览单节点、条目并入现有目录）', async () => {
+    it('整库全新分类：主题名与现有顶级目录同名 → 折叠为复用，条目并入现有目录', async () => {
         const { client } = scriptedLlm()
         env = makeEnv(client)
         env.store.setPref('organize_prefer_existing_dirs', false)
@@ -2417,31 +2379,14 @@ describe('D120 全新分类 · 同名折叠', () => {
         const res = await post('/organize/tasks', {
             scope: 'library',
             requestId: `req-${Math.random()}`,
-            preview: true,
         })
         expect(res.status).toBe(202)
         await waitIdle()
-        const t = await view(((await res.json()) as { task: { id: string } }).task.id)
-        expect(t.status).toBe('review')
-        const tree = (await (await env.app.request(`/api/v1/organize/tasks/${t.id}/preview`)).json()) as {
-            tree: Array<{ name: string; after: number; children: unknown[] }>
-            outside: Array<{ name: string; after: number; children: unknown[] }>
-        }
-        const named: Array<{ name: string; after: number }> = []
-        const collect = (nodes: Array<{ name: string; after: number; children?: unknown[] }>): void => {
-            for (const n of nodes) {
-                if (n.name === '数据库') named.push({ name: n.name, after: n.after })
-                collect((n.children ?? []) as Array<{ name: string; after: number; children?: unknown[] }>)
-            }
-        }
-        collect([...tree.tree, ...tree.outside])
-        expect(named).toHaveLength(1) // 同名折叠：不是「现有 + 新建」两个节点
-        const applyRes = await post(`/organize/tasks/${t.id}/apply`)
-        expect(applyRes.status).toBe(202)
-        await waitIdle()
-        const done = await view(t.id)
+        const done = await view(((await res.json()) as { task: { id: string } }).task.id)
         expect(done.moved).toBe(3)
-        const apiId = folderByName(await folders(), '数据库').id
+        const rows = await folders()
+        expect(rows.filter(f => f.name === '数据库')).toHaveLength(1)
+        const apiId = folderByName(rows, '数据库').id
         const count = (
             env.store.db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?').get(apiId) as { c: number }
         ).c
@@ -2450,7 +2395,7 @@ describe('D120 全新分类 · 同名折叠', () => {
 })
 
 describe('D120 全新分类 · 拿不准归未归类 + 低置信照常归位', () => {
-    it('unsure 条目进唯一的「未归类」目录（不散落旧目录）；低置信 0.6~0.8 条目照常归入主题目录', async () => {
+    it('unsure 条目留在原处；低置信 0.6~0.8 条目照常归入主题目录', async () => {
         const { client } = scriptedLlm({
             map: nodes => nodes.map(n => ({ key: n.key, reuseId: null, place: 'inside' })),
         })
@@ -2469,17 +2414,10 @@ describe('D120 全新分类 · 拿不准归未归类 + 低置信照常归位', (
         await waitIdle()
         const t = await view(((await res.json()) as { task: { id: string } }).task.id)
         expect(t.mode).toBe('ai')
-        expect(t.moved).toBe(5) // 3 条高置信主题目录 + 2 条 unsure 进「未归类」——不再保留原位
+        expect(t.moved).toBe(3) // 3 条高置信进主题目录；2 条 unsure 留在原处
         const rows = await folders()
         const src = folderByName(rows, '来源122')
-        const unclassified = rows.find(f => f.name === '未归类' && f.parent_id === src.id)
-        expect(unclassified).toBeDefined()
-        const inUnc = (
-            env.store.db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?').get(unclassified!.id) as {
-                c: number
-            }
-        ).c
-        expect(inUnc).toBe(2)
+        expect(rows.find(f => f.name === '未归类' && f.parent_id === src.id)).toBeUndefined()
         const inTopic = rows.find(f => f.name === '数据库' && f.parent_id === src.id)
         const inTopicCount = (
             env.store.db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?').get(inTopic!.id) as {
@@ -2487,16 +2425,15 @@ describe('D120 全新分类 · 拿不准归未归类 + 低置信照常归位', (
             }
         ).c
         expect(inTopicCount).toBe(3)
-        // 来源目录已清空——旧结构自然退出
         const inSrc = (
             env.store.db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?').get(src.id) as { c: number }
         ).c
-        expect(inSrc).toBe(0)
+        expect(inSrc).toBe(2)
     })
 })
 
 describe('D120 全新分类 · 低置信兜底', () => {
-    it('低置信（<0.6）条目同样进「未归类」——旧目录清空，顶级不再新旧并存', async () => {
+    it('低置信（<0.6）条目留在原处，不塞进「未归类」', async () => {
         // 低置信脚本：主题有效但 confidence 压到 0.5（低于 MOVE_CONFIDENCE_FRESH）
         const script: Script = {}
         const { client, calls } = scriptedLlm(script)
@@ -2524,21 +2461,14 @@ describe('D120 全新分类 · 低置信兜底', () => {
         expect(res.status).toBe(202)
         await waitIdle()
         const t = await view(((await res.json()) as { task: { id: string } }).task.id)
-        expect(t.moved).toBe(3) // 低置信 0.5 也进「未归类」，不保留原位
+        expect(t.moved).toBe(0)
         const rows = await folders()
         const src = folderByName(rows, '来源122b')
-        const unclassified = rows.find(f => f.name === '未归类' && f.parent_id === src.id)
-        expect(unclassified).toBeDefined()
-        const inUnc = (
-            env.store.db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?').get(unclassified!.id) as {
-                c: number
-            }
-        ).c
-        expect(inUnc).toBe(3)
+        expect(rows.find(f => f.name === '未归类' && f.parent_id === src.id)).toBeUndefined()
         const inSrc = (
             env.store.db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE folder_id = ?').get(src.id) as { c: number }
         ).c
-        expect(inSrc).toBe(0)
+        expect(inSrc).toBe(3)
     })
 })
 
@@ -2552,11 +2482,7 @@ describe('D125 整理大类体系（顶层大类 > 子目录）', () => {
             folderPath: [folder],
         }))
 
-    type PreviewNode = { name: string; after: number; children?: PreviewNode[] }
-    const flatten = (nodes: PreviewNode[]): PreviewNode[] =>
-        nodes.flatMap(n => [n, ...(n.children ? flatten(n.children) : [])])
-
-    it('主题归入大类、近似主题合并、不足 10 条折进大类；预览树 = 应用结果', async () => {
+    it('主题归入大类、近似主题合并、不足 10 条折进大类', async () => {
         const { client, calls } = scriptedLlm({
             taxonomy: (topics, targetCount) => {
                 expect(targetCount).toBe(8)
@@ -2583,33 +2509,9 @@ describe('D125 整理大类体系（顶层大类 > 子目录）', () => {
             ...mk('ops125', '运维部署', 12, '来源125'),
         ])
         const root = folderByName(await folders(), '来源125')
-        const res = await post('/organize/tasks', {
-            folderId: root.id,
-            requestId: `req-${Math.random()}`,
-            preview: true,
-        })
-        expect(res.status).toBe(202)
-        await waitIdle()
-        const t = await view(((await res.json()) as { task: { id: string } }).task.id)
-        expect(t.status).toBe('review')
+        const t = await runTask(root.id)
         expect(calls.filter(c => c.kind === 'taxonomy')).toHaveLength(1)
-
-        const tree = (await (await env.app.request(`/api/v1/organize/tasks/${t.id}/preview`)).json()) as {
-            tree: PreviewNode[]
-            outside: PreviewNode[]
-        }
-        const all = flatten([...tree.tree, ...tree.outside])
-        const category = all.find(n => n.name === '技术开发')
-        expect(category).toBeDefined()
-        expect(category!.after).toBe(6) // 前端框架 6 条直接落大类
-        const childNames = (category!.children ?? []).map(c => c.name).sort()
-        expect(childNames).toEqual(['数据库', '运维部署']) // 数据库技术已合并；前端框架不足 10 条不成子目录
-        expect(all.some(n => n.name === '数据库技术')).toBe(false)
-
-        const applyRes = await post(`/organize/tasks/${t.id}/apply`)
-        expect(applyRes.status).toBe(202)
-        await waitIdle()
-        const done = await view(t.id)
+        const done = t
         expect(done.moved).toBe(42)
         const rows = await folders()
         const src = folderByName(rows, '来源125')
@@ -2644,7 +2546,6 @@ describe('D125 整理大类体系（顶层大类 > 子目录）', () => {
         const ok = await post('/organize/tasks', {
             folderId: root.id,
             requestId: `req-${Math.random()}`,
-            preview: true,
             categoryCount: 5,
         })
         expect(ok.status).toBe(202)
@@ -2703,7 +2604,7 @@ describe('D125 整理大类体系（顶层大类 > 子目录）', () => {
         expect(rows.find(f => f.name === '博客' && f.parent_id === top.id)?.id).toBe(blog.id)
     })
 
-    it('整库应用成功后大类骨架落 prefs；再次预览以固定大类复用', async () => {
+    it('整库整理成功后大类骨架落 prefs；再次整理以固定大类复用', async () => {
         const { client, calls } = scriptedLlm({
             taxonomy: () => ({ categories: [{ name: '技术开发', description: '编程', topics: ['数据库'] }] }),
         })
@@ -2718,11 +2619,10 @@ describe('D125 整理大类体系（顶层大类 > 子目录）', () => {
         const saved = env.store.getPref('organize_library_taxonomy') as { categories?: Array<{ name: string }> } | null
         expect(saved?.categories?.map(c => c.name)).toEqual(['技术开发'])
 
-        // 第二次：整库预览读取骨架 → taxonomy prompt 必须带固定大类
+        // 第二次：整库整理读取骨架 → taxonomy prompt 必须带固定大类
         const second = await post('/organize/tasks', {
             scope: 'library',
             requestId: `req-${Math.random()}`,
-            preview: true,
         })
         expect(second.status).toBe(202)
         await waitIdle()
@@ -2764,17 +2664,25 @@ describe('D125 整理大类体系（顶层大类 > 子目录）', () => {
     })
 })
 
-it('D194 整库预览仅复用同规则主题，修改或删除规则后重新判断，不移动书签', async () => {
+it('D194 重新归类仅复用同规则主题，修改或删除规则后重新判断，确认前不移动书签', async () => {
     const { client, calls } = scriptedLlm()
     env = makeEnv(client)
     expect(await getJson('/settings/prefs?planning=1')).toMatchObject({ planningModelConfigured: true })
     await ingest([{ url: 'https://course.example.com', title: '[site:编程] 编程课程', folderPath: ['学习'] }])
     const before = await bookmarks()
+    const bookmarkId = before.find(b => b.title === '[site:编程] 编程课程')!.id
     for (const [i, rules] of [['课程放学习'], ['课程放学习'], ['课程放开发'], []].entries()) {
         env.store.setOrganizeRules(rules)
-        const response = await post('/organize/tasks', { scope: 'library', preview: true, requestId: 'rules-' + i })
+        const response = await post('/organize/tasks', {
+            scope: 'selection',
+            bookmarkIds: [bookmarkId],
+            requestId: 'rules-' + i,
+        })
         expect(response.status).toBe(202)
         await waitIdle()
+        const taskId = ((await response.json()) as { task: { id: string } }).task.id
+        const discard = await post(`/organize/tasks/${taskId}/discard`)
+        expect(discard.status).toBe(200)
     }
     const topics = calls.filter(c => c.kind === 'topics')
     expect(topics).toHaveLength(3)

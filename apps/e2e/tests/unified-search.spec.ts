@@ -170,10 +170,31 @@ test('多份快照选择实际版本，打开净化页', async ({ page, context 
     const result = await (await fetch(BASE + '/api/v1/search/unified?q=VersionProbe')).json()
     const id = result.results[0].primary.id
     for (const version of ['FirstVersion', 'SecondVersion']) {
-        const body =
-            'MIME-Version: 1.0\r\n\r\n<html><body>SnapshotPhrase ' +
-            version +
-            '<script>window.bad=true</script></body></html>'
+        const body = [
+            'MIME-Version: 1.0',
+            'Content-Type: multipart/related; boundary="archive"',
+            '',
+            '--archive',
+            'Content-Type: text/html; charset=utf-8',
+            'Content-Location: https://archive.example.org/page',
+            '',
+            '<html><head><link rel="stylesheet" href="style/main.css"></head><body>',
+            '<h1>SnapshotPhrase ' + version + '</h1><img src="cid:cover"><img src="missing.png">',
+            '</body></html>',
+            '--archive',
+            'Content-Type: text/css',
+            'Content-Location: https://archive.example.org/style/main.css',
+            '',
+            'h1 {color: rgb(11, 22, 33);background-image: url(../cover.png)}',
+            '--archive',
+            'Content-Type: image/png',
+            'Content-Location: https://archive.example.org/cover.png',
+            'Content-ID: <cover>',
+            'Content-Transfer-Encoding: base64',
+            '',
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lV8AAAAASUVORK5CYII=',
+            '--archive--',
+        ].join('\r\n')
         const res = await fetch(BASE + '/api/v1/snapshots?bookmarkId=' + id, { method: 'POST', body })
         expect(res.status).toBe(201)
     }
@@ -186,11 +207,21 @@ test('多份快照选择实际版本，打开净化页', async ({ page, context 
     await dialog.locator('input').fill('SnapshotPhrase')
     const versions = dialog.getByRole('button', { name: /^快照 / })
     await expect(versions).toHaveCount(2)
+    const external: string[] = []
+    await context.route('https://archive.example.org/**', route => {
+        external.push(route.request().url())
+        return route.abort()
+    })
     const popup = context.waitForEvent('page')
     await versions.last().click()
     const view = await popup
-    await expect(view.locator('body')).toContainText('FirstVersion')
-    await expect(view.locator('script')).toHaveCount(0)
+    const content = view.frameLocator('iframe[title="快照内容"]')
+    await expect(content.locator('h1')).toHaveText('SnapshotPhrase FirstVersion')
+    await expect(content.locator('h1')).toHaveCSS('color', 'rgb(11, 22, 33)')
+    await expect(content.locator('h1')).toHaveCSS('background-image', /data:image\/png/)
+    await expect.poll(() => content.locator('img').first().evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(1)
+    await expect(content.locator('script')).toHaveCount(0)
+    expect(external).toEqual([])
 })
 
 test('同名目录按完整路径直达，原网址打开及索引失败重试', async ({ page, context }) => {

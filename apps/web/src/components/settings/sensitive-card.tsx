@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useRef, useState } from 'react'
-import { ClipboardCheck, ListFilter, Loader2, Plus, ScanSearch } from 'lucide-react'
+import { CheckCircle2, ClipboardCheck, Eye, ListFilter, Loader2, Plus, ScanSearch, Settings2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { NumberedPagination, toast } from '@/components/shared'
 import { useShell } from '@/components/layout'
@@ -40,10 +41,16 @@ function ScanOptions({
 }) {
     const layer = result?.layer
     return (
-        <details className="settings-disclosure">
-            <summary>高级扫描设置</summary>
-            <div className="bg-muted/50 mt-2 space-y-2 rounded-lg px-3 py-2.5">
-                <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+        <div className="bg-muted/50 rounded-xl px-3 py-3" data-sensitive-advanced-settings>
+            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                <div className="flex min-w-0 items-start gap-2">
+                    <Settings2 className="text-muted-foreground mt-0.5 size-4 shrink-0" aria-hidden />
+                    <div>
+                        <p className="text-sm font-medium">高级扫描</p>
+                        <p className="settings-help mt-0.5">可选。用已有向量补充词表和网址特征检查。</p>
+                    </div>
+                </div>
+                <label className="flex shrink-0 cursor-pointer items-center gap-2 text-sm">
                     <input
                         type="checkbox"
                         data-semantic-toggle
@@ -54,22 +61,24 @@ function ScanOptions({
                     />
                     启用语义辅助检查
                 </label>
-                <p className="settings-help">下次手动扫描时生效。使用已有的书签向量辅助识别。</p>
-                {layer && result && (
-                    <p
-                        data-semantic-state={layer.available ? 'ready' : layer.reason}
-                        data-semantic-coverage={`${layer.embedded}/${layer.eligible}`}
-                        className="text-muted-foreground text-xs"
-                    >
-                        {layer.available
-                            ? `上次扫描额外发现 ${result.flagged} 条，向量覆盖 ${layer.embedded}/${layer.eligible}。`
-                            : layer.reason === 'no_vectors'
-                              ? '上次扫描没有可用的书签向量，已完成基础检查。'
-                              : '上次扫描的敏感样本不足，已完成基础检查。'}
-                    </p>
-                )}
             </div>
-        </details>
+            <p className="mt-2 rounded-md bg-background px-2.5 py-2 text-xs text-muted-foreground">
+                示例：开启后可能把“某类资源合集”列为中风险，供你确认。只读取已有数据，不访问网站，也不会自动标记私密。
+            </p>
+            {layer && result && (
+                <p
+                    data-semantic-state={layer.available ? 'ready' : layer.reason}
+                    data-semantic-coverage={`${layer.embedded}/${layer.eligible}`}
+                    className="text-muted-foreground mt-2 text-xs"
+                >
+                    {layer.available
+                        ? `上次扫描额外发现 ${result.flagged} 条，向量覆盖 ${layer.embedded}/${layer.eligible}。`
+                        : layer.reason === 'no_vectors'
+                          ? '上次扫描没有可用的书签向量，已完成基础检查。'
+                          : '上次扫描的敏感样本不足，已完成基础检查。'}
+                </p>
+            )}
+        </div>
     )
 }
 
@@ -81,6 +90,7 @@ export function SensitiveCard() {
     const [wordError, setWordError] = useState('')
     const [wordRevision, setWordRevision] = useState(0)
     const [wordPage, setWordPage] = useState(1)
+    const [builtinRulesOpen, setBuiltinRulesOpen] = useState(false)
     const [input, setInput] = useState('')
     const [audit, setAudit] = useState<SensitiveAuditResult | null>(null)
     const [scanError, setScanError] = useState('')
@@ -212,22 +222,64 @@ export function SensitiveCard() {
     const words = wordList?.words ?? []
     const visibleWords = words.slice((wordPage - 1) * PAGE_SIZE, wordPage * PAGE_SIZE)
     const found = audit ? Object.values(audit.counts).reduce((sum, n) => sum + n, 0) : 0
+    const scanExamples = [
+        { label: '词表命中', value: audit?.counts.hit ?? 0, tone: 'text-destructive' },
+        { label: '高风险', value: audit?.counts.high ?? 0, tone: 'text-amber-700 dark:text-amber-400' },
+        { label: '需要判断', value: (audit?.counts.medium ?? 0) + (audit?.counts.low ?? 0), tone: 'text-muted-foreground' },
+    ]
+    const builtinRules = wordList?.builtinRules
+    const builtinRuleGroups = builtinRules
+        ? [
+              {
+                  key: 'hostContains',
+                  title: '域名中包含这些片段',
+                  description: '网址的域名任意位置出现片段时命中。',
+                  rules: builtinRules.hostContains,
+              },
+              {
+                  key: 'labelPrefixes',
+                  title: '域名标签以这些词开头',
+                  description: '网址某一段以词开头时命中，例如 sex-example.com。',
+                  rules: builtinRules.labelPrefixes,
+              },
+              {
+                  key: 'sensitiveTlds',
+                  title: '网址使用这些顶级域',
+                  description: '网址以对应后缀结尾时命中，例如 example.xxx。',
+                  rules: builtinRules.sensitiveTlds,
+              },
+          ]
+        : []
 
     return (
         <div className="settings-stack text-sm">
             <section aria-labelledby="sensitive-scan-title" className="space-y-4">
-                <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-xl p-4">
+                <div className="bg-muted/50 rounded-xl p-4">
                     <div className="min-w-0">
                         <h4 id="sensitive-scan-title" className="settings-section-title flex items-center gap-2">
                             <ScanSearch className="text-primary size-4" aria-hidden /> 书签体检
                         </h4>
                         <p className="settings-help mt-1">
-                            找出可能敏感的书签。扫描只读已有数据，不访问网站或调用 AI。
+                            先找出可能需要保护的书签，再由你决定怎么处理。扫描只读已有数据，不访问网站或调用 AI。
                         </p>
                     </div>
-                    <Button variant={audit ? 'outline' : 'default'} disabled={locked} onClick={() => void scan()}>
+                    <div className="mt-3 grid gap-2 text-xs sm:grid-cols-3">
+                        <div className="rounded-lg bg-background px-3 py-2">
+                            <p className="font-medium">1. 扫描</p>
+                            <p className="settings-help mt-0.5">检查标题、网址和已有索引</p>
+                        </div>
+                        <div className="rounded-lg bg-background px-3 py-2">
+                            <p className="font-medium">2. 核对</p>
+                            <p className="settings-help mt-0.5">查看命中的原因，避免误判</p>
+                        </div>
+                        <div className="rounded-lg bg-background px-3 py-2">
+                            <p className="font-medium">3. 保护</p>
+                            <p className="settings-help mt-0.5">标为私密后不再送 AI 整理</p>
+                        </div>
+                    </div>
+                    <Button className="mt-3" size="sm" variant={audit ? 'outline' : 'default'} disabled={locked} onClick={() => void scan()}>
                         {scanning ? <Loader2 className="animate-spin" /> : null}
-                        {scanning ? '正在扫描…' : audit ? '重新扫描' : '扫描书签库'}
+                        {scanning ? '正在扫描…' : audit ? '重新扫描' : '开始扫描书签库'}
                     </Button>
                 </div>
 
@@ -254,6 +306,13 @@ export function SensitiveCard() {
                                         ? '。扫描时默认勾选词表命中和高风险书签，请核对后处理。'
                                         : '。请核对后选择要处理的书签。')}
                             </p>
+                            <div className="mt-2 flex flex-wrap gap-2" aria-label="扫描结果概览">
+                                {scanExamples.map(item => (
+                                    <span key={item.label} className="rounded-md bg-muted px-2 py-1 text-xs">
+                                        <span className={cn('font-semibold', item.tone)}>{item.value}</span> {item.label}
+                                    </span>
+                                ))}
+                            </div>
                         </div>
                         {candidates.length > 0 && (
                             <>
@@ -315,7 +374,7 @@ export function SensitiveCard() {
                                                 key={c.bookmarkId}
                                                 data-audit-row={c.bookmarkId}
                                                 data-audit-tier={c.tier}
-                                                className="data-row grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5 rounded-md px-3 py-2.5 xl:grid-cols-[auto_minmax(0,1fr)_auto] xl:items-center"
+                                                className="data-row grid min-h-11 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5 rounded-md px-3 py-2.5 xl:grid-cols-[auto_minmax(0,1fr)_auto] xl:items-center"
                                             >
                                                 <input
                                                     type="checkbox"
@@ -404,33 +463,65 @@ export function SensitiveCard() {
                         <ListFilter className="size-4" aria-hidden /> 拦截词表
                     </h4>
                     <p className="settings-help mt-1">
-                        命中内置或自定义词表的书签会跳过 AI 整理，保留在原目录。
+                        词表是最直接的保护规则。命中标题或网址后，书签会跳过 AI 整理并保留在原目录。
                     </p>
                     {wordList && !wordError && (
-                        <p className="text-muted-foreground mt-1 text-xs">
-                            内置规则 {wordList.builtinCount} 条，已生效
-                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                            <span className="flex items-center gap-2">
+                                <CheckCircle2 className="size-3.5 text-emerald-600" aria-hidden />
+                                内置规则 {wordList.builtinCount} 条，已自动生效。你只需要补充自己的词或域名。
+                            </span>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="text-primary"
+                                disabled={!builtinRules}
+                                onClick={() => setBuiltinRulesOpen(true)}
+                            >
+                                <Eye /> 查看规则
+                            </Button>
+                        </div>
                     )}
                 </div>
+                <div className="rounded-lg bg-muted/50 px-3 py-2.5 text-xs">
+                    <p className="font-medium">怎么写？</p>
+                    <p className="settings-help mt-0.5">
+                        域名可以写成 <code className="rounded bg-background px-1">example.com</code>，标题关键词可以写成 <code className="rounded bg-background px-1">关键词</code>。命中任意一处就会触发保护。
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <span className="text-muted-foreground">试试填入：</span>
+                        {['example.com', '关键词'].map(example => (
+                            <button
+                                key={example}
+                                type="button"
+                                className="rounded-md bg-background px-2 py-1 text-xs text-primary hover:bg-primary/10"
+                                onClick={() => setInput(example)}
+                            >
+                                {example}
+                            </button>
+                        ))}
+                    </div>
+                </div>
                 <form
-                    className="space-y-1.5"
+                    className="space-y-2.5"
                     onSubmit={e => {
                         e.preventDefault()
                         void addWord(input, true)
                     }}
                 >
-                    <label htmlFor={wordInputId} className="text-sm font-medium">
+                    <label htmlFor={wordInputId} className="block text-sm font-medium">
                         添加自定义规则
                     </label>
                     <div className="flex items-center gap-2">
                         <Input
                             id={wordInputId}
-                            className="min-w-0 text-sm"
+                            className="h-8 min-w-0 text-sm"
                             value={input}
-                            placeholder="域名片段或标题关键词"
+                            placeholder="例如 example.com 或 标题关键词"
                             onChange={e => setInput(e.target.value)}
                         />
-                        <Button variant="outline" type="submit" disabled={locked || !input.trim()}>
+                        <Button variant="outline" size="sm" type="submit" disabled={locked || !input.trim()}>
                             <Plus /> 添加
                         </Button>
                     </div>
@@ -456,7 +547,7 @@ export function SensitiveCard() {
                             {visibleWords.map((w, index) => (
                                 <Fragment key={w.id}>
                                     {index > 0 && <li className="bg-border/60 mx-2 h-px" aria-hidden />}
-                                    <li className="data-row flex items-center justify-between gap-3 rounded-md px-2 py-1.5">
+                                    <li className="data-row list-row justify-between">
                                         <span className="min-w-0 text-sm wrap-break-word">{w.pattern}</span>
                                         <Button
                                             variant="ghost"
@@ -482,6 +573,39 @@ export function SensitiveCard() {
                     </>
                 )}
             </section>
+
+            <Dialog open={builtinRulesOpen} onOpenChange={setBuiltinRulesOpen}>
+                <DialogContent className="sm:max-w-2xl">
+                    <DialogHeader>
+                        <DialogTitle>内置敏感规则（{wordList?.builtinCount ?? 0} 条）</DialogTitle>
+                        <DialogDescription>
+                            这些规则由系统维护，自动参与网址检查。它们只能查看，不能删除。自定义规则还会额外检查书签标题。
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="scroll-slim max-h-[min(65vh,560px)] space-y-4 overflow-y-auto pr-2">
+                        {builtinRuleGroups.map(group => (
+                            <section key={group.key} className="rounded-lg bg-muted/50 p-3">
+                                <div className="flex items-center justify-between gap-3">
+                                    <h3 className="text-sm font-semibold">{group.title}</h3>
+                                    <span className="text-muted-foreground text-xs">{group.rules.length} 条</span>
+                                </div>
+                                <p className="settings-help mt-1">{group.description}</p>
+                                <ul className="mt-2 grid gap-x-4 gap-y-1.5 sm:grid-cols-2" aria-label={group.title}>
+                                    {group.rules.map(rule => (
+                                        <li key={rule} className="flex min-w-0 items-center gap-2 text-xs">
+                                            <span className="bg-primary size-1.5 shrink-0 rounded-full" aria-hidden />
+                                            <code className="min-w-0 break-all">{rule}</code>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        ))}
+                        <p className="settings-help rounded-lg bg-muted/50 px-3 py-2">
+                            你可以在下方添加自己的域名或标题关键词。例如添加 <code className="rounded bg-background px-1">example.com</code> 后，网址和标题命中它的书签都会跳过 AI 整理并保留原目录。
+                        </p>
+                    </div>
+                </DialogContent>
+            </Dialog>
         </div>
     )
 }

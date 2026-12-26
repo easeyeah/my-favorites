@@ -147,7 +147,8 @@ test.describe.serial('导航站设置页（真服务端）', () => {
         testInfo.setTimeout(40_000)
         const page = await openPage()
 
-        await expect(page.getByText('还没有发布站点')).toBeVisible()
+        await expect(page.getByText('尚未发布')).toBeVisible()
+        await expect(page.getByText('还没有发布站点')).toHaveCount(0)
         await expect(page.getByRole('button', { name: '全部目录', exact: true })).toHaveAttribute('aria-pressed', 'true')
         // 敏感词表命中的条目被点出来（只提示不拦）
         await expect(page.getByText(/将公开 4 项书签 · 3 个分组/)).toBeVisible()

@@ -1,4 +1,4 @@
-import { INBOX_FOLDER_TITLE, isPrivacyDomain, likeContainsPattern, LIKE_ESCAPE_CHAR } from '@mf/shared'
+import { INBOX_FOLDER_TITLE, isPrivacyDomain, isSiteHomepageUrl, likeContainsPattern, LIKE_ESCAPE_CHAR } from '@mf/shared'
 import { newId, now } from '../connection'
 import { type BookmarkRow, type MaterialConversionCandidate, type MaterialFilter } from './rows'
 import type { Store } from '../store'
@@ -230,7 +230,7 @@ export const materialsMethods = {
               categoryRevisionAfter: number
               fromFolderId: string
           }
-        | { error: 'bookmark_unavailable' | 'material_dismissed' | 'category_invalid' } {
+        | { error: 'bookmark_unavailable' | 'material_dismissed' | 'category_invalid' | 'home_entry' } {
         const bm = this.getBookmark(bookmarkId)
         if (
             !bm ||
@@ -241,6 +241,9 @@ export const materialsMethods = {
             isPrivacyDomain(bm.url_raw, { patterns: this.privacyPatterns() })
         ) {
             return { error: 'bookmark_unavailable' }
+        }
+        if (input.type === 'article' && isSiteHomepageUrl(bm.url_canonical || bm.url_raw)) {
+            return { error: 'home_entry' }
         }
         const cleanCategory = input.category.map(s => s.trim()).filter(Boolean)
         if (
@@ -293,6 +296,11 @@ export const materialsMethods = {
         id: string
         created: boolean
     } {
+        const bm = this.getBookmark(input.bookmarkId)
+        // 写库汇聚点：文章类资料不得把网站首页入库。视频/图片仍按 URL 形态处理。
+        if (input.type === 'article' && bm && isSiteHomepageUrl(bm.url_canonical || bm.url_raw)) {
+            throw new Error('home_entry')
+        }
         const existing = this.db.prepare('SELECT id FROM material WHERE bookmark_id = ?').get(input.bookmarkId) as
             { id: string } | undefined
         if (existing) {

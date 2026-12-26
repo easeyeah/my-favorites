@@ -51,7 +51,7 @@ export class MaintenanceService {
         const reportId = this.store.saveReport('link_check', {
             checked: results.length,
             dead: results.filter(r => r.verdict === 'dead').length,
-            suspect: results.filter(r => r.verdict === 'suspect').length,
+            suspect: 0,
             normal: results.filter(r => r.verdict === 'normal').length,
             deadWithSnapshot: results.filter(r => r.verdict === 'dead' && r.hasSnapshot).length,
             results,

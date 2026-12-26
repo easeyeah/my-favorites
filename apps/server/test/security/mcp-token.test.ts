@@ -49,12 +49,16 @@ describe('D237 MCP 专用令牌', () => {
         expect(blocked.status).toBe(403)
         expect(((await blocked.json()) as { error: string }).error).toBe('mcp_token_scope')
 
-        const confirmBlocked = await env.app.request('/api/v1/mcp/pending-deletes/x/confirm', {
+        const pendingGone = await env.app.request('/api/v1/mcp/pending-deletes', { headers: bearer(mcpToken) })
+        expect(pendingGone.status).toBe(403)
+        expect(((await pendingGone.json()) as { error: string }).error).toBe('mcp_token_scope')
+
+        const confirmViaMcp = await env.app.request('/api/v1/mcp', {
             method: 'POST',
-            headers: bearer(mcpToken),
+            headers: { ...bearer(mcpToken), 'content-type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'deletes_pending', arguments: {} } }),
         })
-        expect(confirmBlocked.status).toBe(403)
-        expect(((await confirmBlocked.json()) as { error: string }).error).toBe('mcp_token_scope')
+        expect(confirmViaMcp.status).toBe(200)
 
         const sessionMcp = await env.app.request('/api/v1/mcp', {
             method: 'POST',

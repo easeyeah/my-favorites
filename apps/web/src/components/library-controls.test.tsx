@@ -39,10 +39,17 @@ describe('LibrarySearchToolbar（拆分回归网）', () => {
         expect(screen.queryByText(/已选/)).not.toBeInTheDocument()
     })
 
+    it('检测进行中：失效 chip 带转圈，切走后仍能看见', () => {
+        render(<LibrarySearchToolbar {...baseProps} linkCheckActive />)
+        const chip = screen.getByRole('button', { name: '失效' })
+        expect(chip.querySelector('.animate-spin')).not.toBeNull()
+        expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('正在检测失效链接')
+    })
+
     it('D74：多选时批量条整组顶替状态 chips', () => {
         render(<LibrarySearchToolbar {...baseProps} checkedCount={3} />)
         expect(screen.getByText('已选 3 条')).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: /移动到…/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: '移动' })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: '全部' })).not.toBeInTheDocument()
         expect(screen.queryByRole('button', { name: '失效' })).not.toBeInTheDocument()
     })
@@ -82,12 +89,12 @@ describe('MoveButton（D136 文案回归锁）', () => {
 
     it('单条移动弹窗如实说明不记整理版本', () => {
         render(<MoveButton tree={tree} current="f1" onMove={vi.fn()} />)
-        fireEvent.click(screen.getByRole('button', { name: /移动到…/ }))
+        fireEvent.click(screen.getByRole('button', { name: '移动' }))
         expect(screen.getByText(/单条移动是直接操作，不记整理版本/)).toBeInTheDocument()
         expect(screen.getByText(/批量移动可整批撤销/)).toBeInTheDocument()
         expect(screen.getByLabelText('搜索目录')).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: '移动' })).toBeDisabled()
+        expect(screen.getAllByRole('button', { name: '移动' }).at(-1)).toBeDisabled()
         fireEvent.click(screen.getByRole('option', { name: '乙' }))
-        expect(screen.getByRole('button', { name: '移动' })).not.toBeDisabled()
+        expect(screen.getAllByRole('button', { name: '移动' }).at(-1)).not.toBeDisabled()
     })
 })

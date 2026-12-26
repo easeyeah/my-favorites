@@ -1,4 +1,12 @@
-import { auditSensitiveCandidate, normalizeSensitiveWord, PRIVATE_FOLDER_NAME, SEMANTIC_MARGIN_THRESHOLD, SEMANTIC_MIN_SIM, SENSITIVE_BUILTIN_COUNT } from '@mf/shared'
+import {
+    auditSensitiveCandidate,
+    normalizeSensitiveWord,
+    PRIVATE_FOLDER_NAME,
+    SEMANTIC_MARGIN_THRESHOLD,
+    SEMANTIC_MIN_SIM,
+    SENSITIVE_BUILTIN_COUNT,
+    SENSITIVE_BUILTIN_RULES,
+} from '@mf/shared'
 import { type MockVersion, type DemoBookmark, db, nid, now, type MockCtx } from '../db'
 
 export function handleSensitive(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
@@ -7,6 +15,7 @@ export function handleSensitive(method: string, path: string, seg: string[], ctx
         return {
             words: db.sensitiveWords.map((pattern, i) => ({ id: `sw-${i}`, pattern, created_at: now() })),
             builtinCount: SENSITIVE_BUILTIN_COUNT,
+            builtinRules: SENSITIVE_BUILTIN_RULES,
         }
     }
 

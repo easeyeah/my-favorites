@@ -2,55 +2,61 @@
 # 用法：docker compose -f docker/docker-compose.dev.yml up
 # name：编排项目名（默认取目录名 docker → 卷/网络会叫 docker_*，显式命名与项目代号一致）
 name: my-favorites
+
+x-dev-server: &dev-server
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+    target: dev
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - ../packages:/app/packages
+    - ../apps/server:/app/apps/server
+    # 管理台静态产物本地构建、容器只托管（此前回退读到 apps/server/web-dist 旧拷贝）
+    - ../apps/web/dist:/web-dist:ro
+  environment: &dev-env
+    MF_FORM: self-hosted
+    MF_DEPLOYMENT: selfhosted # D214：缺省自建；官方云部署清单必须显式 cloud
+    MF_ENV: dev # 开发语义：A4-1 安全门槛按 dev 处理（生产语义默认锁定 setup）
+    PORT: 3000
+    # 管理台/MCP/API 鉴权（dev 本地凭据）：设置后全部 /api/v1 需要 Bearer 令牌
+    # （管理台登录页/扩展 options 鉴权用密码换令牌；退出登录=撤销令牌）
+    ADMIN_PASSWORD: "123456"
+    # 管理台产物指向挂载的本地构建（pnpm --filter @mf/web build 后即时生效）
+    WEB_DIST_DIR: /web-dist
+    # 数据进命名卷（与 full.yml 一致；不设的话 tsx cwd 在 apps/server，数据会落到宿主机源码目录）
+    DATA_DIR: /data
+    # D97 嵌入原型层（可选项）：OpenAI 兼容 embedding 端点；未配置则整层静默跳过
+    # 本机 Ollama 需监听全接口（OLLAMA_HOST=0.0.0.0）供容器经 host.docker.internal 访问
+    EMBED_BASE_URL: http://host.docker.internal:11434/v1
+    EMBED_MODEL: bge-m3
+    # BYOK 优先于 env。未配管理台模型、也未设这些变量时，AI 降级规则引擎。
+    # 本机 Ollama：LLM_BASE_URL=http://host.docker.internal:11434/v1
+    # 真实端点：LLM_BASE_URL=厂商 OpenAI 兼容 URL
+    LLM_BASE_URL: ${LLM_BASE_URL:-}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    LLM_MODEL: ${LLM_MODEL:-}
+
 services:
   server:
+    <<: *dev-server
     container_name: my-favorites-server
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-      target: dev
     volumes:
       - ../packages:/app/packages
       - ../apps/server:/app/apps/server
-      # 管理台静态产物本地构建、容器只托管（此前回退读到 apps/server/web-dist 旧拷贝）
       - ../apps/web/dist:/web-dist:ro
       - server-data:/data
     ports:
       - "3000:3000"
-    depends_on:
-      - llm-mock
-    environment:
-      MF_FORM: self-hosted
-      MF_DEPLOYMENT: selfhosted # D214：缺省自建；官方云部署清单必须显式 cloud
-      MF_ENV: dev # 开发语义：A4-1 安全门槛按 dev 处理（生产语义默认锁定 setup）
-      PORT: 3000
-      # 管理台/MCP/API 鉴权（dev 本地凭据）：设置后全部 /api/v1 需要 Bearer 令牌
-      # （管理台登录页/扩展 options 鉴权用密码换令牌；退出登录=撤销令牌）
-      ADMIN_PASSWORD: "123456"
-      # 管理台产物指向挂载的本地构建（pnpm --filter @mf/web build 后即时生效）
-      WEB_DIST_DIR: /web-dist
-      # 数据进命名卷（与 full.yml 一致；不设的话 tsx cwd 在 apps/server，数据会落到宿主机源码目录）
-      DATA_DIR: /data
-      # D97 嵌入原型层（可选项）：OpenAI 兼容 embedding 端点；未配置则整层静默跳过
-      # 本机 Ollama 需监听全接口（OLLAMA_HOST=0.0.0.0）供容器经 host.docker.internal 访问
-      EMBED_BASE_URL: http://host.docker.internal:11434/v1
-      EMBED_MODEL: bge-m3
-      # LLM 三档切换只改这里：llm-mock -> http://llm-mock:8080/v1
-      #                    本机 Ollama -> http://host.docker.internal:11434/v1
-      #                    真实端点 -> 厂商 OpenAI 兼容 URL
-      LLM_BASE_URL: http://llm-mock:8080/v1
-      LLM_API_KEY: mock
 
   # 可选第二实例：与主实例完全同一形态，仅用于多实例/跨地址联测，不代表另一套部署：
   #   docker compose -f docker/docker-compose.dev.yml --profile multi-instance up -d
   # 管理台 http://127.0.0.1:3100；登录、注册、系统管理与 3000 完全一致。
   server-secondary:
+    <<: *dev-server
     container_name: my-favorites-server-secondary
     profiles: ["multi-instance"]
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-      target: dev
     volumes:
       - ../packages:/app/packages
       - ../apps/server:/app/apps/server
@@ -58,30 +64,6 @@ services:
       - secondary-data:/data
     ports:
       - "3100:3000"
-    depends_on:
-      - llm-mock
-    environment:
-      MF_FORM: self-hosted
-      MF_DEPLOYMENT: selfhosted
-      MF_ENV: dev # 与主实例相同：仅地址和数据卷不同
-      PORT: 3000
-      ADMIN_PASSWORD: "123456"
-      WEB_DIST_DIR: /web-dist
-      DATA_DIR: /data
-      LLM_BASE_URL: http://llm-mock:8080/v1
-      LLM_API_KEY: mock
-  llm-mock:
-    container_name: my-favorites-llm-mock
-    image: node:24-alpine
-    working_dir: /mock
-    volumes:
-      # 挂目录而非单文件：编辑器/sed 替换文件会更换 inode，单文件挂载会失效
-      # 注意：相对路径以本 compose 文件所在目录（docker/）为基准 → 挂自身即 ./:/mock:ro
-      - ./:/mock:ro
-    command: node /mock/llm-mock.mjs
-    # 仅容器网络内使用（server 经 http://llm-mock:8080/v1 访问），不发布宿主端口：
-    # 固定暴露 18080 会与其它本地服务端口冲突；需要从宿主调试时用
-    # `docker compose -f docker/docker-compose.dev.yml exec llm-mock wget -qO- http://127.0.0.1:8080/v1/models`
 
 volumes:
   server-data:

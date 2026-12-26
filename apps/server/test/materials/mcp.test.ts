@@ -80,7 +80,7 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
         const out = (await json(res)) as { result: Record<string, unknown> }
         expect(out.result.protocolVersion).toBe('2025-03-26')
         expect(out.result.capabilities).toBeDefined()
-        expect(out.result.serverInfo).toMatchObject({ name: 'my-favorites' })
+        expect(out.result.serverInfo).toMatchObject({ name: 'Favark' })
         // 不受支持的版本回退到兜底版本（规范：协商失败用 server 最新）
         const res2 = await rpc({
             jsonrpc: '2.0',
@@ -117,7 +117,7 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
         expect(out.error.code).toBe(-32601)
     })
 
-    it('tools/list：资料三工具 + 书签工具齐全且带 inputSchema', async () => {
+    it('tools/list：资料三工具 + 书签工具 + 对话确认删除齐全且带 inputSchema', async () => {
         const res = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
         const out = (await json(res)) as {
             result: { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> }
@@ -125,6 +125,7 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
         const names = out.result.tools.map(t => t.name).sort()
         expect(names).toEqual([
             'bookmarks_add',
+            'bookmarks_convert',
             'bookmarks_get',
             'bookmarks_list',
             'bookmarks_move',
@@ -132,12 +133,16 @@ describe('D64 MCP 端点（资料库 AI 消费面）', () => {
             'bookmarks_remove',
             'bookmarks_search',
             'bookmarks_update',
+            'deletes_confirm',
+            'deletes_dismiss',
+            'deletes_pending',
             'folders_create',
             'folders_list',
             'folders_move',
             'folders_remove',
             'folders_update',
             'library_status',
+            'materials_export',
             'materials_get',
             'materials_recent',
             'materials_search',

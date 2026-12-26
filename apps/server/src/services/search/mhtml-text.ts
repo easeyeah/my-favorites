@@ -7,53 +7,77 @@ import { openSync, readSync, closeSync, fstatSync } from 'node:fs'
 
 // 与上传共用 20 MiB 预算。单线程逐份解析，先校验实际大小再分配。
 export const SNAPSHOT_MAX_BYTES = 20 * 1024 * 1024
-/** 提取 MHTML 中第一个 text/html part 的源码 */
-export function extractHtmlFromMhtml(mhtml: string): string | null {
-    // 分割 boundary
-    const boundaryMatch = /boundary="?([^";\r\n]+)"?/i.exec(mhtml)
-    if (!boundaryMatch?.[1]) {
-        // 非multipart：直接当 HTML 试试
-        return /<html|<!doctype/i.test(mhtml) ? mhtml : null
-    }
-    const parts = mhtml.split(`--${boundaryMatch[1]}`)
-    for (const rawPart of parts) {
-        const part = rawPart.replace(/^\r?\n/, '') // 去掉 boundary 行后的换行残留
-        const headerBlock = part.split('\r\n\r\n')[0] ?? ''
-        if (/content-type:\s*text\/html/i.test(headerBlock)) {
-            const headerEnd = part.indexOf('\r\n\r\n')
-            if (headerEnd < 0) continue
-            const headers = part.slice(0, headerEnd)
-            const body = part.slice(headerEnd + 4)
-            if (/content-transfer-encoding:\s*quoted-printable/i.test(headers)) {
-                return decodeQuotedPrintable(body)
-            }
-            if (/content-transfer-encoding:\s*base64/i.test(headers)) {
-                try {
-                    return Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8')
-                } catch {
-                    return null
-                }
-            }
-            return body
-        }
-    }
-    return null
+/** Chromium pageCapture emits a flat multipart/related archive. Keep resource bodies encoded until used. */
+export interface MhtmlPart {
+    type: string
+    location: string
+    id: string
+    charset: string
+    encoding: string
+    body: string
 }
 
-function decodeQuotedPrintable(input: string): string {
-    // =XX 十六进制；= 行尾软换行。字节级解码（UTF-8 多字节内容需 Buffer 组合）
-    const soft = input.replace(/=\r?\n/g, '')
-    const bytes = Buffer.allocUnsafe(soft.length)
-    let used = 0
-    for (let i = 0; i < soft.length; i++) {
-        if (soft[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(soft.slice(i + 1, i + 3))) {
-            bytes[used++] = parseInt(soft.slice(i + 1, i + 3), 16)
-            i += 2
-        } else {
-            bytes[used++] = soft.charCodeAt(i) & 0xff
+export function* mhtmlParts(source: string): Generator<MhtmlPart> {
+    const headerEnd = /\r?\n\r?\n/.exec(source)
+    const headers = source.slice(0, headerEnd?.index ?? 0)
+    const boundary = /\bboundary\s*=\s*(?:"([^"]+)"|([^\s;]+))/i.exec(headers)
+    if (!boundary) {
+        if (/<html|<!doctype/i.test(source)) {
+            yield { type: 'text/html', location: '', id: '', encoding: '', charset: 'utf-8', body: source }
+        }
+        return
+    }
+    const delimiter = '--' + (boundary[1] ?? boundary[2])
+    const marker = '\n' + delimiter
+    let start = source.indexOf(marker)
+    while (start >= 0) {
+        const after = start + marker.length
+        if (source.startsWith('--', after)) break
+        const next = source.indexOf(marker, after)
+        const part = source.slice(after, next < 0 ? undefined : next).replace(/^\r?\n/, '').replace(/\r$/, '')
+        start = next
+        const separator = /\r?\n\r?\n/.exec(part)
+        if (!separator) continue
+        const fields = new Map<string, string>()
+        for (const line of part.slice(0, separator.index).replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
+            const colon = line.indexOf(':')
+            if (colon > 0) fields.set(line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim())
+        }
+        const contentType = fields.get('content-type') ?? ''
+        yield {
+            type: contentType.split(';')[0]!.trim().toLowerCase(),
+            location: fields.get('content-location') ?? '',
+            id: (fields.get('content-id') ?? '').replace(/^<|>$/g, ''),
+            encoding: (fields.get('content-transfer-encoding') ?? '').toLowerCase(),
+            charset: /charset=["']?([^"'\s;]+)/i.exec(contentType)?.[1] ?? 'utf-8',
+            body: part.slice(separator.index + separator[0].length),
         }
     }
-    return bytes.toString('utf8', 0, used)
+}
+
+export function partBytes(part: MhtmlPart): Buffer {
+    if (part.encoding === 'base64') return Buffer.from(part.body, 'base64')
+    if (part.encoding === 'quoted-printable') {
+        const bytes = part.body.replace(/=\r?\n/g, '').replace(/=([a-f\d]{2})/gi, (_, hex: string) =>
+            String.fromCharCode(parseInt(hex, 16)))
+        return Buffer.from(bytes, 'latin1')
+    }
+    return Buffer.from(part.body, 'utf8')
+}
+
+export function partText(part: MhtmlPart): string {
+    if (!['base64', 'quoted-printable'].includes(part.encoding)) return part.body
+    const bytes = partBytes(part)
+    try { return new TextDecoder(part.charset).decode(bytes) }
+    catch { return bytes.toString('utf8') }
+}
+
+/** 提取 MHTML 中第一个 text/html part 的源码 */
+export function extractHtmlFromMhtml(mhtml: string): string | null {
+    for (const part of mhtmlParts(mhtml)) {
+        if (part.type === 'text/html') return partText(part)
+    }
+    return null
 }
 
 /** 单份快照正文索引上限（字符）。依据：NAS 内存与 LIKE 扫描成本；超长截断仍可命中前部。 */

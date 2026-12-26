@@ -5,7 +5,7 @@
  * 递归发布在 store.navSiteItems / 多引擎外搜 + 客户端即时过滤 / 语义融合（路由层）/
  * 点击上报脚本 / 主题三态 + themeColor 白名单收口。
  */
-import { navTemplates, type NavTemplate, inlineIcon, isHttpUrl, navFolders, compareFolderNames } from '@mf/shared'
+import { PRODUCT_NAME, navTemplates, type NavTemplate, inlineIcon, isHttpUrl, navFolders, compareFolderNames } from '@mf/shared'
 import { coast, journal, orbit, meadow } from './nav-art'
 import { layoutStyles } from './nav-layouts'
 import { landscape } from './nav-landscape'
@@ -374,7 +374,7 @@ ${fullWidth ? search : ''}
   ${directory}
   ${allItems.length ? '' : '<div id="noresult">暂无可展示的站点</div>'}
   </main>
-  ${opts.watermark ? '<footer>由 <a href="https://github.com/easeyeah/my-favorites">my-favorites</a> 生成</footer>' : ''}
+  ${opts.watermark ? `<footer>由 <a href="https://github.com/easeyeah/my-favorites">${PRODUCT_NAME}</a> 生成</footer>` : ''}
 </div></div>
 ${data.slug ? navPageScript(data.slug, cfg, grouped, template) : ''}
 </body></html>`
@@ -648,7 +648,7 @@ export function renderPasswordPage(title: string, slug: string, error = false): 
 <input name="password" type="password" placeholder="访问密码" autofocus required>
 ${error ? '<p class="err">密码不正确，或尝试过于频繁，请稍后再试</p>' : ''}
 <button>进入</button></form>
-</div><footer>由 my-favorites 生成</footer></body></html>`
+</div><footer>由 ${PRODUCT_NAME} 生成</footer></body></html>`
 }
 
 /** DEV-01：未发布站点占位页（存量站点升级后待管理员确认发布范围） */

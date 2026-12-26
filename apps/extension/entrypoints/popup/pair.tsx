@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser'
 import { useEffect, useState } from 'react'
 import { getConfig } from '../../src/lib/api'
+import { sameServiceOrigin } from '@mf/shared'
 import { connectAccount, makeChallenge, PAIR_HASH, RETRY } from '../../src/lib/connect-account'
 
 const HANDSHAKE_MS = 7000 // 管理台请求预算 5 秒，预留标签通信时间
@@ -8,7 +9,7 @@ type Target = { origin: string; tabId: number }
 export function pairTarget(tab?: chrome.tabs.Tab): Target | undefined {
     if (!tab?.id || !tab.url || !/^https?:/.test(tab.url)) return
     const url = new URL(tab.url)
-    if (url.href === url.origin + '/' + PAIR_HASH) return { origin: url.origin, tabId: tab.id }
+    if (url.pathname === '/' && !url.search && url.hash === PAIR_HASH) return { origin: url.origin, tabId: tab.id }
 }
 
 // 仅用户打开工具栏弹窗时获得 activeTab。只交换一次性挑战摘要和公开扩展 ID。
@@ -18,7 +19,14 @@ async function signal(target: Target, challenge: string, finish = false) {
             target: { tabId: target.tabId },
             args: [target.origin + '/' + PAIR_HASH, challenge, chrome.runtime.id, finish, HANDSHAKE_MS],
             func: (url, challenge, extensionId, finish, timeout) => {
-                if (location.href !== url || window !== window.top) return false
+                const expected = new URL(String(url))
+                if (
+                    location.pathname !== expected.pathname ||
+                    location.search !== expected.search ||
+                    location.hash !== expected.hash ||
+                    window !== window.top
+                )
+                    return false
                 const detail = { challenge, extensionId }
                 if (finish) {
                     window.dispatchEvent(new CustomEvent('mf-pair-finish', { detail }))
@@ -59,12 +67,12 @@ export function Pair({ target, manage }: { target: Target; manage: () => void })
     useEffect(() => {
         async function connect() {
             const cfg = await getConfig()
-            if (cfg.token && cfg.serverUrl !== target.origin) throw new Error('插件已连接其他服务，请先断开原连接。')
+            if (cfg.token && !sameServiceOrigin(cfg.serverUrl, target.origin)) throw new Error('插件已连接其他服务，请先断开原连接。')
             // 任意网页都可以伪造路由。陌生服务首次仅核验服务地址。
             const trusted =
-                cfg.activeServer === target.origin ||
-                (cfg.token && cfg.serverUrl === target.origin) ||
-                cfg.servers?.some(s => s.url === target.origin) ||
+                (cfg.activeServer && sameServiceOrigin(cfg.activeServer, target.origin)) ||
+                (cfg.token && sameServiceOrigin(cfg.serverUrl, target.origin)) ||
+                cfg.servers?.some(s => sameServiceOrigin(s.url, target.origin)) ||
                 browser.runtime.getManifest().host_permissions?.includes(target.origin + '/*')
             if (!trusted && !approved) return setTrust(true)
             const { secret, challenge } = await makeChallenge()

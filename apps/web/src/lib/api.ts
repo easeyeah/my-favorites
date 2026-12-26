@@ -14,6 +14,8 @@ export {
     storeToken,
     loadPrivateVisible,
     savePrivateVisible,
+    clientId,
+    clientHeaders,
 } from './api/config'
 export {
     ApiError,

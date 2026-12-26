@@ -1,3 +1,4 @@
+import { modelFolderSamples } from '../sensitive/sensitive'
 import { AUTO_MOVE_CONFIDENCE, normalizeFolderName } from '@mf/shared'
 import type { LlmClient } from '@mf/ai/llm-client'
 import type { FolderRow } from '../../db/store'
@@ -33,7 +34,7 @@ export async function matchPurposeFolders(
         !gate({ url_raw: url, url_canonical: url, title, is_private: 0 })
     if (!allowed(page.url, page.title) || !p.serverDecide('call_model', page.url).allowed) return fallback
     const revision = p.store.privacyRevision()
-    const samples = p.store.folderSampleTitles(SUGGEST_SAMPLE_COUNT, allowed)
+    const samples = modelFolderSamples(p.store, SUGGEST_SAMPLE_COUNT)
     const byId = new Map(p.store.listFolders().map(f => [f.id, f]))
     let budget = SUGGEST_SAMPLE_BUDGET
     const options = folders.map((f, index) => {

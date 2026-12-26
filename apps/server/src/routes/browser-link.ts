@@ -1,4 +1,5 @@
 import { isBrowserAction } from '@mf/shared'
+import { normalizeClientId } from '../db/registry'
 import { createHash, randomBytes } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import { clientKeyOf, type RouteContext } from './context'
@@ -99,7 +100,12 @@ export function mountBrowserLink(root: Hono, api: Hono, ctx: RouteContext) {
         if (step === 'preview') return c.json({ username, userId: ticket.userId })
         pending.delete(key)
         if (existing) return c.json({ username, reused: true })
-        const created = registry.createToken(ticket.userId, 'extension')
+        const created = registry.createToken(
+            ticket.userId,
+            'extension',
+            undefined,
+            normalizeClientId(body?.clientId) ?? normalizeClientId(c.req.header('x-mf-device')),
+        )
         registry.audit('auth.login', '通过管理台授权连接浏览器', clientKeyOf(c), {
             scope: 'personal',
             actorUserId: ticket.userId,
@@ -109,10 +115,16 @@ export function mountBrowserLink(root: Hono, api: Hono, ctx: RouteContext) {
         return c.json({ username, token: created.token })
     })
     root.post('/auth/browser-login', async c => {
-        const ticket = consume((await c.req.json().catch(() => null))?.code, 'login')
+        const payload = (await c.req.json().catch(() => null)) as { code?: unknown; clientId?: unknown } | null
+        const ticket = consume(payload?.code, 'login')
         if (!ticket) return c.json({ error: 'expired', hint: '请从插件重新打开管理台' }, 403)
         c.header('Cache-Control', 'no-store')
-        const created = registry.createToken(ticket.userId, 'web-admin')
+        const created = registry.createToken(
+            ticket.userId,
+            'web-admin',
+            undefined,
+            normalizeClientId(payload?.clientId) ?? normalizeClientId(c.req.header('x-mf-device')),
+        )
         registry.audit('auth.login', '通过插件授权登录管理台', clientKeyOf(c), {
             scope: 'personal',
             actorUserId: ticket.userId,

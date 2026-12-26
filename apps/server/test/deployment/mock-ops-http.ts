@@ -98,6 +98,47 @@ export async function startMockOpsServer(
                 send(res, 200, await ops.observeBaseUrl(JSON.parse(body || '{}')))
                 return
             }
+            if (method === 'GET' && url.pathname === OPS_ENDPOINTS.billingCatalog) {
+                send(res, 200, await ops.billingCatalog())
+                return
+            }
+            if (method === 'POST' && url.pathname === OPS_ENDPOINTS.billingCheckout) {
+                send(res, 200, await ops.createCheckout(JSON.parse(body || '{}')))
+                return
+            }
+            const userOrdersMatch = /^\/internal\/v1\/billing\/users\/([^/]+)\/orders(?:\/([^/]+))?$/.exec(url.pathname)
+            if (userOrdersMatch && method === 'GET') {
+                const userId = decodeURIComponent(userOrdersMatch[1]!)
+                const orderId = userOrdersMatch[2] ? decodeURIComponent(userOrdersMatch[2]) : ''
+                if (orderId) {
+                    send(res, 200, await ops.getUserBillingOrder(userId, orderId))
+                    return
+                }
+                const status = url.searchParams.get('status')
+                if (status && status !== 'pending' && status !== 'paid' && status !== 'expired') {
+                    send(res, 400, { error: 'ops_400', hint: 'status 无效', message: 'status 无效' })
+                    return
+                }
+                send(res, 200, await ops.listUserBillingOrders(userId, {
+                    ...(status ? { status: status as 'pending' | 'paid' | 'expired' } : {}),
+                    page: Number(url.searchParams.get('page') ?? '1') || 1,
+                    pageSize: Number(url.searchParams.get('pageSize') ?? '20') || 20,
+                }))
+                return
+            }
+            const orderMatch = /^\/internal\/v1\/billing\/orders\/([^/]+)(?:\/(mock-pay))?$/.exec(url.pathname)
+            if (orderMatch) {
+                const orderId = decodeURIComponent(orderMatch[1]!)
+                if (method === 'GET' && !orderMatch[2]) {
+                    send(res, 200, await ops.getBillingOrder(orderId))
+                    return
+                }
+                if (method === 'POST' && orderMatch[2] === 'mock-pay') {
+                    const payload = JSON.parse(body || '{}') as { userId?: string }
+                    send(res, 200, await ops.mockPay(orderId, payload.userId ?? ''))
+                    return
+                }
+            }
             send(res, 404, { error: 'not_found', message: `unknown ops endpoint ${method} ${url.pathname}` })
         } catch (err) {
             if (err instanceof OpsError) {

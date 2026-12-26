@@ -1,6 +1,7 @@
 /** D91：未开启全量同步时，只收敛收纳盒投递口内已转资料的受管节点。
  * 候选由服务端身份与实际浏览器树共同决定，复用每分钟收纳盒 alarm，SW 重启不丢任务。
  */
+import { sameServiceOrigin } from '@mf/shared'
 import { browser } from 'wxt/browser'
 import { api, getConfig } from './api'
 import { getDeviceId } from './device'
@@ -48,7 +49,7 @@ async function reconcile(): Promise<number> {
         const current = await getConfig()
         if (
             current.favoritesSync ||
-            current.serverUrl !== account.serverUrl ||
+            !sameServiceOrigin(current.serverUrl, account.serverUrl) ||
             current.token !== account.token ||
             current.inboxExtId !== account.inboxExtId
         )

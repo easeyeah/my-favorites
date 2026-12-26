@@ -2,6 +2,7 @@ import { tokenDigest } from './token-digest'
 /** D151：重导只读本机期间的持久写入闸。状态属于 storage.local，不属于易失的 SW。
  * leaseId = 客户端本轮 clientKey；同轮可续租，旧页面不能释放新一轮或其他身份的暂停。
  */
+import { canonicalServiceOrigin, sameServiceOrigin } from '@mf/shared'
 import { browser } from 'wxt/browser'
 import { getConfig, saveConfig, type ExtensionConfig } from './api'
 import {
@@ -39,7 +40,7 @@ export function isBrowserWritePausedError(err: unknown): boolean {
 
 export async function assertConnectionIdentity(expected: ConnectionIdentity): Promise<ExtensionConfig> {
     const current = await getConfig()
-    if (current.serverUrl !== expected.serverUrl || current.token !== expected.token)
+    if (!sameServiceOrigin(current.serverUrl, expected.serverUrl) || current.token !== expected.token)
         throw new Error('reimport_identity_changed')
     return current
 }
@@ -119,9 +120,9 @@ export function beginBrowserWritePause(expected: ConnectionIdentity, leaseId: st
         await assertConnectionIdentity(expected)
         const tokenSHA256 = await tokenDigest(expected.token!)
         const old = await readActivePause()
-        if (old && (old.serverUrl !== expected.serverUrl || old.tokenSHA256 !== tokenSHA256 || old.leaseId !== leaseId))
+        if (old && (!sameServiceOrigin(old.serverUrl, expected.serverUrl) || old.tokenSHA256 !== tokenSHA256 || old.leaseId !== leaseId))
             throw new Error(BROWSER_WRITE_PAUSED)
-        const pause: BrowserWritePause = { serverUrl: expected.serverUrl, tokenSHA256, leaseId, at: Date.now() }
+        const pause: BrowserWritePause = { serverUrl: canonicalServiceOrigin(expected.serverUrl), tokenSHA256, leaseId, at: Date.now() }
         await assertConnectionIdentity(expected)
         // 两个字段同次持久化：SW 就算此刻被杀，重启也不会在标记生效时把同步当作开启。
         await browser.storage.local.set({ [BROWSER_WRITE_PAUSE_KEY]: pause, favoritesSync: false })
@@ -136,7 +137,7 @@ export function assertBrowserWritePause(expected: ConnectionIdentity, leaseId: s
         validateRequest(expected, leaseId)
         const current = await assertConnectionIdentity(expected)
         const pause = await readActivePause()
-        if (!pause || pause.leaseId !== leaseId || pause.serverUrl !== expected.serverUrl ||
+        if (!pause || pause.leaseId !== leaseId || !sameServiceOrigin(pause.serverUrl, expected.serverUrl) ||
             pause.tokenSHA256 !== await tokenDigest(expected.token!))
             throw new Error('reimport_pause_changed')
         if (current.favoritesSync !== false) throw new Error('reimport_sync_not_off')
@@ -154,7 +155,7 @@ export function releaseBrowserWritePause(
         await assertConnectionIdentity(expected)
         const pause = await readStoredPause()
         if (!pause) return // 重复释放无副作用，尤其不能关掉用户后来主动开启的同步
-        if (pause.leaseId !== leaseId || pause.serverUrl !== expected.serverUrl ||
+        if (pause.leaseId !== leaseId || !sameServiceOrigin(pause.serverUrl, expected.serverUrl) ||
             pause.tokenSHA256 !== await tokenDigest(expected.token!))
             throw new Error('reimport_pause_changed')
         if ((await assertConnectionIdentity(expected)).favoritesSync === true)

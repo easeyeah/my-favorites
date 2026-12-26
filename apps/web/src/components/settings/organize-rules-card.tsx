@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from 'react'
-import { Check, Eye, Plus } from 'lucide-react'
+import { Check, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -81,7 +81,7 @@ export function OrganizeRulesCard() {
         setDraft(next?.kind === 'edit' ? (rules[next.index] ?? '') : '')
         setAction(next)
     }
-    const save = async (change: Partial<Preferences>, result: string, nextPage = current) => {
+    const save = async (change: Partial<Preferences> & { clearOrganizeCache?: boolean }, result: string, nextPage = current) => {
         if (saving) return
         setSaving(true)
         setError('')
@@ -107,7 +107,7 @@ export function OrganizeRulesCard() {
     }
     const submit = () => {
         if (!action) return
-        if (action.kind === 'reset') return save({ organizeTaxonomy: null }, '下次整库预览会重新规划大类')
+        if (action.kind === 'reset') return save({ organizeTaxonomy: null }, '下次整库整理会重新规划大类')
         if (action.kind === 'delete')
             return save({ organizeRules: rules.filter((_, i) => i !== action.index) }, '已删除规则')
         if (!value || duplicate || rules[action.index] === value) return
@@ -133,13 +133,15 @@ export function OrganizeRulesCard() {
                         {[false, true].map(mode => (
                             <label
                                 key={String(mode)}
-                                className="data-row flex cursor-pointer items-start gap-2 p-3"
+                                className={`data-row flex cursor-pointer items-start gap-2.5 rounded-xl border bg-background p-3.5 ${
+                                    existing === mode ? 'border-primary' : 'border-border'
+                                }`}
                             >
                                 <input
                                     type="radio"
                                     name="directory-mode"
                                     checked={existing === mode}
-                                    className="accent-primary mt-1 shrink-0"
+                                    className="accent-primary mt-1 size-4 shrink-0"
                                     onChange={() => void save({ preferExistingDirs: mode }, '已保存整理方式')}
                                 />
                                 <span>
@@ -147,39 +149,40 @@ export function OrganizeRulesCard() {
                                     <span className="settings-help mt-1 block">
                                         {mode
                                             ? '目录已经分好，想把散落的书签放回去。'
-                                            : '目录太杂，想把同类书签集中起来。'}
+                                            : '目录太杂，想把同类书签集中起来。仍会复用匹配的已有目录。'}
                                     </span>
                                 </span>
                             </label>
                         ))}
                     </div>
                 </fieldset>
-                <div className="bg-muted/60 mt-2 space-y-1 rounded-lg px-3 py-2.5 text-xs leading-5" aria-live="polite">
+                <div className="bg-muted/60 mt-2 min-h-[4.75rem] space-y-1 rounded-lg px-3 py-2.5 text-[13px] leading-5" aria-live="polite">
                     <p>
                         {existing
                             ? '例如，「摄影入门」会优先找已有的「兴趣 / 摄影」，找不到合适的目录时仍可能新建。'
                             : '例如，「摄影入门」和「相机选购」可能一起归到「摄影」，即使它们原来分散在不同目录。'}
                     </p>
-                    {!existing &&
-                        (categories.length ? (
-                            <>
-                                <p className="text-muted-foreground break-all">
-                                    整库整理会优先沿用上次的 {categories.length} 个大类 ·{' '}
-                                    {categories.map(c => c.name).join('、')}
-                                </p>
-                                <Button
-                                    variant="link"
-                                    size="xs"
-                                    className="px-0"
-                                    disabled={saving}
-                                    onClick={() => open({ kind: 'reset' })}
-                                >
-                                    重新规划大类
-                                </Button>
-                            </>
-                        ) : (
-                            <p className="text-muted-foreground">整库预览时会建议大类，应用后可沿用。</p>
-                        ))}
+                    {existing ? (
+                        <p className="text-muted-foreground">整库整理会沿用现有目录结构，不会重新规划大类。</p>
+                    ) : categories.length ? (
+                        <>
+                            <p className="text-muted-foreground break-all">
+                                整库整理会优先沿用上次的 {categories.length} 个大类 ·{' '}
+                                {categories.map(c => c.name).join('、')}
+                            </p>
+                            <Button
+                                variant="link"
+                                size="xs"
+                                className="px-0"
+                                disabled={saving}
+                                onClick={() => open({ kind: 'reset' })}
+                            >
+                                重新规划大类
+                            </Button>
+                        </>
+                    ) : (
+                        <p className="text-muted-foreground">整库整理时会建议大类，完成后可沿用。</p>
+                    )}
                 </div>
             </section>
 
@@ -209,7 +212,7 @@ export function OrganizeRulesCard() {
                     return (
                         <Fragment key={index}>
                             {offset > 0 && <div className="bg-border/60 h-px" />}
-                            <div className="data-row flex items-center gap-1 rounded-lg px-2 py-2">
+                            <div className="data-row list-row gap-1">
                                 <span className="min-w-0 flex-1 break-all">{rule}</span>
                                 <Button
                                     variant="ghost"
@@ -263,29 +266,31 @@ export function OrganizeRulesCard() {
                         : !planningModelConfigured
                           ? '未配置整理模型。当前按系统规则整理，无法使用这些 AI 偏好。'
                           : isMock()
-                            ? '保存不会移动书签。演示预览使用示例数据，不调用模型。'
-                            : '保存不会移动书签。新生成的 AI 方案会参考这些设置，已有预览保持原样。'}
+                            ? '保存不会移动书签。演示整理使用示例数据，不调用模型。'
+                            : '保存不会移动书签。下次整理会参考这些设置。'}
                 </p>
-                <Button
-                    size="sm"
-                    disabled={saving || !!error}
-                    onClick={() =>
-                        ai
-                            ? go('bookmarks', { from: 'organize-rules' })
-                            : go('capabilities', undefined, modules.ai ? 'ai' : 'modules')
-                    }
-                >
-                    {ai ? (
-                        <>
-                            <Eye />
-                            去书签库预览
-                        </>
-                    ) : modules.ai ? (
-                        '配置 AI 模型'
-                    ) : (
-                        '管理功能模块'
-                    )}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                    <Button
+                        size="sm"
+                        disabled={saving || !!error}
+                        onClick={() =>
+                            ai
+                                ? go('bookmarks')
+                                : go('capabilities', undefined, modules.ai ? 'ai' : 'modules')
+                        }
+                    >
+                        {ai ? '去书签库' : modules.ai ? '配置 AI 模型' : '管理功能模块'}
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={saving || !!error}
+                        onClick={() => void save({ clearOrganizeCache: true }, '已清除整理缓存')}
+                    >
+                        清除整理缓存
+                    </Button>
+                </div>
+                <p className="settings-help">目录树改过之后，旧的主题判断不会再直接拿来用。</p>
             </section>
             <Dialog
                 open={!!action}
@@ -306,7 +311,7 @@ export function OrganizeRulesCard() {
                         </DialogTitle>
                         <DialogDescription className="break-all">
                             {action?.kind === 'reset'
-                                ? '清除上次保存的大类方案。下次整库预览会重新规划，现有目录和书签保持不变。'
+                                ? '清除上次保存的大类方案。下次整库整理会重新规划，现有目录和书签保持不变。'
                                 : action?.kind === 'delete'
                                   ? rules[action.index]
                                   : '一条只写一个要求。可以选一句示例，再换成自己的目录名。'}

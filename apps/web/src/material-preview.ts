@@ -1,5 +1,10 @@
 // 服务端渲染的阅读页单独加载此入口，整理沿用当前实例的管理台写凭证。
+import { canonicalServiceOrigin, sameServiceOrigin } from '@mf/shared'
 import { loadConfig, loadPrivateVisible, tokenFor } from './lib/api/config'
+
+const canonicalOrigin = location.protocol.startsWith('http') ? canonicalServiceOrigin(location.origin) : location.origin
+const hopping = canonicalOrigin !== location.origin
+if (hopping) location.replace(canonicalOrigin + location.pathname + location.search + location.hash)
 
 const button = document.querySelector<HTMLButtonElement>('#reformat')
 const status = document.querySelector<HTMLElement>('#reformat-status')
@@ -35,7 +40,7 @@ function bindReformat(button: HTMLButtonElement, status: HTMLElement, card: HTML
     const owner = button.dataset.owner ?? ''
     async function request(method: 'GET' | 'POST') {
         const cfg = loadConfig()
-        const token = cfg.serverUrl.replace(/\/$/, '') === location.origin ? cfg.token : tokenFor(location.origin)
+        const token = sameServiceOrigin(cfg.serverUrl, location.origin) ? cfg.token : tokenFor(location.origin)
         const res = await fetch(endpoint, {
             method, cache: 'no-store', signal: AbortSignal.timeout(15000),
             headers: {
@@ -86,4 +91,4 @@ function bindReformat(button: HTMLButtonElement, status: HTMLElement, card: HTML
     if (button.dataset.pending === 'true') void reformat(false)
 }
 
-if (button && status && card) bindReformat(button, status, card)
+if (!hopping && button && status && card) bindReformat(button, status, card)

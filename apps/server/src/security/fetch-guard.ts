@@ -213,7 +213,8 @@ export async function guardFetchTarget(
         if (records.length === 0) {
             return { allowed: false, reason: 'dns_unresolved', detail: 'ENOTFOUND' }
         }
-        const addresses = records.map(r => r.address)
+        // 容器常见无 IPv6 路由：先试 IPv4，再回退 IPv6，避免 AAAA 排在前面时把可访问站点判失败
+        const addresses = records.map(r => r.address).sort((a, b) => Number(a.includes(':')) - Number(b.includes(':')))
         const r = checkAddresses(addresses, config)
         return r.allowed ? { ...r, validatedAddresses: addresses, hostname: host } : r
     } catch (err) {
@@ -352,8 +353,8 @@ function pinnedRequest(
                         },
                     }
                     finish(() => resolve(response))
-                    // 拿到响应头后取消连接超时（读体由调用方预算控制）
-                    req.setTimeout(0)
+                    // 读体阶段保留空闲超时：对端只回头不送完正文时不能无限挂起（D62 整体预算）
+                    req.setTimeout(opts.timeoutMs)
                 },
             )
             req.on('timeout', () => {
@@ -403,6 +404,9 @@ export function crawlBudget(grade: 'background' | 'explicit' | 'suggest'): {
     return { maxBytes: 500_000, timeoutMs: 10_000, totalTimeoutMs: 25_000 }
 }
 
+/** 公开页常见 http→https→www→地区跳转；5 次会把仍可打开的文章页拦成 too many redirects */
+export const FETCH_MAX_REDIRECTS = 10
+
 export async function guardedFetch(
     url: string,
     config: FetchGuardConfig,
@@ -414,7 +418,7 @@ export async function guardedFetch(
         totalTimeoutMs?: number
     } = {},
 ): Promise<PinnedResponse> {
-    const maxRedirects = opts.maxRedirects ?? 5
+    const maxRedirects = opts.maxRedirects ?? FETCH_MAX_REDIRECTS
     const timeoutMs = opts.timeoutMs ?? 10_000
     const maxBytes = opts.maxBytes ?? 5 * 1024 * 1024
     const totalTimeoutMs = opts.totalTimeoutMs ?? 30_000

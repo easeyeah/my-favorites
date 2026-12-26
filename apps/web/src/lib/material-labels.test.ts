@@ -9,6 +9,7 @@ describe('资料失败原因文案', () => {
 
     it('转换失败优先精确原因，回退通用文案', () => {
         expect(convertFailText('privacy_domain')).toContain('隐私')
+        expect(convertFailText('home_entry')).toContain('首页')
         expect(convertFailText('never_seen_reason')).toContain('never_seen_reason')
     })
 })

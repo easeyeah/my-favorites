@@ -19,7 +19,6 @@ import {
 } from './fixtures'
 
 test.setTimeout(60_000)
-const REIMPORT_API = '/api/v1/bookmarks/reimport'
 const OLD_URL = 'https://old.example.org/d151/old'
 type Headers = Record<string, string>
 interface Source { parentId: '1' | '2'; title: string; url?: string }
@@ -94,6 +93,7 @@ async function openOptions(): Promise<{ ctx: BrowserContext; page: Page; headers
             serverUrl: base, activeServer: base, accountName: username, token,
             serverTokens: { [base]: token }, servers: [{ url: base, label: '重导同步隔离测试' }],
             favoritesSync: false,
+            favoritesSyncPref: false,
         }), { base: AUTH_BASE, token, username })
         const page = await ctx.newPage()
         await page.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`, { waitUntil: 'domcontentloaded' })
@@ -240,40 +240,53 @@ async function exercise(
         expect(preflight.counts).toEqual({ bookmarks: 1, folders: 1, materials: 0, privateBookmarks: 0 })
         expect(before.libraryBookmarks.map(bookmark => bookmark.url_raw)).toEqual([OLD_URL])
 
-        await page.goto(new URL('imports.html',page.url()).href)
-        await page.locator('#browser-reimport-run').click()
-        const dialog = page.getByRole('dialog', { name: '从浏览器重新导入', exact: true })
+        const token = await page.evaluate(async () => (await chrome.storage.local.get('token')).token as string)
+        const admin = await ctx.newPage()
+        await admin.addInitScript(({ token, id }) => {
+            localStorage.setItem('mf-admin-token', token)
+            localStorage.setItem('mf-browser-id', id)
+        }, { token, id: new URL(page.url()).host })
+        await admin.goto(AUTH_BASE + '/#settings/data')
+        await expect(admin.getByRole('button', { name: '从浏览器重新导入…' })).toBeVisible({ timeout: 15_000 })
+        await admin.getByRole('button', { name: '从浏览器重新导入…' }).click()
+        const dialog = admin.getByRole('dialog', { name: '从浏览器重新导入', exact: true })
         await expect(dialog).toBeVisible()
-        await expect(dialog.getByLabel('来源范围', { exact: true })).toHaveValue('all')
         const total = sources.filter(source => source.url).length
-        await expect(dialog.locator('#browser-reimport-source')).toContainText(`来源有效链接：${total} 条`)
-        for (const [id, count] of Object.entries({
-            bookmarks: preflight.counts.bookmarks, folders: preflight.counts.folders,
-            materials: preflight.counts.materials, private: preflight.counts.privateBookmarks,
-        })) await expect(dialog.locator(`#reimport-count-${id}`)).toHaveText(String(count))
-        await expect(dialog.locator('#browser-reimport-confirm')).toBeEnabled()
-        await page.screenshot({ path: testInfo.outputPath('reimport-preflight.png'), fullPage: true, timeout: 3000 })
-        const committed = page.waitForResponse(response => response.request().method() === 'POST' &&
-            new URL(response.url()).pathname.startsWith(`${REIMPORT_API}/tasks/`) && new URL(response.url()).pathname.endsWith('/commit'),
-        { timeout: 10_000 })
+        await expect(dialog.getByText(`来源有效链接：${total} 条`)).toBeVisible()
+        const counts = [
+            preflight.counts.bookmarks, preflight.counts.folders,
+            preflight.counts.materials, preflight.counts.privateBookmarks,
+        ]
+        for (const [index, count] of counts.entries())
+            await expect(dialog.locator('dd').nth(index)).toHaveText(String(count))
+        await expect(dialog.getByRole('button', { name: '备份并重新导入', exact: true })).toBeEnabled()
+        await admin.screenshot({ path: testInfo.outputPath('reimport-preflight.png'), fullPage: true, timeout: 3000 })
         await dialog.getByRole('button', { name: '备份并重新导入', exact: true }).click()
-        const response = await committed
-        expect(response.status()).toBe(200)
-        const task = await response.json() as BrowserReimportTask
+        await expect.poll(async () => {
+            const { mfDeviceId } = await page.evaluate(() => chrome.storage.local.get('mfDeviceId'))
+            if (typeof mfDeviceId !== 'string') return null
+            return (await api<{ task: BrowserReimportTask | null }>(
+                `/bookmarks/reimport/tasks/current?deviceId=${encodeURIComponent(mfDeviceId)}`, headers,
+            )).task?.state
+        }, { timeout: 15_000 }).toBe('completed')
+        const { mfDeviceId } = await page.evaluate(() => chrome.storage.local.get('mfDeviceId'))
+        const task = (await api<{ task: BrowserReimportTask | null }>(
+            `/bookmarks/reimport/tasks/current?deviceId=${encodeURIComponent(mfDeviceId)}`, headers,
+        )).task as BrowserReimportTask
         evidence.task = task
         expect(task).toMatchObject({
             state: 'completed', scope: 'all', total, received: total, before: preflight.counts,
             report: { imported: total, skippedDuplicate: 0, skippedInvalid: 0 }, error: null,
         })
         expect(await api<BrowserReimportTask>(`/bookmarks/reimport/tasks/${task.id}`, headers)).toMatchObject({ id: task.id, state: 'completed' })
-        await expect(dialog.locator('#browser-reimport-report')).toContainText(`重新导入完成：入库 ${total} 条`)
-        await expect(dialog.locator('#browser-reimport-msg')).toHaveAttribute('role', 'status')
+        await expect(dialog.getByText(`重新导入完成：入库 ${total} 条`)).toBeVisible()
+        await expect(dialog.getByRole('status')).toBeVisible()
         await expect.poll(() => page.evaluate(() => chrome.storage.local.get(['favoritesSync', 'mfBrowserWritePause'])), { timeout: 5000 })
             .toEqual({ favoritesSync: false, mfBrowserWritePause: null })
         const reimported = await record('after-reimport')
         expect(reimported.tree, '重新导入完成时本机浏览器树必须原样保留').toEqual(before.tree)
         expectLibraryLocations(reimported, seeded, '重导后/开同步前', false)
-        await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+        await dialog.getByRole('button', { name: '关闭', exact: true }).first().click()
         await expect(dialog).not.toBeVisible()
         expect((await driveSync(page,'status')).on).toBe(false)
         if (afterReimport) {

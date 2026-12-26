@@ -22,7 +22,11 @@ export function mountStatic(root: Hono): void {
         }
         // index.html 每请求读取（不缓存进内存）：dev 场景 web 构建产物更新后无需重启即生效
         root.get('/', c => c.html(readFileSync(path.join(webDist, 'index.html'), 'utf8')))
-        root.get('/newtab.html', c => c.html(readFileSync(path.join(webDist, 'newtab.html'), 'utf8')))
+        // 旧版独立扩展的启动地址固定于安装包，给已安装用户保留迁移说明。
+        root.get('/newtab.html', c => c.html(
+            '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>新标签页已迁出</title><main><h1>新标签页已迁出</h1><p>请在浏览器扩展管理中停用旧的「my-favorites 新标签页」，即可恢复之前的新标签页。书签管理主扩展可继续使用。</p><p>如需继续使用起始页，请安装独立项目 my-favorites-newtab 的扩展。</p><a href="/">打开藏舟管理台</a></main></html>',
+            410,
+        ))
         // D143：PWA 根文件（manifest 与 SW 必须在站点根路径才满足 scope 与 share_target）
         const ROOT_FILES: Record<string, string> = {
             'manifest.webmanifest': 'application/manifest+json',

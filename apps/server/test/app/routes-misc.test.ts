@@ -83,7 +83,7 @@ describe('导航站（F4.1/F4.2 + DEV-01）', () => {
         const html = await page.text()
         expect(html).toContain('我的导航')
         expect(html).toContain('VS Code 编辑器')
-        expect(html).toContain('my-favorites') // F4.2 页脚水印
+        expect(html).toContain('藏舟') // F4.2 页脚水印
         expect(html).toContain('grid-template-columns') // 宫格布局
     })
 

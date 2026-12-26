@@ -83,6 +83,7 @@ test.beforeAll(async () => {
             MF_ENV: 'test',
             WEB_DIST_DIR: path.resolve(here, '../../web/dist'),
             LLM_BASE_URL: `http://127.0.0.1:${llmPort}/v1`,
+            LLM_MODEL: 'mock-chat',
         },
         stdio: 'ignore',
     })
@@ -191,7 +192,7 @@ test('行内查看 Markdown（D160）：新页签渲染文档 + 下载 .md / 打
     // 完成后同页签自动刷新为干净核心内容版（含「已 AI 提纯」标识）
     await expect(preview.getByText('AI 正在提纯正文')).toBeVisible({ timeout: 10_000 })
     await expect(preview.getByText('已 AI 提纯')).toBeVisible({ timeout: 20_000 })
-    const brand = preview.getByRole('img', { name: 'my-favorites', exact: true })
+    const brand = preview.getByRole('img', { name: '藏舟', exact: true })
     await expect(brand).toBeVisible()
     await expect.poll(() => brand.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
     await expect(preview.locator('link[rel="icon"]')).toHaveAttribute('href', '/brand/favicon.svg')
@@ -272,6 +273,7 @@ test('移出资料库：行消失且书签仍在库', async () => {
     const imageRow = row(page, '一张直链图片')
     await expect(imageRow).toBeVisible({ timeout: 15_000 })
     // D101：materialized 行的移出 title 按书签去向区分（回原目录 / 保留），正则匹配两种形态
+    await imageRow.hover()
     await imageRow.getByTitle(/移出资料库/).click()
     await expect(row(page, '一张直链图片')).toHaveCount(0, { timeout: 10_000 })
 

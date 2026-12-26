@@ -72,6 +72,11 @@ it('测试不改变当前身份，不带令牌，不跟随重定向，localhost 
     expect(request).toHaveBeenCalledTimes(3)
     expect(save).not.toHaveBeenCalled()
 })
+it('localhost 探测成功后仍保存 127.0.0.1', async () => {
+    request.mockImplementation(async () => Response.json({ ok: true, deployment: 'selfhosted' }))
+    expect((await probeService('http://localhost:3900')).url).toBe('http://127.0.0.1:3900')
+    expect(save).not.toHaveBeenCalled()
+})
 it('同服务保留同步，切换只使用目标地址的凭据，断开不清空其他服务', async () => {
     await selectService({ ...cfg }, first)
     expect(cfg.favoritesSync).toBe(true)

@@ -18,9 +18,9 @@ export function handleSettings(method: string, path: string, seg: string[], ctx:
             organizeTaxonomy: db.organizeTaxonomy,
             learningEnabled: db.learningEnabled,
             learningStatus: {
-                activeModel: 3,
+                activeModel: db.learningModelVersion,
                 sampleCount: db.learningSignals.length,
-                lastTrainedAt: h(1),
+                lastTrainedAt: db.learningModelVersion ? h(1) : null,
                 lastError: null,
             },
         }
@@ -32,6 +32,7 @@ export function handleSettings(method: string, path: string, seg: string[], ctx:
             organizeRules?: string[]
             materialBookmarkPolicy?: string
             preferExistingDirs?: boolean
+            clearOrganizeCache?: boolean
             organizeCategoryCount?: number
             organizeTaxonomy?: null
             learningEnabled?: boolean
@@ -138,56 +139,83 @@ export function handleSettings(method: string, path: string, seg: string[], ctx:
 
     // D192 用量报表（演示假数据）
     if (method === 'GET' && path === '/settings/ai-usage') {
-        const range = ctx.query.get('range') || '7d'
+        const requested = ctx.query.get('range')
+        const range = requested === 'today' || requested === '30d' ? requested : '7d'
+        const dayCount = range === 'today' ? 1 : range === '30d' ? 30 : 7
+        const byDay = Array.from({ length: dayCount }, (_, i) => {
+            const d = new Date()
+            d.setDate(d.getDate() - (dayCount - 1 - i))
+            const y = d.getFullYear()
+            const m = String(d.getMonth() + 1).padStart(2, '0')
+            const dayNum = String(d.getDate()).padStart(2, '0')
+            const day = `${y}-${m}-${dayNum}`
+            const calls = 2 + ((i * 3) % 5)
+            return {
+                day,
+                calls,
+                promptTokens: calls * 2800,
+                completionTokens: calls * 800,
+                totalTokens: calls * 3600,
+                costUsdMicros: calls * 900,
+                costUsd: (calls * 900) / 1_000_000,
+                costCny: Math.round(((calls * 900) / 1_000_000) * 7.2 * 100) / 100,
+            }
+        })
+        const calls = byDay.reduce((s, r) => s + r.calls, 0)
+        const promptTokens = byDay.reduce((s, r) => s + r.promptTokens, 0)
+        const completionTokens = byDay.reduce((s, r) => s + r.completionTokens, 0)
+        const costUsdMicros = byDay.reduce((s, r) => s + r.costUsdMicros, 0)
+        const costUsd = costUsdMicros / 1_000_000
+        const unpricedCalls = Math.min(2, calls)
         return {
-            range: range === 'today' || range === '30d' ? range : '7d',
+            range,
             cnyPerUsd: 7.2,
             summary: {
-                calls: 42,
-                promptTokens: 128_400,
-                completionTokens: 36_200,
-                totalTokens: 164_600,
-                costUsdMicros: 48_600,
-                costUsd: 0.0486,
-                costCny: 0.35,
-                pricedCalls: 40,
-                unpricedCalls: 2,
-                peakCalls: 18,
-                offpeakCalls: 22,
+                calls,
+                promptTokens,
+                completionTokens,
+                totalTokens: promptTokens + completionTokens,
+                costUsdMicros,
+                costUsd,
+                costCny: Math.round(costUsd * 7.2 * 100) / 100,
+                pricedCalls: Math.max(0, calls - unpricedCalls),
+                unpricedCalls,
+                peakCalls: Math.round(calls * 0.4),
+                offpeakCalls: Math.round(calls * 0.5),
             },
             byModel: [
                 {
                     model: 'deepseek-chat',
-                    calls: 28,
-                    promptTokens: 90_000,
-                    completionTokens: 24_000,
-                    totalTokens: 114_000,
-                    costUsdMicros: 32_000,
-                    costUsd: 0.032,
-                    costCny: 0.23,
+                    calls: Math.max(1, Math.round(calls * 0.66)),
+                    promptTokens: Math.round(promptTokens * 0.7),
+                    completionTokens: Math.round(completionTokens * 0.66),
+                    totalTokens: Math.round((promptTokens + completionTokens) * 0.69),
+                    costUsdMicros: Math.round(costUsdMicros * 0.66),
+                    costUsd: Math.round(costUsdMicros * 0.66) / 1_000_000,
+                    costCny: Math.round((costUsdMicros * 0.66) / 1_000_000 * 7.2 * 100) / 100,
                     priceSource: 'seed',
-                    peakCalls: 10,
-                    offpeakCalls: 18,
+                    peakCalls: Math.round(calls * 0.24),
+                    offpeakCalls: Math.round(calls * 0.42),
                 },
                 {
                     model: 'qwen-plus',
-                    calls: 12,
-                    promptTokens: 36_000,
-                    completionTokens: 11_000,
-                    totalTokens: 47_000,
-                    costUsdMicros: 16_600,
-                    costUsd: 0.0166,
-                    costCny: 0.12,
+                    calls: Math.max(1, Math.round(calls * 0.28)),
+                    promptTokens: Math.round(promptTokens * 0.28),
+                    completionTokens: Math.round(completionTokens * 0.3),
+                    totalTokens: Math.round((promptTokens + completionTokens) * 0.285),
+                    costUsdMicros: Math.round(costUsdMicros * 0.34),
+                    costUsd: Math.round(costUsdMicros * 0.34) / 1_000_000,
+                    costCny: Math.round((costUsdMicros * 0.34) / 1_000_000 * 7.2 * 100) / 100,
                     priceSource: 'seed',
-                    peakCalls: 8,
-                    offpeakCalls: 4,
+                    peakCalls: Math.round(calls * 0.16),
+                    offpeakCalls: Math.round(calls * 0.08),
                 },
                 {
                     model: 'custom-local',
-                    calls: 2,
-                    promptTokens: 2400,
-                    completionTokens: 1200,
-                    totalTokens: 3600,
+                    calls: Math.max(1, calls - Math.round(calls * 0.66) - Math.round(calls * 0.28)),
+                    promptTokens: Math.round(promptTokens * 0.02),
+                    completionTokens: Math.round(completionTokens * 0.04),
+                    totalTokens: Math.round((promptTokens + completionTokens) * 0.025),
                     costUsdMicros: null,
                     costUsd: null,
                     costCny: null,
@@ -196,22 +224,7 @@ export function handleSettings(method: string, path: string, seg: string[], ctx:
                     offpeakCalls: 0,
                 },
             ],
-            byDay: Array.from({ length: 12 }, (_, i) => {
-                const d = new Date()
-                d.setDate(d.getDate() - i)
-                const day = d.toISOString().slice(0, 10)
-                const calls = 2 + ((i * 3) % 5)
-                return {
-                    day,
-                    calls,
-                    promptTokens: calls * 2800,
-                    completionTokens: calls * 800,
-                    totalTokens: calls * 3600,
-                    costUsdMicros: calls * 900,
-                    costUsd: (calls * 900) / 1_000_000,
-                    costCny: Math.round(((calls * 900) / 1_000_000) * 7.2 * 100) / 100,
-                }
-            }),
+            byDay,
             priceCatalog: {
                 syncedAt: new Date().toISOString(),
                 source: 'seed',
@@ -225,13 +238,6 @@ export function handleSettings(method: string, path: string, seg: string[], ctx:
                 deepseekNow: 'offpeak',
                 note: '智谱按量 API 无时段价；DeepSeek / 百炼千问按上海时区规则自动乘算。',
             },
-        }
-    }
-
-    if (method === 'POST' && path === '/settings/ai-usage/prices/refresh') {
-        return {
-            ok: true,
-            priceCatalog: { syncedAt: new Date().toISOString(), source: 'seed', modelCount: 18 },
         }
     }
 

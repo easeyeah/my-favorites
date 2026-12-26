@@ -168,6 +168,7 @@ export function Connection({
                 }
             } else if (action === 'open') {
                 await selectService(cfg, address, expected)
+                await browser.runtime.sendMessage({ type: 'sync-ensure-default' }).catch(() => undefined)
                 const result = await browser.runtime.sendMessage({ type: 'open-admin' })
                 if (!result?.ok) throw new Error('管理台打开失败，请重新打开插件。')
                 window.close()
@@ -292,12 +293,17 @@ export function Connection({
                 ) : (
                     <p className="muted mt-1 break-all text-xs">{address ? `${deploymentLabel(activeKind)} · ${address}` : '请先选择官方云或自部署'}</p>
                 )}
-                <div className="mt-2 flex justify-between text-xs">
-                    <button className="accent py-1" disabled={busy || !address.trim()} onClick={() => void run('test')}>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                    <button
+                        type="button"
+                        className="accent py-1 text-xs"
+                        disabled={busy || !address.trim()}
+                        onClick={() => void run('test')}
+                    >
                         测试连接
                     </button>
                     {editing && known.some(s => s.url === address) && (
-                        <button className="muted" disabled={busy} onClick={() => setConfirm('remove')}>
+                        <button type="button" className="btn" disabled={busy} onClick={() => setConfirm('remove')}>
                             移除地址
                         </button>
                     )}
@@ -319,9 +325,16 @@ export function Connection({
                         {confirm === 'remove' ? '移除此地址及保存的连接？' : '断开当前浏览器？'}
                         {(confirm === 'disconnect' || address === cfg.serverUrl) && '本机同步将关闭，书签会保留。'}
                     </p>
-                    <div className="flex justify-between">
-                        <button onClick={reset}>取消</button>
-                        <button className="text-red-600" onClick={() => void run(confirm)}>
+                    <div className="flex gap-2">
+                        <button type="button" className="btn flex-1" disabled={busy} onClick={reset}>
+                            取消
+                        </button>
+                        <button
+                            type="button"
+                            className="btn btn-danger flex-1"
+                            disabled={busy}
+                            onClick={() => void run(confirm)}
+                        >
                             {confirm === 'remove' ? '确认移除' : '确认断开'}
                         </button>
                     </div>
@@ -335,9 +348,9 @@ export function Connection({
                     )}
                     {busy && linked && !editing && <p role="status">处理中…</p>}
                     <div className="muted flex items-center justify-between text-xs">
-                        <span>my-favorites · v{browser.runtime.getManifest().version}</span>
+                        <span>藏舟 · v{browser.runtime.getManifest().version}</span>
                         {linked && (
-                            <button disabled={busy} onClick={() => setConfirm('disconnect')}>
+                            <button type="button" className="btn" disabled={busy} onClick={() => setConfirm('disconnect')}>
                                 断开连接
                             </button>
                         )}

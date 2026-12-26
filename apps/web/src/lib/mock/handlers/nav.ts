@@ -107,7 +107,7 @@ ${groups
             )
             .join('')}
 ${items.length === 0 ? '<p class="sum">当前范围没有可公开的书签。</p>' : ''}
-${body.config?.watermark === false ? '' : '<footer>⚡ 由 <a href="https://github.com/easeyeah/my-favorites">my-favorites</a> 生成（演示预览）</footer>'}
+${body.config?.watermark === false ? '' : '<footer>由 <a href="https://github.com/easeyeah/my-favorites">藏舟</a> 生成（演示预览）</footer>'}
 </body></html>`
     }
 

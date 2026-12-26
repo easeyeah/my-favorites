@@ -118,7 +118,7 @@
 
 **主库 / 用户库分布（D67）**：认证类（`token.revoked` / `password.changed` 显式走 `registry.audit`；`auth.*` / `user.registered` / `setup.done` 发生在未鉴权上下文 = 主库）落**主库**——跨用户共享面；数据类（导航站/偏好/供应商/Webhook/导出/归档清空）走 `store.audit` 随**当前用户库**。**出入（18 篇已登记）**：`admin.ts` 四类系统管理事件（registration_changed/user.created/user.updated/user.exported）落**发起管理员自己的库**而非主库——其他管理员不可见。
 
-**D214 归属与分权（v43）**：`audit_log` 新增 `scope`（personal/instance/restricted，存量默认 restricted）、`actor_user_id`、`subject_user_id`、`instance_id`。`store.audit` 缺省写当前请求用户 personal（actor/subject=本人、instance=部署实例）；根级认证事件按结果写 personal（已知账号）或 restricted（匿名失败/未知用户名/旧密码模式失败）；自建管理员操作写主库 instance（actor=管理员、subject=目标用户）；旧记录缺省 restricted。查询先授权过滤再 SQL 统计分页：`GET /audit` 默认 personal 仅本人；`scope=instance|restricted` 仅自建实例管理员（instance 含 restricted）；`GET /audit/:eventId` 同口径；运营员工走根级 `/internal/v1/audit`（服务身份 HMAC、仅 instance/restricted、禁止导出/个人）。个人安全记录归入账号与安全，整理撤销仍走版本历史。
+**D214 归属与分权（v43）**：`audit_log` 新增 `scope`（personal/instance/restricted，存量默认 restricted）、`actor_user_id`、`subject_user_id`、`instance_id`。`store.audit` 缺省写当前请求用户 personal（actor/subject=本人、instance=部署实例）；根级认证事件按结果写 personal（已知账号）或 restricted（匿名失败/未知用户名/旧密码模式失败）；自建管理员操作写主库 instance（actor=管理员、subject=目标用户）；旧记录缺省 restricted。查询先授权过滤再 SQL 统计分页：`GET /audit` 默认 personal 仅本人；`scope=instance|restricted` 仅自建实例管理员（instance 含 restricted）；`GET /audit/:eventId` 同口径；运营员工走根级 `/internal/v1/audit`（服务身份 HMAC、仅 instance/restricted、禁止导出/个人）。个人安全记录归入用户中心，整理撤销仍走版本历史。
 
 **保留**：`store.pruneRetention()` 删 `audit_log WHERE id <= MAX(id)-1000`（每库保最近 1000 条），由 `startRetentionPrune` 启动 + 每日逐用户执行（22 篇）。
 
@@ -139,7 +139,7 @@
 
 **「集成与自动化」`webhooks`（WebhooksCard）**：列表 = 启停 Switch + url（mono）+ 「测试」+ 删除（红）+ 事件徽章行；「添加 Webhook」弹窗只露**接收地址 + 订阅事件**三个胶囊（新增收藏/自动收纳/检测完成），url 校验 `^https?:\/\/`、至少订阅一种；文案「隐私域名永不外发；内网地址默认拦截」。启停开关走 `PATCH /settings/webhooks/:id`（服务端无此路由 → 真实实例 404，§6）；`?mock` 演示分支实现了 PATCH（mock 比真实实现「更正确」，D109 同族危险信号）。表单不露 secret/granularity（API 支持，UI 未做）。
 
-**「操作日志」`audit`（AuditCard，D83/D85）**：只读列表——中文动作徽章（`AUDIT_KINDS` 20 种映射，语义色：登录=绿/失败=红/限速=琥珀/其余中性；**内部动作码只留在徽章 `title` 悬停**；未知 kind 统一「其他操作」）+ 完整 detail 摘要 + 来源（IP，`sm` 以上显示）+ 时间（相对时间，`title` 悬停准确本地时间）；`.data-row` 整行悬停高亮、独立分割线；`NumberedPagination` 每页 25 条服务端分页、按钮 `size="xs"`（D85）；「刷新」回第 1 页；加载失败 `role="alert"` 明确提示 + 重试按钮。尾注「各日志库保留最近 1000 条，不记录密码或令牌内容」。
+**「个人安全记录」（AuditCard，D254）** 从「用户中心」的栏目菜单进入 `#account/activity`，右栏挂载后请求记录。行内先显示动作与相对时间，展开查看完整说明、来源和精确时间。展开后的详情文字保持常规字重。列表行复用 `.list-row`，与登录会话及其他管理列表同高。相邻、同日、同来源且原始说明相同的成功登录在同页聚成一行，保留每次详情。每页 10 条，分页以原始条数为准，超过一页显示页码。刷新回第一页，失败可重试。
 
 ## 3. 交互设计
 
@@ -148,7 +148,7 @@
 | Hook 启停 | Switch 点击即切换（乐观 UI + 重新拉列表）；真实实例当前 404 失败仅 toast | §2.7 / §6 |
 | Hook 测试 | 「测试」按钮逐行发起，`testing` 态防重复点击；结果 toast（成功「测试事件已发送」/ 失败带 `error` 原因） | 显式点击结果必可见（D109 教训） |
 | Hook 删除 | 直接删除无二次确认（可重建、低危） | WebhooksCard `remove` |
-| 审计只读 | 无任何写入口；行内无操作按钮；高亮不代表可点击（无 pointer） | AGENTS.md 表格规范 |
+| 审计详情 | 行内折叠支持键盘展开，显示原始说明、来源与时间 | D254 |
 | 审计刷新 | 刷新强制回第 1 页（`setPage(1)` + revision 触发重取） | D83 |
 | 失败恢复 | 请求失败展示「操作日志加载失败，请重试」+ 重试按钮，不清空旧数据结构态 | D83「失败明确提示并可重试」 |
 

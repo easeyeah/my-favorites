@@ -1,5 +1,5 @@
 /** D137④：Pipeline scan 域方法组（partial-class，this: Pipeline；D130 store 模式） */
-import { classifyMaterialKind, MATERIAL_ARTICLE_MIN_TEXT } from '@mf/shared'
+import { classifyMaterialKind, isSiteHomepageUrl, MATERIAL_ARTICLE_MIN_TEXT } from '@mf/shared'
 import { judgeContentPages, MATERIAL_JUDGE_CONFIDENCE } from '../materials/material-judge'
 import { sha256Text } from '../../security/hash'
 import { currentUserId, runAsUser } from '../../db/tenancy'
@@ -145,6 +145,10 @@ export const scanMethods = {
             return
         }
         let text = cand.authorized_text ?? ''
+        if (cls.kind === 'article' && isSiteHomepageUrl(bm.url_canonical)) {
+            this.setCandidateState(cand, 'done', 'home_entry')
+            return
+        }
         if (cls.kind === 'article') {
             // 判定缓存优先：同一正文（指纹一致）直接复用既有结论，不重问模型（防翻转、省成本）；
             // cachedVerdict === "entry" → 留书签；"content" → 沿用既有判定直接落到下方物化+转换

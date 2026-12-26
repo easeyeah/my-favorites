@@ -1581,6 +1581,133 @@ export const MIGRATION_V44_PERMANENT_BOOKMARK_ROOTS: Migration = {
     },
 }
 
+/**
+ * D248：去掉疑似失效中间态。存量 suspect 里 HTTP 521 升为确认失效，其余恢复正常。
+ */
+export const MIGRATION_V45_CLEAR_SUSPECT_STATUS: Migration = {
+    version: 45,
+    name: 'clear_suspect_status',
+    up: db => {
+        db.prepare(
+            `UPDATE bookmarks
+       SET status = 'dead', suspect_streak = 0, last_fail_reason = 'HTTP 521 源站不可用'
+       WHERE status = 'suspect' AND last_fail_reason LIKE 'HTTP 521%'`,
+        ).run()
+        db.prepare(
+            `UPDATE bookmarks
+       SET status = 'normal', suspect_streak = 0, last_fail_reason = NULL
+       WHERE status = 'suspect'`,
+        ).run()
+    },
+}
+
+/**
+ * D249：去掉目录 / 整库整理预览。存量待评估任务放弃，零变更；所选重新归类的待确认保留。
+ */
+export const MIGRATION_V46_DISCARD_LIBRARY_PREVIEW: Migration = {
+    version: 46,
+    name: 'discard_library_preview',
+    up: db => {
+        db.prepare(
+            `UPDATE organize_task
+       SET status = 'discarded', error = 'preview_removed', finished_at = ?, can_continue = 0,
+           lease = NULL, lease_at = NULL
+       WHERE status = 'review' AND scope != 'selection'`,
+        ).run(new Date().toISOString())
+    },
+}
+
+/**
+ * 书签图标按站点缓存：同一 host 只抓一次，后台补扫回填缺图书签。
+ * 存量 data URL 图标回填到站点表，远程地址留给补扫升级。
+ */
+/**
+ * 登录会话绑定客户端标识。同一浏览器或插件再次登录时替换旧令牌，
+ * 避免只签发不收回导致会话列表堆积。
+ */
+export const MIGRATION_V49_TOKEN_CLIENT: Migration = {
+    version: 49,
+    name: 'token_client_id',
+    up: db => {
+        const cols = db.prepare('PRAGMA table_info(tokens)').all() as Array<{ name: string }>
+        if (!cols.some(c => c.name === 'client_id')) {
+            db.exec('ALTER TABLE tokens ADD COLUMN client_id TEXT')
+        }
+        db.exec('CREATE INDEX IF NOT EXISTS idx_tokens_client ON tokens(user_id, client_id)')
+    },
+}
+
+export const MIGRATION_V48_SITE_FAVICON: Migration = {
+    version: 48,
+    name: 'site_favicon_cache',
+    up: db => {
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS site_favicon (
+        host TEXT PRIMARY KEY,
+        favicon_url TEXT,
+        fail_reason TEXT,
+        fetched_at TEXT,
+        next_attempt_at TEXT
+      );
+    `)
+        const rows = db
+            .prepare(
+                `SELECT url_canonical, favicon_url FROM bookmarks
+                 WHERE favicon_url LIKE 'data:image/%'`,
+            )
+            .all() as Array<{ url_canonical: string; favicon_url: string }>
+        const insert = db.prepare(
+            `INSERT INTO site_favicon (host, favicon_url, fail_reason, fetched_at, next_attempt_at)
+             VALUES (?, ?, NULL, ?, NULL)
+             ON CONFLICT(host) DO NOTHING`,
+        )
+        const ts = new Date().toISOString()
+        for (const row of rows) {
+            try {
+                const parsed = new URL(row.url_canonical)
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue
+                const host = parsed.host.toLowerCase()
+                if (!host) continue
+                insert.run(host, row.favicon_url, ts)
+            } catch {
+                /* 坏网址跳过 */
+            }
+        }
+    },
+}
+
+/**
+ * D252：整理过程流、规划检查点、完整视野与结构方案落库。
+ * 主题缓存指纹升级后旧行自然失效，本迁移不删缓存表。
+ */
+export const MIGRATION_V47_ORGANIZE_AGENT: Migration = {
+    version: 47,
+    name: 'organize_agent_vision_events',
+    up: db => {
+        const addColumn = (table: string, column: string, decl: string): void => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            if (!cols.some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+        }
+        addColumn('organize_task', 'checkpoint_json', 'TEXT')
+        addColumn('organize_task', 'vision_json', 'TEXT')
+        addColumn('organize_task', 'structure_json', 'TEXT')
+        addColumn('organize_task', 'tree_fingerprint', 'TEXT')
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS organize_task_event (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES organize_task(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        phase TEXT NOT NULL,
+        message TEXT NOT NULL,
+        bookmark_id TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(task_id, seq)
+      );
+      CREATE INDEX IF NOT EXISTS idx_organize_task_event_task ON organize_task_event(task_id, seq);
+    `)
+    },
+}
+
 export const MIGRATION_V43_DEPLOYMENT_AUDIT_ENTITLEMENT: Migration = {
     version: 43,
     name: 'deployment_audit_entitlement',
@@ -1667,6 +1794,11 @@ export const MIGRATIONS: Migration[] = [
     MIGRATION_V42_ANALYTICS_COST_PREVIEW,
     MIGRATION_V43_DEPLOYMENT_AUDIT_ENTITLEMENT,
     MIGRATION_V44_PERMANENT_BOOKMARK_ROOTS,
+    MIGRATION_V45_CLEAR_SUSPECT_STATUS,
+    MIGRATION_V46_DISCARD_LIBRARY_PREVIEW,
+    MIGRATION_V47_ORGANIZE_AGENT,
+    MIGRATION_V48_SITE_FAVICON,
+    MIGRATION_V49_TOKEN_CLIENT,
 ]
 
 export function appliedVersions(db: DatabaseSync): Set<number> {

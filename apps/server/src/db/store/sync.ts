@@ -411,6 +411,48 @@ export const syncMethods = {
         return result.changes !== 0
     },
 
+    readBrowserOrder(this: Store): { folders: string[]; bookmarks: string[] } | null {
+        const row = this.db.prepare("SELECT value FROM sync_meta WHERE key = 'browser_order'").get() as
+            | { value: string }
+            | undefined
+        if (!row?.value) return null
+        try {
+            const parsed = JSON.parse(row.value) as { folders?: unknown; bookmarks?: unknown }
+            const folders = Array.isArray(parsed.folders) ? parsed.folders.filter((id): id is string => typeof id === 'string') : []
+            const bookmarks = Array.isArray(parsed.bookmarks)
+                ? parsed.bookmarks.filter((id): id is string => typeof id === 'string')
+                : []
+            return { folders, bookmarks }
+        } catch {
+            return null
+        }
+    },
+
+    /** 导入批次按遍历顺序追加尚未入列的目录和书签；已有顺序保持不动，避免补入冲掉收藏夹位置。 */
+    rememberImportedBrowserOrder(this: Store, folders: string[], bookmarks: string[]): boolean {
+        const current = this.readBrowserOrder() ?? { folders: [], bookmarks: [] }
+        const nextFolders = [...current.folders]
+        const nextBookmarks = [...current.bookmarks]
+        const seenFolders = new Set(nextFolders)
+        const seenBookmarks = new Set(nextBookmarks)
+        for (const id of folders) {
+            if (!id || seenFolders.has(id)) continue
+            seenFolders.add(id)
+            nextFolders.push(id)
+        }
+        for (const id of bookmarks) {
+            if (!id || seenBookmarks.has(id)) continue
+            seenBookmarks.add(id)
+            nextBookmarks.push(id)
+        }
+        if (nextFolders.length === current.folders.length && nextBookmarks.length === current.bookmarks.length) return false
+        return this.saveBrowserOrder(nextFolders, nextBookmarks)
+    },
+
+    clearBrowserOrder(this: Store): void {
+        this.db.prepare("DELETE FROM sync_meta WHERE key = 'browser_order'").run()
+    },
+
     /** 库代际标识（迁移 v15 生成）：DB 恢复/替换后与设备存储的代际不符 → reset_required */
     syncGeneration(this: Store): string {
         const row = this.db.prepare("SELECT value FROM sync_meta WHERE key = 'generation'").get() as

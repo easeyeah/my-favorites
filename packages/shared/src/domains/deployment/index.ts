@@ -59,7 +59,7 @@ export interface AuditPageDto {
 
 export type HostingState = 'active' | 'trial' | 'expired'
 
-/** D209 云端权益快照：永久资格、托管有效期、首次体验与 AI 点数分开判断 */
+/** D261 云端权益快照：永久资格、托管有效期与首次体验分开判断 */
 export interface EntitlementSnapshot {
     userId: string
     plan: 'free' | 'pro'
@@ -69,14 +69,17 @@ export interface EntitlementSnapshot {
     hostingExpiresAt: string | null
     /** 过期只读：允许查看、导出与主动迁移，不允许写入与同步 */
     readOnly: boolean
+    /** Pro 且托管未到期时可使用官方模型 */
+    officialAi?: boolean
     /** null = 不限 */
     bookmarkLimit: number | null
-    /** D216 仅允许第一次成功导入突破条数限制 */
+    /** D216 首次导入授权。书签条数上限已取消，该字段不再放宽写入。 */
     firstImportUnlimited?: boolean
     trialEndsAt?: string
     snapshotLimitBytes: number | null
     navSiteLimit: number | null
-    aiPoints: number
+    /** 旧协议兼容字段；D261 起不再使用点数 */
+    aiPoints?: number
     updatedAt: string
     /** 服务端缓存有效截止时间（运营服务不可用时按有效缓存执行普通写入） */
     validUntil: string
@@ -119,6 +122,89 @@ export interface OpsEntitlementResponse {
     protocolVersion: typeof OPS_PROTOCOL_VERSION
     revision: string
     snapshot: EntitlementSnapshot
+}
+
+export type BillingKind = 'purchase' | 'renew'
+export type BillingChannel = 'mock' | 'alipay' | 'wechat'
+export type BillingOrderStatus = 'pending' | 'paid' | 'expired'
+
+export interface BillingCatalog {
+    protocolVersion: typeof OPS_PROTOCOL_VERSION
+    purchaseCents: number
+    renewCents: number
+    channels: Array<{ id: BillingChannel; label: string }>
+    paymentReady: boolean
+    hint?: string
+}
+
+export interface BillingCheckoutRequest {
+    userId: string
+    kind: BillingKind
+    channel: BillingChannel
+}
+
+export interface BillingOrderView {
+    protocolVersion: typeof OPS_PROTOCOL_VERSION
+    orderId: string
+    userId: string
+    kind: BillingKind
+    cents: number
+    channel: BillingChannel
+    status: BillingOrderStatus
+    payUrl?: string
+    paidAt?: string
+    createdAt?: string
+    providerRef?: string
+    channelLabel?: string
+}
+
+/** 运营侧按账号列出订单。产品核心只把当前登录账号 ID 传给该接口。 */
+export interface BillingOrderListResponse {
+    protocolVersion: typeof OPS_PROTOCOL_VERSION
+    userId: string
+    orders: BillingOrderView[]
+    page: number
+    pageSize: number
+    pages: number
+    total: number
+}
+
+export interface BillingOrderListQuery {
+    status?: BillingOrderStatus
+    page?: number
+    pageSize?: number
+}
+
+/** 管理台支付记录：商品、状态、渠道已转成用户说法，时间为上海时区。 */
+export interface PaymentRecordView {
+    orderId: string
+    kind: BillingKind
+    product: string
+    cents: number
+    amount: string
+    status: BillingOrderStatus
+    statusLabel: string
+    channel: BillingChannel
+    paymentMethod: string
+    preview: boolean
+    createdAt: string | null
+    createdAtLabel: string | null
+    paidAt: string | null
+    paidAtLabel: string | null
+    providerRef: string | null
+    time: string | null
+    timeLabel: string | null
+    payUrl?: string
+    hostingResult?: string
+    previewNote?: string
+}
+
+export interface PaymentRecordListView {
+    records: PaymentRecordView[]
+    total: number
+    page: number
+    pageSize: number
+    pages: number
 }
 
 export interface OpsAiReserveRequest {
@@ -171,6 +257,14 @@ export const OPS_ENDPOINTS = {
     /** D245：云核心上报基础网址 */
     baseUrlObserve: '/internal/v1/base-urls/observe',
     baseUrlLookup: (host: string) => `/internal/v1/base-urls/${encodeURIComponent(host)}`,
+    /** D261：云端用户发起开通或续费 */
+    billingCheckout: '/internal/v1/billing/checkout',
+    billingOrder: (orderId: string) => `/internal/v1/billing/orders/${encodeURIComponent(orderId)}`,
+    billingUserOrders: (userId: string) => `/internal/v1/billing/users/${encodeURIComponent(userId)}/orders`,
+    billingUserOrder: (userId: string, orderId: string) =>
+        `/internal/v1/billing/users/${encodeURIComponent(userId)}/orders/${encodeURIComponent(orderId)}`,
+    billingCatalog: '/internal/v1/billing/catalog',
+    billingMockPay: (orderId: string) => `/internal/v1/billing/orders/${encodeURIComponent(orderId)}/mock-pay`,
 } as const
 
 export const OPS_HEADERS = {
@@ -188,6 +282,8 @@ export const ENTITLEMENT_ERROR_CODES = {
     quotaExceeded: 'quota_exceeded',
     unavailable: 'entitlement_unavailable',
     insufficientPoints: 'ai_points_insufficient',
+    officialAiDenied: 'official_ai_denied',
+    paymentUnavailable: 'payment_unavailable',
 } as const
 
 export type EntitlementErrorCode = (typeof ENTITLEMENT_ERROR_CODES)[keyof typeof ENTITLEMENT_ERROR_CODES]

@@ -75,8 +75,8 @@ export function PrivacyCard() {
                         {patterns.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE).map((pattern, index) => (
                             <li key={pattern}>
                                 {index > 0 && <div aria-hidden className="mx-2 h-px bg-border/60" />}
-                                <div className="data-row flex items-center gap-2 px-2 py-1.5">
-                                    <code className="min-w-0 flex-1 break-all text-[13px]">{pattern}</code>
+                                <div className="data-row list-row gap-2">
+                                    <code className="min-w-0 flex-1 break-all text-sm">{pattern}</code>
                                     <Button
                                         variant="ghost"
                                         size="xs"

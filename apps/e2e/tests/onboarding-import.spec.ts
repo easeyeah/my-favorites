@@ -68,12 +68,6 @@ test('管理台首页导入本机书签：多级目录入库 + 超长标题不�
     const opened = context.waitForEvent('page')
     await popup.getByText('保存并前往管理台').click()
     const web = await opened
-    await web.locator('#login-username').fill(FIXTURE_ADMIN.username)
-    await web.locator('#login-password').fill(FIXTURE_ADMIN.password)
-    await web.locator('button[type=submit]').click()
-    await expect(web.getByRole('button', { name: '浏览器已连接' })).toBeVisible()
-    await expect(web).toHaveURL(AUTH_BASE + '/#overview')
-
     const stamp = Date.now()
     const parentTitle = `验收目录${stamp}`
     const childTitle = `子目录${stamp}`
@@ -93,12 +87,17 @@ test('管理台首页导入本机书签：多级目录入库 + 超长标题不�
     await createBookmark(helper, '1', longTitle, longUrl)
     await helper.close()
 
-    await web.reload()
-    await expect(web.getByTestId('empty-guide')).toBeVisible()
-    await web.getByRole('button', { name: /导入本机/ }).click()
+    await web.locator('#login-username').fill(FIXTURE_ADMIN.username)
+    await web.locator('#login-password').fill(FIXTURE_ADMIN.password)
+    await web.locator('button[type=submit]').click()
+    await expect(web.getByRole('button', { name: '浏览器已连接' })).toBeVisible()
+    await expect(web).toHaveURL(AUTH_BASE + '/#overview')
+
+    await expect(web.getByRole('button', { name: /导入本机 4 条/ })).toBeVisible()
+    await web.getByRole('button', { name: /导入本机 4 条/ }).click()
     await expect(web.getByTestId('import-result')).toBeVisible({ timeout: 120_000 })
-    await expect(web.getByRole('heading', { name: /下午好|早上好|晚上好|中午好/ })).toBeVisible()
-    await expect(web.getByText(/共 4 条书签/).first()).toBeVisible()
+    await expect(web.getByRole('heading', { name: /下午好|早上好|晚上好|中午好/ })).toBeVisible({ timeout: 120_000 })
+    await expect(web.getByText(/共 4 条书签/).first()).toBeVisible({ timeout: 120_000 })
 
     const folders = (await api('/folders')) as LibFolder[]
     const parent = folders.find(f => f.name === parentTitle)

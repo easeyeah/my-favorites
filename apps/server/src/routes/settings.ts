@@ -18,7 +18,6 @@ import {
     listActiveWindowRuleLabels,
     microsToUsd,
     priceCatalogStatus,
-    refreshPriceCatalog,
     resolvePriceBand,
     usdToCny,
 } from '../services/ai-pricing'
@@ -131,11 +130,6 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
         })
     })
 
-    api.post('/settings/ai-usage/prices/refresh', async c => {
-        const catalog = await refreshPriceCatalog(true)
-        return c.json({ ok: true, priceCatalog: catalog })
-    })
-
     // 拉取供应商在线模型列表（OpenAI 兼容 GET /models；Anthropic 走自有端点与协议头）
     api.get('/settings/providers/:id/models', async c => {
         const row = store.enabledProviderConfigs().find(r => r.id === c.req.param('id'))
@@ -219,6 +213,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
             organizeRules?: unknown
             materialBookmarkPolicy?: unknown
             preferExistingDirs?: unknown
+            clearOrganizeCache?: unknown
             organizeCategoryCount?: unknown
             organizeTaxonomy?: unknown
             modules?: unknown
@@ -242,6 +237,9 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
             }
             store.setPref('organize_prefer_existing_dirs', body.preferExistingDirs)
         }
+        if (body.clearOrganizeCache === true) {
+            store.clearTopicVerdictCache()
+        }
         if (body.organizeCategoryCount !== undefined) {
             const n = Math.trunc(Number(body.organizeCategoryCount))
             if (!Number.isFinite(n) || n < ORGANIZE_CATEGORY_COUNT_MIN || n > ORGANIZE_CATEGORY_COUNT_MAX) {
@@ -249,7 +247,7 @@ export function mountSettings(api: Hono, ctx: RouteContext): void {
             }
             store.setPref('organize_category_count', n)
         }
-        // D125：清空已应用的大类骨架（下次整库预览重新设计）。只接受 null。
+        // D125：清空已应用的大类骨架（下次整库整理重新设计）。只接受 null。
         if (body.organizeTaxonomy !== undefined) {
             if (body.organizeTaxonomy !== null) return c.json({ error: 'invalid_organize_taxonomy' }, 400)
             store.setPref('organize_library_taxonomy', null)

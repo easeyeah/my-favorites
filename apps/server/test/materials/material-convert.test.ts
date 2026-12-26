@@ -576,7 +576,7 @@ describe('D91 收纳盒自动转资料', () => {
                 readBody: async () => Buffer.from(`<html>${'这是工具首页的导航菜单和功能列表。'.repeat(100)}</html>`),
             }),
         })
-        const id = await addInboxItem('https://long-tool.example.net/', '看似文章的标题')
+        const id = await addInboxItem('https://long-tool.example.net/product', '看似文章的标题')
         await processAndDrain(id)
         expect(prompts).toHaveLength(1)
         expect(prompts[0]).toContain('导航菜单和功能列表')

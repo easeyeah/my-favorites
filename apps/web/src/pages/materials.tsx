@@ -7,7 +7,7 @@
  * 书签库左树（层级缩进 + 计数 + 点选筛选）。
  * D66 简化：分类与标签双维度并存仍嫌复杂——**UI 只保留分类**；标签退回数据层（仍生成、
  * 仍进 MCP/导出，供 AI 检索），不再作为人的浏览维度。
- * 行 = 标题 + 已存全文徽章 + 📸 + 分类徽章 + 行内操作（打开原页/导出/移出）。
+ * 行 = 标题 + 已存全文徽章 + 分类徽章 + 查看入口；打开原页 / 重提 / 恢复 / 移出在当前行、悬停或键盘焦点时出现。
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -39,6 +39,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { EmptyState, NumberedPagination, PageScroll, PageHeader, timeAgo, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
 import { useLiveRefresh } from '@/lib/live-refresh'
@@ -383,6 +384,16 @@ export function Materials() {
     }
 
     const filtersActive = filter !== '' || q !== '' || catFilter !== null || uncategorized
+    const headerScope = q.trim()
+        ? `「${q.trim()}」的搜索结果`
+        : uncategorized
+          ? '未分类'
+          : catFilter
+            ? catFilter.split('/').join(' / ')
+            : '全部资料'
+    const headerKind = filter ? ` · ${KIND_META[filter].label}` : ''
+    const headerCount = loading && items.length === 0 && loadError === null ? '…' : `${total} 条`
+    const headerSub = `${headerScope}${headerKind} · ${headerCount}`
 
     // D158/D160 知识库导出：范围 = 当前筛选（与列表同一筛选参数）/全部；唯一形态 = Markdown
     // 压缩包直下（在线查看收口在行内「查看 Markdown」，D160 用户拍板批量不留预览）。
@@ -418,7 +429,7 @@ export function Materials() {
             <PageHeader
                 icon={<LibraryBig className="size-4" />}
                 title="资料库"
-                sub="收藏内容经 AI 自动分类入库：文章存全文、视频留封面、图片存主图——AI 工具可经 MCP 直连本库检索与阅读"
+                sub={headerSub}
                 right={
                     <>
                         {/* D162：已移出资料入口——只在有已移出条目时出现（D59），低频恢复收进弹窗；
@@ -446,38 +457,68 @@ export function Materials() {
                 }
             />
 
-            <div className="flex flex-col gap-3 md:flex-row md:gap-5">
-                <button
-                    className="flex items-center gap-2 self-start rounded-lg px-2 py-1.5 text-sm font-medium md:hidden"
-                    aria-expanded={mobileCategoriesOpen}
-                    aria-controls="material-categories"
-                    onClick={() => setMobileCategoriesOpen(open => !open)}
-                >
-                    <ChevronRight className={cn('size-4', mobileCategoriesOpen && 'rotate-90')} />
-                    {catFilter ?? (uncategorized ? '未分类' : '全部资料')}
-                </button>
-                {/* 左：分类菜单（D65 资料自有分类，不用书签目录；D162 同日补记视觉与书签页左栏同构：
-                    中性选中胶囊 bg-accent + 弱化计数 + 文字悬停，不再用 primary 色底） */}
-                {/* p-1：聚焦 ring-[3px] 画在输入框外侧，overflow 容器零内边距会把上/左/右三边裁掉
-                    （书签页搜索在页面流里无裁切——D162 补记三修复「高亮乱」）；w-[238px] 补回内容宽 230px */}
-                <aside id="material-categories" aria-label="资料分类" className={cn(
-                    'scroll-slim w-full shrink-0 self-start p-1 md:sticky md:top-32 md:block md:max-h-[calc(100vh-11rem)] md:w-[238px] md:overflow-y-auto',
-                    !mobileCategoriesOpen && 'hidden',
-                )}>
-                    {/* D162 同日补记三：搜索住左栏顶（分类上方）；<md 左栏隐藏，移动端副本见右栏顶行 */}
-                    <div className="relative mb-3 hidden md:block">
-                        <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" />
-                        <Input
-                            value={q}
-                            onChange={e => {
-                                setQ(e.target.value)
+            {/* 与书签页同构：页头下先是搜索 + 筛选工具栏，再进入左菜单 / 右列表 */}
+            <div className="content-well">
+            <div className="mb-4 flex flex-wrap items-center justify-end gap-2.5">
+                <div className="relative w-full md:mr-auto md:w-56">
+                    <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" />
+                    <Input
+                        value={q}
+                        onChange={e => {
+                            setQ(e.target.value)
+                            setPage(1)
+                        }}
+                        aria-label="搜索资料标题、标签、摘要与全文"
+                        placeholder="搜索资料或标签…"
+                        className="w-full rounded-full pl-8"
+                    />
+                </div>
+                <div className="flex min-h-9 flex-wrap items-center justify-end gap-1.5">
+                    {[
+                        { key: '' as KindFilter, label: '全部', n: counts.total },
+                        { key: 'article' as KindFilter, label: '文章', n: counts.article },
+                        { key: 'video' as KindFilter, label: '视频', n: counts.video },
+                        { key: 'image' as KindFilter, label: '图片', n: counts.image },
+                    ].map(f => (
+                        <button
+                            key={f.key || 'all'}
+                            onClick={() => {
+                                setFilter(f.key)
                                 setPage(1)
                             }}
-                            aria-label="搜索资料标题、标签、摘要与全文"
-                            placeholder="搜索资料或标签…"
-                            className="w-full rounded-full pl-8"
-                        />
-                    </div>
+                            aria-pressed={filter === f.key}
+                            className={cn(
+                                'rounded-full px-3 py-1 text-xs transition-colors',
+                                filter === f.key
+                                    ? 'bg-primary font-medium text-primary-foreground'
+                                    : 'bg-muted text-muted-foreground hover:text-foreground',
+                            )}
+                        >
+                            {f.label}
+                            <span className="tabular ml-1 opacity-70">{f.n}</span>
+                        </button>
+                    ))}
+                </div>
+            </div>
+
+            <button
+                className="mb-2 flex items-center gap-2 self-start rounded-lg px-2 py-1.5 text-sm font-medium md:hidden"
+                aria-expanded={mobileCategoriesOpen}
+                aria-controls="material-categories"
+                onClick={() => setMobileCategoriesOpen(open => !open)}
+            >
+                <ChevronRight className={cn('size-4', mobileCategoriesOpen && 'rotate-90')} />
+                {catFilter ?? (uncategorized ? '未分类' : '全部资料')}
+            </button>
+
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-[230px_1fr]">
+                {/* 左：分类菜单（D65 资料自有分类，不用书签目录；视觉与书签页左栏同构） */}
+                <aside id="material-categories" aria-label="资料分类" className={cn(
+                    'md:block',
+                    !mobileCategoriesOpen && 'hidden',
+                )}>
+                    <div className="md:sticky md:top-32">
+                    <ScrollArea className="md:max-h-[calc(100vh-11rem)] md:pr-1">
                     <button
                         onClick={() => {
                             setMobileCategoriesOpen(false)
@@ -592,52 +633,12 @@ export function Materials() {
 
                     {/* D66 简化：AI 标签不再作为人的浏览维度（分类与标签双维度并存仍嫌复杂）——
               标签退回数据层（仍生成、仍进 MCP/导出，供 AI 检索） */}
+                    </ScrollArea>
+                    </div>
                 </aside>
 
-                {/* 右：筛选 + 行式列表 */}
-                <div className="min-w-0 flex-1">
-                    {/* 移动端搜索（左栏 <md 隐藏；桌面端搜索住左栏分类上方，见 aside 顶部） */}
-                    <div className="relative mb-3 md:hidden">
-                        <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" />
-                        <Input
-                            value={q}
-                            onChange={e => {
-                                setQ(e.target.value)
-                                setPage(1)
-                            }}
-                            aria-label="搜索资料标题、标签、摘要与全文"
-                            placeholder="搜索资料或标签…"
-                            className="w-full rounded-full pl-8"
-                        />
-                    </div>
-                    {/* D162 同日补记三：类型 chips 右置，与左栏搜索保持同一水平带 */}
-                    <div className="mb-3 flex min-h-9 flex-wrap items-center justify-end gap-1.5">
-                        {[
-                            { key: '' as KindFilter, label: '全部', n: counts.total },
-                            { key: 'article' as KindFilter, label: '文章', n: counts.article },
-                            { key: 'video' as KindFilter, label: '视频', n: counts.video },
-                            { key: 'image' as KindFilter, label: '图片', n: counts.image },
-                        ].map(f => (
-                            <button
-                                key={f.key || 'all'}
-                                onClick={() => {
-                                    setFilter(f.key)
-                                    setPage(1)
-                                }}
-                                aria-pressed={filter === f.key}
-                                className={cn(
-                                    'rounded-full px-3 py-1 text-xs transition-colors',
-                                    filter === f.key
-                                        ? 'bg-primary font-medium text-primary-foreground'
-                                        : 'bg-muted text-muted-foreground hover:text-foreground',
-                                )}
-                            >
-                                {f.label}
-                                <span className="tabular ml-1 opacity-70">{f.n}</span>
-                            </button>
-                        ))}
-                    </div>
-
+                {/* 右：行式列表 */}
+                <div className="min-w-0">
                     {loadError && (
                         <div
                             role="alert"
@@ -673,29 +674,29 @@ export function Materials() {
                                 return (
                                     <li key={it.id}>
                                         {/* 规范 #4：整行 hover/focus-within；分隔线独立于圆角数据行。 */}
-                                        <div className="data-row library-row m-1 flex items-center gap-3 px-3 py-2.5">
+                                        <div className="data-row library-row group m-1 flex items-start gap-3 px-3 py-2.5 sm:items-center">
                                             {/* 位 1+2：标题行 + 分类标签行 */}
                                             <div className="min-w-0 flex-1">
-                                                <div className="flex min-w-0 items-center gap-1.5">
-                                                    <KindIcon className="text-muted-foreground size-3.5 shrink-0" />
+                                                <div className="flex min-w-0 items-start gap-1.5 sm:items-center">
+                                                    <KindIcon className="text-muted-foreground mt-0.5 size-3.5 shrink-0 sm:mt-0" />
                                                     <a
                                                         href={it.url_raw}
                                                         target="_blank"
                                                         rel="noreferrer"
-                                                        className="truncate text-[13px] font-medium underline-offset-2 hover:text-primary hover:underline"
+                                                        className="line-clamp-2 text-[13px] font-medium underline-offset-2 hover:text-primary hover:underline sm:truncate"
                                                     >
                                                         {it.title}
                                                     </a>
                                                     {it.type === 'article' && it.l2_len > 0 && (
                                                         <Badge
                                                             variant="secondary"
-                                                            className="text-primary bg-primary/10 shrink-0 px-1.5 py-0 text-[10px]"
+                                                            className="text-primary bg-primary/10 hidden shrink-0 px-1.5 py-0 text-[10px] sm:inline-flex"
                                                         >
                                                             已存全文
                                                         </Badge>
                                                     )}
                                                     {it.snapshot_count > 0 && (
-                                                        <span className="shrink-0 text-[10px]" title="已有原页快照">
+                                                        <span className="hidden shrink-0 text-[10px] sm:inline" title="已有原页快照">
                                                             <Camera aria-hidden size={14} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" />
                                                         </span>
                                                     )}
@@ -711,30 +712,20 @@ export function Materials() {
                                                             {it.category.split('/').join(' / ')}
                                                         </Badge>
                                                     )}
+                                                    <span className="text-muted-foreground text-[11px] sm:hidden">
+                                                        {meta.label} · {hostOf(it.url_canonical)} · {timeAgo(it.created_at)}
+                                                    </span>
                                                 </div>
                                             </div>
                                             {/* 位 3：类型 · 来源 · 时间 */}
-                                            <div className="text-muted-foreground shrink-0 text-right text-[11px] leading-relaxed">
+                                            <div className="text-muted-foreground hidden shrink-0 text-right text-[11px] leading-relaxed sm:block">
                                                 <p>
                                                     {meta.label} · {hostOf(it.url_canonical)}
                                                 </p>
                                                 <p>{timeAgo(it.created_at)}</p>
                                             </div>
-                                            {/* 位 4：行内操作 */}
+                                            {/* 位 4：查看入口常驻，其余操作在当前行 / 悬停 / 焦点时出现 */}
                                             <div className="flex shrink-0 items-center gap-0.5">
-                                                <Button
-                                                    variant="ghost"
-                                                    size="xs"
-                                                    className="size-7 p-0"
-                                                    title="打开原页"
-                                                    aria-label={`打开原页：${it.title}`}
-                                                    disabled={busy}
-                                                    onClick={() =>
-                                                        window.open(it.url_raw, '_blank', 'noopener,noreferrer')
-                                                    }
-                                                >
-                                                    <ArrowUpRight data-icon="inline-start" aria-hidden="true" />
-                                                </Button>
                                                 <Button
                                                     variant="ghost"
                                                     size="xs"
@@ -753,6 +744,20 @@ export function Materials() {
                                                     ) : (
                                                         <Eye data-icon="inline-start" aria-hidden="true" />
                                                     )}
+                                                </Button>
+                                                <div className="row-actions-more" data-busy={pending ? 'true' : undefined}>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="xs"
+                                                    className="size-7 p-0"
+                                                    title="打开原页"
+                                                    aria-label={`打开原页：${it.title}`}
+                                                    disabled={busy}
+                                                    onClick={() =>
+                                                        window.open(it.url_raw, '_blank', 'noopener,noreferrer')
+                                                    }
+                                                >
+                                                    <ArrowUpRight data-icon="inline-start" aria-hidden="true" />
                                                 </Button>
                                                 {it.type === 'article' && (
                                                     // D168：旧提取缺链接/缺正文时从原页重新抓取
@@ -822,6 +827,7 @@ export function Materials() {
                                                         <Trash2 data-icon="inline-start" aria-hidden="true" />
                                                     )}
                                                 </Button>
+                                                </div>
                                             </div>
                                         </div>
                                         {i < items.length - 1 && (
@@ -845,6 +851,7 @@ export function Materials() {
                     />
                 </div>
             </div>
+            </div>
 
             {/* D158/D160 知识库导出弹窗：只选范围（唯一形态 = Markdown 压缩包；在线查看在行内「查看 Markdown」） */}
             <Dialog
@@ -861,9 +868,11 @@ export function Materials() {
                         <DialogTitle className="break-words pr-5">{detail?.title}</DialogTitle>
                         <DialogDescription>资料正文</DialogDescription>
                     </DialogHeader>
-                    <article className="scroll-slim max-h-[65vh] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-7">
-                        {detail?.l2_text || detail?.l1_summary || '暂无正文'}
-                    </article>
+                    <ScrollArea className="max-h-[65vh]">
+                        <article className="whitespace-pre-wrap break-words text-sm leading-7">
+                            {detail?.l2_text || detail?.l1_summary || '暂无正文'}
+                        </article>
+                    </ScrollArea>
                 </DialogContent>
             </Dialog>
             <Dialog open={kbOpen} onOpenChange={setKbOpen}>
@@ -932,7 +941,7 @@ export function Materials() {
                                     .map(d => (
                                         <li
                                             key={d.id}
-                                            className="data-row library-row flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs"
+                                            className="data-row list-row library-row gap-2 text-xs"
                                         >
                                             <span className="min-w-0 flex-1 truncate" title={d.url_raw}>
                                                 {d.title}

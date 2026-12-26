@@ -15,7 +15,6 @@ import { buildMaterialCleaningPage, buildMaterialViewHtml, materialReadingSnapsh
 import { MATERIAL_VIEW_COOKIE, materialViewErrorHtml, readViewCookie, signMaterialView, verifyMaterialView } from '../security/material-view'
 import { entitlementJson } from '../deployment/guards'
 import { handleMcpGet, handleMcpRequest } from '../services/materials/mcp'
-import { confirmPendingDelete, dismissPendingDelete, listPendingDeletes } from '../services/materials/mcp-library'
 import { privateVisible, type RouteContext } from './context'
 import { contentEligible, recordServerEvent, trackFeatureUsed } from '../services/analytics'
 
@@ -305,22 +304,7 @@ export function mountMaterials(api: Hono, ctx: RouteContext): void {
     })
 
     // ---------- D64 MCP 端点：书签库与资料库的 AI 一等消费面（D143 扩展为书签读写；鉴权随 /api/v1 中间件） ----------
-    // D240：待确认删除只给登录会话；MCP 令牌范围闸会拒绝这些路径。
-    api.get('/mcp/pending-deletes', c => {
-        const items = listPendingDeletes(store)
-        return c.json({ items, total: items.length })
-    })
-    api.post('/mcp/pending-deletes/:id/confirm', c => {
-        const out = confirmPendingDelete(store, c.req.param('id'))
-        if (!out.ok) return c.json({ error: out.error, hint: out.hint }, out.error === 'not_found' ? 404 : 400)
-        return c.json({ ok: true, deleted: out.deleted })
-    })
-    api.post('/mcp/pending-deletes/:id/dismiss', c => {
-        if (!dismissPendingDelete(store, c.req.param('id'))) {
-            return c.json({ error: 'not_found', hint: '待确认删除不存在或已处理。' }, 404)
-        }
-        return c.json({ ok: true })
-    })
+    // D250：待确认删除只经 MCP 工具列出、确认、取消；管理台不再提供确认入口。
     api.get('/mcp', () => handleMcpGet())
     api.post('/mcp', async c => {
         const res = await handleMcpRequest(store, pipeline, c, async () => {

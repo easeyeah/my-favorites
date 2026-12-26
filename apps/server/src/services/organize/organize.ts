@@ -1,3 +1,4 @@
+import { modelFolderSamples } from '../sensitive/sensitive'
 /**
  * 整理服务（F3，D27 act + undo）：一次调用 = 计划 + 直接生效，事后可撤销
  *
@@ -280,7 +281,7 @@ export class OrganizeService {
         folders: Array<{ id: string; parent_id: string | null; name: string }>,
     ): { context: string; names: string[] } {
         const byId = new Map(folders.map(f => [f.id, f] as const))
-        const samples = this.store.folderSampleTitles(3)
+        const samples = modelFolderSamples(this.store, 3)
         const pathCache = new Map<string, string>()
         const pathOf = (id: string, visiting = new Set<string>()): string => {
             const hit = pathCache.get(id)

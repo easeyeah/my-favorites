@@ -109,13 +109,8 @@ describe('AI 用量 API（D192）', () => {
         expect(report.byModel[0]?.model).toBe('deepseek-chat')
     })
 
-    it('POST 刷新价目在上游离线时返回可用 catalog', async () => {
-        const upstream = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
+    it('手动刷新价目接口已拆除', async () => {
         const res = await env.app.request('/api/v1/settings/ai-usage/prices/refresh', { method: 'POST' })
-        expect(res.status).toBe(200)
-        const body = (await res.json()) as { ok: boolean; priceCatalog: { source: string } }
-        expect(body.ok).toBe(true)
-        expect(upstream).toHaveBeenCalled()
-        expect(body.priceCatalog.source).toBeTruthy()
+        expect(res.status).toBe(404)
     })
 })

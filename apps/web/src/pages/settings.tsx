@@ -10,10 +10,8 @@ import {
     Bell,
     Monitor,
     Download,
-    KeyRound,
     Library,
     Settings as SettingsIcon,
-    Share2,
     ShieldAlert,
     ShieldCheck,
     Sparkles,
@@ -22,23 +20,24 @@ import { PageHeader, PageScroll } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
 import { OrganizeRulesCard } from '@/components/settings/organize-rules-card'
 import { NotifyCard } from '@/components/settings/notify-card'
-import { AccountCard } from '@/components/settings/account-card'
 import { PrivacyCard } from '@/components/settings/privacy-card'
 import { SensitiveCard } from '@/components/settings/sensitive-card'
 import { DataCard } from '@/components/settings/data-card'
 import { MaterialPolicyCard } from '@/components/settings/material-policy-card'
-import { CaptureCard } from '@/components/settings/capture-card'
 import { CAPABILITY_SUBS } from '@/pages/capabilities'
+import { MCP_GUIDE_SUB } from '@/lib/mcp-guide'
 
 type SectionGroup = '常用' | '内容与隐私'
 
-/** D217 / D218：已拆除入口的旧深链 → 账号与安全 */
-const REMOVED_TO_ACCOUNT_SUBS = [
-    'analytics',
-    'product-analytics',
-    'system',
-    'audit',
-] as const
+const ACCOUNT_REDIRECTS = new Map([
+    ['account', '#account'],
+    ['account-sessions', '#account/sessions'],
+    ['account-activity', '#account/activity'],
+    ['analytics', '#account'],
+    ['product-analytics', '#account'],
+    ['system', '#account'],
+    ['audit', '#account'],
+])
 
 const SECTIONS: Array<{
     sub: string
@@ -47,13 +46,6 @@ const SECTIONS: Array<{
     content: () => ReactNode
     group: SectionGroup
 }> = [
-    {
-        sub: 'account',
-        icon: <KeyRound className="size-4" />,
-        title: '账号与安全',
-        content: () => <AccountCard />,
-        group: '常用',
-    },
     {
         sub: 'browser',
         icon: <Monitor className="size-4" />,
@@ -90,13 +82,6 @@ const SECTIONS: Array<{
         group: '内容与隐私',
     },
     {
-        sub: 'capture',
-        icon: <Share2 className="size-4" />,
-        title: '捕获通道',
-        content: () => <CaptureCard />,
-        group: '内容与隐私',
-    },
-    {
         sub: 'privacy',
         icon: <ShieldCheck className="size-4" />,
         title: '隐私保护',
@@ -115,20 +100,18 @@ const SECTIONS: Array<{
 export function Settings() {
     const { sub, go } = useRoute()
     const { cfg, serverInfo, deployment } = useShell()
+    const accountRedirect = sub ? ACCOUNT_REDIRECTS.get(sub) : undefined
 
     // D191：旧「高级」深链迁到能力页
     useEffect(() => {
-        if (sub && (CAPABILITY_SUBS as readonly string[]).includes(sub)) {
+        if (sub && ((CAPABILITY_SUBS as readonly string[]).includes(sub) || sub === MCP_GUIDE_SUB)) {
             location.replace(`#capabilities/${sub}`)
         }
     }, [sub])
 
-    // D217/D218：旧产品分析 / 系统管理 / 实例审计 → 账号与安全
     useEffect(() => {
-        if (sub && (REMOVED_TO_ACCOUNT_SUBS as readonly string[]).includes(sub as (typeof REMOVED_TO_ACCOUNT_SUBS)[number])) {
-            location.replace('#settings/account')
-        }
-    }, [sub])
+        if (accountRedirect) location.replace(accountRedirect)
+    }, [accountRedirect])
 
     const activeDef = SECTIONS.find(section => section.sub === sub) ?? SECTIONS[0]!
     const active = activeDef.sub
@@ -144,10 +127,10 @@ export function Settings() {
             </PageScroll>
         )
     }
-    if (sub && (REMOVED_TO_ACCOUNT_SUBS as readonly string[]).includes(sub as (typeof REMOVED_TO_ACCOUNT_SUBS)[number])) {
+    if (accountRedirect) {
         return (
             <PageScroll>
-                <p className="text-muted-foreground text-sm">正在前往账号与安全…</p>
+                <p className="text-muted-foreground text-sm">正在前往用户中心…</p>
             </PageScroll>
         )
     }

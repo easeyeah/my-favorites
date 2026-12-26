@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { apiCall, type AdminConfig } from '@/lib/api'
 import { peekCachedSiteIcon, rememberSiteIcon, resolveSiteIcon } from '@/lib/favicon'
 import { cn } from '@/lib/utils'
@@ -61,11 +62,11 @@ export function NumberedPagination({
         .filter(n => n >= 1 && n <= pages)
         .sort((a, b) => a - b)
     return (
-        <nav aria-label={label} className={cn('mt-4 flex flex-wrap items-center justify-between gap-3', className)}>
+            <nav aria-label={label} className={cn('mt-4 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between', className)}>
             <span className="text-muted-foreground text-xs" aria-live="polite">
                 共 {total} 条 · 第 {current} / {pages} 页 · 每页 {pageSize} 条
             </span>
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1 sm:justify-end">
                 <Button
                     variant="outline"
                     size="xs"
@@ -120,17 +121,18 @@ export function PageHeader({
     icon?: ReactNode
 }) {
     return (
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-            <div>
+        <div className="mb-5">
+            {/* 标题行 min-h-8，与书签/资料库页头按钮同高；副标题单独一行，避免长说明把按钮挤下去 */}
+            <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
                 {/* 页签标题统一口径（D66）：与导航站一致 = 图标（页签同款）+ text-lg；副标题 text-[13px] */}
-                <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
+                <h2 className="flex min-w-0 items-center gap-2 text-lg font-bold tracking-tight">
                     {icon}
                     {title}
                 </h2>
-                {sub && <p className="text-muted-foreground mt-1 text-[13px]">{sub}</p>}
+                {/* ml-auto：窄栏放不下换行时，动作区仍贴右（justify-between 对折行次行无效） */}
+                {right && <div className="ml-auto flex flex-wrap items-center gap-2">{right}</div>}
             </div>
-            {/* ml-auto：窄栏放不下换行时，动作区仍贴右（justify-between 对折行次行无效） */}
-            {right && <div className="ml-auto flex flex-wrap items-center gap-2">{right}</div>}
+            {sub && <p className="text-muted-foreground mt-1 text-[13px]">{sub}</p>}
         </div>
     )
 }
@@ -250,7 +252,6 @@ export function Toaster() {
 
 const STATUS_META: Record<string, { label: string; dot: string; text: string }> = {
     dead: { label: '失效', dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400' },
-    suspect: { label: '疑似', dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400' },
     normal: { label: '正常', dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400' },
     archived: { label: '已归档', dot: 'bg-zinc-400', text: 'text-muted-foreground' },
 }
@@ -301,16 +302,17 @@ export function SiteIcon({
     faviconUrl?: string | null
     size?: 'sm' | 'md' | 'lg'
 }) {
+    const stored = faviconUrl && /^data:image\//i.test(faviconUrl) ? faviconUrl : null
     const [resolved, setResolved] = useState<string | null>(
-        () => faviconUrl || peekCachedSiteIcon(url) || null,
+        () => stored || peekCachedSiteIcon(url) || null,
     )
     const [broken, setBroken] = useState(false)
     const cls = { sm: 'size-7 rounded-md', md: 'size-8 rounded-lg', lg: 'size-9 rounded-lg' }[size]
     useEffect(() => {
         setBroken(false)
-        if (faviconUrl) {
-            rememberSiteIcon(url, faviconUrl)
-            setResolved(faviconUrl)
+        if (stored) {
+            rememberSiteIcon(url, stored)
+            setResolved(stored)
             return
         }
         if (!url) {
@@ -328,8 +330,8 @@ export function SiteIcon({
         return () => {
             alive = false
         }
-    }, [url, faviconUrl])
-    const src = faviconUrl || resolved || ''
+    }, [url, stored])
+    const src = stored || resolved || ''
     if (!src || broken) return <LetterAvatar title={title} url={url} size={size} />
     return (
         <span
@@ -359,7 +361,7 @@ export function EmptyHint({ children }: { children: ReactNode }) {
 
 /** 页面容器：居中窄栏，随页面自然滚动（无内部滚动条） */
 export function PageScroll({ children, className }: { children: ReactNode; className?: string }) {
-    return <div className={cn('mx-auto w-full max-w-[920px] px-5 pt-6 pb-16', className)}>{children}</div>
+    return <div className={cn('mx-auto w-full max-w-[920px] px-5 pt-7 pb-16', className)}>{children}</div>
 }
 
 export function EmptyState({
@@ -373,14 +375,15 @@ export function EmptyState({
     hint?: ReactNode
     action?: ReactNode
 }) {
-    // 全站唯一的页面级空态样式：克制的图标 + medium 标题 + 弱化说明，居中大留白
     return (
-        <div className="flex flex-col items-center justify-center gap-1.5 px-6 py-14 text-center">
-            {icon && <div className="mb-1 text-2xl opacity-80">{icon}</div>}
-            <p className="text-sm font-medium">{title}</p>
-            {hint && <p className="text-muted-foreground max-w-sm text-xs leading-relaxed">{hint}</p>}
-            {action && <div className="mt-3">{action}</div>}
-        </div>
+        <Empty className="border-0 py-14">
+            <EmptyHeader>
+                {icon && <EmptyMedia variant="icon" className="bg-primary/10 text-primary">{icon}</EmptyMedia>}
+                <EmptyTitle className="text-sm">{title}</EmptyTitle>
+                {hint && <EmptyDescription>{hint}</EmptyDescription>}
+            </EmptyHeader>
+            {action && <EmptyContent>{action}</EmptyContent>}
+        </Empty>
     )
 }
 

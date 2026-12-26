@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * D214 公开 CI/本地协议模拟服务（私有运营系统的公开契约替身）：
- * 仅实现 /internal/v1 权益与 AI 预留/结算/释放/对账端点，内存状态、无真实计费与密钥。
+ * 仅实现 /internal/v1 权益、官方模型授权与支付目录/下单端点，内存状态、无真实计费与密钥。
  * 用法：OPS_MOCK_PORT=4100 node scripts/ops-mock.mjs
  */
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -13,8 +13,8 @@ const SERVICE_TOKEN = 'ci-ops-service-token-123'
 const WINDOW_MS = 5 * 60_000
 const seenNonces = new Map()
 const reservations = new Map()
-const balances = new Map()
 const analyticsRollups = new Map()
+const orders = new Map()
 
 function sign(method, path, timestamp, nonce, body) {
     const bodyHash = createHash('sha256').update(body).digest('hex')
@@ -51,18 +51,20 @@ const snapshotFor = userId => ({
     bookmarkLimit: process.env.MF_OPS_BOOKMARK_LIMIT ? Number(process.env.MF_OPS_BOOKMARK_LIMIT) : null,
     snapshotLimitBytes: null,
     navSiteLimit: null,
-    aiPoints: balances.has(userId) ? balances.get(userId) : 1000,
+    officialAi: process.env.MF_OPS_PLAN !== 'free' && process.env.MF_OPS_STATE !== 'expired',
+    aiPoints: 0,
     updatedAt: new Date().toISOString(),
     validUntil: new Date(Date.now() + 60_000).toISOString(),
 })
 
 function reserve(req) {
-    if (reservations.has(req.requestId)) return { status: 'reserved', balance: balances.get(req.userId) ?? 1000 }
-    const balance = balances.has(req.userId) ? balances.get(req.userId) : (snapshotFor(req.userId).aiPoints ?? 0)
-    if (balance < req.estimatedPoints) return { status: 'insufficient', balance, reason: 'insufficient points' }
-    balances.set(req.userId, balance - req.estimatedPoints)
-    reservations.set(req.requestId, { userId: req.userId, estimated: req.estimatedPoints, status: 'reserved' })
-    return { status: 'reserved', balance: balance - req.estimatedPoints }
+    const allowed = snapshotFor(req.userId).officialAi === true
+    reservations.set(req.requestId, { userId: req.userId, status: allowed ? 'reserved' : 'denied' })
+    return {
+        status: allowed ? 'reserved' : 'denied',
+        balance: 0,
+        ...(allowed ? {} : { reason: '官方模型仅对 Pro 且托管有效的账号开放' }),
+    }
 }
 
 const server = createServer((req, res) => {
@@ -101,17 +103,9 @@ const server = createServer((req, res) => {
             const requestId = decodeURIComponent(m[1])
             const row = reservations.get(requestId)
             if (!row) return send(404, { error: 'reservation_not_found', message: 'reservation not found' })
-            if (m[2] === 'settle' && row.status === 'reserved') {
-                const b = JSON.parse(body || '{}')
-                row.status = 'settled'
-                const refund = row.estimated - (Number(b.actualPoints) || row.estimated)
-                balances.set(row.userId, (balances.get(row.userId) ?? 0) + refund)
-            }
-            if (m[2] === 'release' && row.status === 'reserved') {
-                row.status = 'released'
-                balances.set(row.userId, (balances.get(row.userId) ?? 0) + row.estimated)
-            }
-            return send(200, { balance: balances.get(row.userId) ?? 0 })
+            if (m[2] === 'settle' && row.status === 'reserved') row.status = 'settled'
+            if (m[2] === 'release' && row.status === 'reserved') row.status = 'released'
+            return send(200, { balance: 0 })
         }
         m = /^\/internal\/v1\/ai\/reservations\/([^/]+)$/.exec(url.pathname)
         if (req.method === 'GET' && m) {
@@ -122,8 +116,78 @@ const server = createServer((req, res) => {
                 protocolVersion: 1,
                 requestId,
                 status: row.status,
-                balance: balances.get(row.userId) ?? 0,
+                balance: 0,
             })
+        }
+        if (req.method === 'GET' && url.pathname === '/internal/v1/billing/catalog') {
+            return send(200, {
+                protocolVersion: 1,
+                purchaseCents: 9900,
+                renewCents: 3900,
+                channels: [{ id: 'mock', label: '预览支付' }],
+                paymentReady: true,
+            })
+        }
+        if (req.method === 'POST' && url.pathname === '/internal/v1/billing/checkout') {
+            const b = JSON.parse(body || '{}')
+            const order = {
+                protocolVersion: 1,
+                orderId: `ord_${orders.size + 1}`,
+                userId: b.userId,
+                kind: b.kind,
+                cents: b.kind === 'purchase' ? 9900 : 3900,
+                channel: b.channel,
+                channelLabel: b.channel === 'mock' ? '预览支付' : b.channel === 'wechat' ? '微信支付' : '支付宝',
+                status: 'pending',
+                createdAt: new Date().toISOString(),
+                payUrl: `/pay/mock/ord_${orders.size + 1}`,
+            }
+            orders.set(order.orderId, order)
+            return send(200, order)
+        }
+        m = /^\/internal\/v1\/billing\/users\/([^/]+)\/orders(?:\/([^/]+))?$/.exec(url.pathname)
+        if (req.method === 'GET' && m) {
+            const userId = decodeURIComponent(m[1])
+            const orderId = m[2] ? decodeURIComponent(m[2]) : ''
+            if (orderId) {
+                const order = orders.get(orderId)
+                if (!order || order.userId !== userId) {
+                    return send(404, { error: 'ops_404', hint: '未找到订单', message: '未找到订单' })
+                }
+                return send(200, order)
+            }
+            const status = url.searchParams.get('status')
+            if (status && status !== 'pending' && status !== 'paid' && status !== 'expired') {
+                return send(400, { error: 'ops_400', hint: 'status 无效', message: 'status 无效' })
+            }
+            const pageSize = Math.min(50, Math.max(1, Number(url.searchParams.get('pageSize') ?? '20') || 20))
+            const filtered = [...orders.values()]
+                .filter(order => order.userId === userId && (!status || order.status === status))
+                .sort((a, b) => Date.parse(b.createdAt ?? '') - Date.parse(a.createdAt ?? ''))
+            const pages = Math.max(1, Math.ceil(filtered.length / pageSize) || 1)
+            const page = Math.min(Math.max(Number(url.searchParams.get('page') ?? '1') || 1, 1), pages)
+            const start = (page - 1) * pageSize
+            return send(200, {
+                protocolVersion: 1,
+                userId,
+                orders: filtered.slice(start, start + pageSize),
+                page,
+                pageSize,
+                pages: filtered.length === 0 ? 1 : pages,
+                total: filtered.length,
+            })
+        }
+        m = /^\/internal\/v1\/billing\/orders\/([^/]+)(?:\/(mock-pay))?$/.exec(url.pathname)
+        if (m) {
+            const orderId = decodeURIComponent(m[1])
+            const order = orders.get(orderId)
+            if (!order) return send(404, { error: 'order_not_found', message: 'order not found' })
+            if (req.method === 'GET' && !m[2]) return send(200, order)
+            if (req.method === 'POST' && m[2] === 'mock-pay') {
+                const paid = { ...order, status: 'paid', paidAt: new Date().toISOString(), providerRef: order.orderId }
+                orders.set(orderId, paid)
+                return send(200, paid)
+            }
         }
         if (req.method === 'POST' && url.pathname === '/internal/v1/analytics/rollups') {
             const b = JSON.parse(body || '{}')

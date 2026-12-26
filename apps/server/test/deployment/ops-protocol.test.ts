@@ -64,7 +64,7 @@ describe('D214 运营协议签名与身份校验', () => {
         expect(tampered.status).toBe(401)
     })
 
-    it('预留响应丢失时用同一 requestId 重试去重：运营侧只记一次、只扣一次点', async () => {
+    it('预留响应丢失时用同一 requestId 重试去重：运营侧只记一次', async () => {
         const ops = new MockOps()
         ops.dropFirstReserveResponse = true
         server = await startMockOpsServer({ ops })
@@ -83,13 +83,32 @@ describe('D214 运营协议签名与身份校验', () => {
         expect(reserved.status).toBe('reserved')
         expect(ops.calls.filter(c => c.method === 'reserveAi')).toHaveLength(2)
         expect(ops.reservations.size).toBe(1)
-        expect(ops.balances.get('user-2')).toBe(999)
-        await client.settleAi({ requestId: 'req-retry-1', userId: 'user-2', actualPoints: 1, outcome: 'success' })
+        await client.settleAi({ requestId: 'req-retry-1', userId: 'user-2', actualPoints: 0, outcome: 'success' })
         expect(ops.reservations.get('req-retry-1')?.status).toBe('settled')
-        expect(ops.balances.get('user-2')).toBe(999)
         // 对账查询
         const status = await client.getAiReservationStatus('req-retry-1')
         expect(status.status).toBe('settled')
+    })
+
+    it('按账号列出和读取订单时查询串参与签名，别人的订单按找不到处理', async () => {
+        server = await startMockOpsServer()
+        const client = new OpsClient({
+            baseUrl: server.url,
+            instanceId: TESTS_INSTANCE_ID,
+            serviceToken: TESTS_SERVICE_TOKEN,
+        })
+        const created = await client.createCheckout({ userId: 'user-pay', kind: 'purchase', channel: 'mock' })
+        await client.mockPay(created.orderId, 'user-pay')
+        const listed = await client.listUserBillingOrders('user-pay', { status: 'paid', page: 1, pageSize: 10 })
+        expect(listed.total).toBe(1)
+        expect(listed.orders[0]?.orderId).toBe(created.orderId)
+        const detail = await client.getUserBillingOrder('user-pay', created.orderId)
+        expect(detail.status).toBe('paid')
+        expect(detail.providerRef).toBe(created.orderId)
+        await expect(client.getUserBillingOrder('other-user', created.orderId)).rejects.toMatchObject({ status: 404 })
+        const empty = await client.listUserBillingOrders('other-user')
+        expect(empty.total).toBe(0)
+        expect(empty.orders).toEqual([])
     })
 
     it('运营不可达返回结构化错误，不泄露内部细节', async () => {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Monitor } from 'lucide-react'
 import { type AdminConfig } from '@/lib/api'
 import {
     AccountMismatch,
@@ -62,13 +63,16 @@ export function BrowserBadge({ state }: { state: State }) {
     }
     return (
         <button
+            aria-label={labels[state]}
+            title={labels[state]}
             className="hover:bg-muted flex items-center gap-1.5 rounded-md px-2 py-1 text-xs"
             onClick={() => {
                 location.hash = '#settings/browser'
             }}
         >
             <span className={'size-1.5 rounded-full ' + color[state]} />
-            {labels[state]}
+            <span className="hidden min-[400px]:inline">{labels[state]}</span>
+            <Monitor aria-hidden="true" className="size-3.5 min-[400px]:hidden" />
         </button>
     )
 }

@@ -74,6 +74,8 @@ export function mapSystem(sourceName: string, sourceSamples: string[]): string {
         '」下面的 aiCreated 目录（那是上一次放错的结果）；优先选库里其他根目录下的现成目录，都不合适才新建顶级目录。\n' +
         MAP_NOTE_BROAD +
         MAP_NOTE_REUSE_HEAD +
+        '- 「未归类 / 其他 / 杂项 / 待整理」不是分类，不得作为 reuseId 或 fallbackId。\n' +
+        '- CRM、邮件发送、短信通道、企业服务类 SaaS 归「商业」及其子目录，不要留在「软件」。个人邮箱和协作客户端仍可留在软件。\n' +
         `place="top" 的主题此时会改归 fallbackId 指向的大类，place="inside" 的保留原位。\n` +
         `主题正好对应「${sourceName}」目录本身的，reuseId 填它的 id。\n` +
         MAP_NOTE_SUB +
@@ -101,6 +103,8 @@ export function libraryMapSystem(): string {
         '- folders 里标了 aiCreated:true 的目录是之前的自动整理建出来的，本身可能放错，不要只因为名字对得上就复用。\n' +
         MAP_NOTE_BROAD +
         MAP_NOTE_REUSE_HEAD +
+        '- 「未归类 / 其他 / 杂项 / 待整理」不是分类，不得作为 reuseId 或 fallbackId。\n' +
+        '- CRM、邮件发送、短信通道、企业服务类 SaaS 归「商业」及其子目录，不要留在「软件」。个人邮箱和协作客户端仍可留在软件。\n' +
         `place="under" 或 "top" 的主题此时会改归 fallbackId 指向的目录；fallbackId 为 null 的保留原位。\n` +
         MAP_NOTE_SUB +
         '只返回 JSON：{"nodes":[{"key":"…","reuseId":"目录id或null","place":"under或top","parentId":"现有目录id或null","fallbackId":"目录id或null"}]}，必须覆盖全部 key。'
@@ -143,7 +147,7 @@ export function taxonomySystem(
         '3. 同一大类内语义重复或高度相近的主题，在 merges 里给出合并（from 并入 name）；合并后仍保留主题名作为子目录名。\n' +
         '4. 工具与资源按用途分：生成器/转换器/编辑器归「工具」，素材/模板/图标/图库归「资源」；图表/可视化库归「设计与创作」，不要因为用了前端技术就塞进「技术开发」。\n' +
         `5. 少于 ${MIN_NEW_FOLDER_ITEMS_FRESH} 条的主题不要单独成子目录——仍归入大类，系统会把条目直接放在大类下。\n` +
-        '6. 确实无法归类的主题放进「未归类」，不要硬塞进不相干的大类；只有营销口号、说不清用途的站点才进未归类，标题无意义的条目优先依据域名/路径判断。\n' +
+        '6. 确实无法归类的主题保留原主题名，不要新建「未归类 / 其他 / 杂项 / 待整理」。标题无意义的条目优先依据域名/路径判断。\n' +
         '7. 数据类站点按「数据是什么」分：专利/商标归商业服务的知识产权，药监/集采/统计等结构化数据查询归人工智能与数据的数据资源；纯教程/技术书归技术开发/编程学习。\n' +
         '8. 子目录优先使用这套导航站式常用名（语义确实不符才另立，不要为同义子类造新名）：\n' +
         SUBCATEGORY_GUIDE.map(x => `- ${x.name}：${x.subs}`).join('\n') +

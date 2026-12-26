@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyMaterialKind, MATERIAL_ARTICLE_MIN_TEXT } from '../domains/content/material'
+import { classifyMaterialKind, isSiteHomepageUrl, looksLikeContentPage, MATERIAL_ARTICLE_MIN_TEXT } from '../domains/content/material'
 
 describe('classifyMaterialKind（D61 收藏内容三级识别）', () => {
     it('图片直链 → image（扩展名 + query/hash 形态）', () => {
@@ -70,5 +70,29 @@ describe('classifyMaterialKind（D61 收藏内容三级识别）', () => {
 
     it('文章入库阈值常量存在且为正（调用方语义：仅已存全文显性化）', () => {
         expect(MATERIAL_ARTICLE_MIN_TEXT).toBeGreaterThan(0)
+    })
+})
+
+describe('looksLikeContentPage（D252 资料页候选）', () => {
+    it('教程标题或文章路径算候选，网站首页不算', () => {
+        expect(looksLikeContentPage('Docker 从入门到实践', 'https://docs.example.com/guide/docker')).toBe(true)
+        expect(looksLikeContentPage('一篇笔记', 'https://blog.example.com/p/123')).toBe(true)
+        expect(looksLikeContentPage('问答', 'https://stackoverflow.com/questions/4873607/how-to')).toBe(true)
+        expect(looksLikeContentPage('Fetch', 'https://developer.mozilla.org/zh-CN/docs/Web/API/fetch')).toBe(true)
+        expect(looksLikeContentPage('文档中心', 'https://portainer.example/docs')).toBe(false)
+        expect(looksLikeContentPage('Leaflet', 'https://leafletjs.com/')).toBe(false)
+        expect(looksLikeContentPage('在线工具', 'https://tool.example.com/')).toBe(false)
+        expect(looksLikeContentPage('少数派 - 高效工作，品质生活', 'https://sspai.com/')).toBe(false)
+        expect(looksLikeContentPage('Docker 从入门到实践', 'https://docs.example.com/')).toBe(false)
+    })
+})
+
+describe('isSiteHomepageUrl', () => {
+    it('根路径和 index 文档是首页，文章路径不是', () => {
+        expect(isSiteHomepageUrl('https://sspai.com/')).toBe(true)
+        expect(isSiteHomepageUrl('https://sspai.com')).toBe(true)
+        expect(isSiteHomepageUrl('https://example.com/index.html')).toBe(true)
+        expect(isSiteHomepageUrl('https://sspai.com/post/123')).toBe(false)
+        expect(isSiteHomepageUrl('https://github.com/tisfeng/Easydict')).toBe(false)
     })
 })

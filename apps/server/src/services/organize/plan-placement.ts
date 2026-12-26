@@ -55,8 +55,8 @@ export function placeBookmarks(ctx: PlanContext): void {
     // LLM 每轮都可能把「开发」写成「B 开发」「AI开发工具」这类同义新名字，池子因此单调膨胀。
     // 这里在归并之后、成组门槛之前，把「名称归一相等」的拟新建节点转为复用节点——
     // 命中依据是确定性判据（编号前缀/空白/大小写），语义相似不在此列（真实库回测证伪，D156 §2.0）。
-    if (preferExistingDirs) {
-        const existing = store.listFolders().filter(f => f.is_system_inbox !== 1)
+    {
+        const existing = store.listFolders().filter(f => pool.has(f.id))
         for (const node of folderNodes) {
             if (node.reuseId || node.key === 't:未归类' || isCatchAllFolderName(node.name)) continue
             // 目标父：top → 根级；under → 指定 parentId；inside → 来源目录（无法校验则不动）
@@ -82,51 +82,11 @@ export function placeBookmarks(ctx: PlanContext): void {
         }
     }
     // ---------- D156 同义闸结束 ----------
-    if (!preferExistingDirs && ctx.task.scope !== 'selection') {
-        // D120 全新分类：完全拿不准（unsure / 无主题）的条目归入唯一的「未归类」目录——
-        // 不再散落旧目录（那会让新旧两套并存、顶级永远清不空）。应用后旧目录自然清空，壳目录一眼可见。
-        // D121（第三次修正）：需要「未归类」兜底的 = 无判定 / unsure / 置信低于 fresh 阈值的条目。
-        // 不能只看 use——本循环稍后会把低置信条目改写成 site，先检测后改写的顺序依赖这里一并判断置信。
-        // 也不看 plans——主题循环已给 unsure 预置 keep 计划，plans.has 恒真会让节点永远建不出来。
-        const hasUnclassified = usable.some(it => {
-            const v = verdicts.get(it.bookmark_id)
-            return !v || v.use === 'unsure' || v.confidence < MOVE_CONFIDENCE_FRESH
-        })
-        if (hasUnclassified && !nodeByKey.has('t:未归类')) {
-            const node: FolderNode = {
-                key: 't:未归类',
-                name: '未归类',
-                parentKey: null,
-                reuseId: null,
-                id: null,
-                placement: library ? 'top' : 'inside',
-                ...(library ? {} : {}),
-            }
-            folderNodes.push(node)
-            nodeByKey.set(node.key, node)
-        }
-        for (const it of usable) {
-            const v = verdicts.get(it.bookmark_id)
-            // D120：fresh 模式下，有主题但置信不足（< MOVE_CONFIDENCE_FRESH）或完全拿不准的条目一律进「未归类」——
-            // 保留原位会让旧目录清不空、新旧并存（用户拍板要脱离旧结构）。主题循环给 unsure 预置了 keep 计划，
-            // 这里 plans.delete 让落点阶段按新判定重新分配。
-            if (v && v.use !== 'unsure' && v.confidence >= MOVE_CONFIDENCE_FRESH) continue
-            verdicts.set(it.bookmark_id, {
-                use: 'site',
-                topic: '未归类',
-                subtopic: '',
-                topicKey: 't:未归类',
-                subKey: null,
-                confidence: 1,
-                reason: 'fresh_unclassified',
-            })
-            plans.delete(it.bookmark_id)
-        }
-    }
+    // D252：拿不准的条目留在原处，不再塞进「未归类」。
 
     const moveThreshold = preferExistingDirs ? MOVE_CONFIDENCE : MOVE_CONFIDENCE_FRESH
     const movableKeyOf = (v: RawVerdict): string | null => {
-        if (v.use === 'unsure' || !(v.confidence >= moveThreshold)) return null
+        if (ctx.ambiguousKeys.has(v.topicKey) || (v.subKey && ctx.ambiguousKeys.has(v.subKey)) || v.use === 'unsure' || !(v.confidence >= moveThreshold)) return null
         const key = v.subKey && nodeByKey.has(v.subKey) ? v.subKey : v.topicKey
         return nodeByKey.has(key) ? key : null
     }
@@ -235,12 +195,16 @@ export function placeBookmarks(ctx: PlanContext): void {
             plans.set(it.bookmark_id, fail(it, 'model_output_incomplete', 1))
             continue
         }
-        if (v.use === 'unsure' || !(v.confidence >= moveThreshold)) {
+        if (ctx.ambiguousKeys.has(v.topicKey) || (v.subKey && ctx.ambiguousKeys.has(v.subKey)) || v.use === 'unsure' || !(v.confidence >= moveThreshold)) {
             plans.set(it.bookmark_id, keep(it, 'insufficient_evidence'))
             continue
         }
         const key = v.subKey && nodeByKey.has(v.subKey) ? v.subKey : v.topicKey
         const node = nodeByKey.get(key) ?? nodeByKey.get(v.topicKey)
+        if (node && isCatchAllFolderName(node.name)) {
+            plans.set(it.bookmark_id, keep(it, 'insufficient_evidence'))
+            continue
+        }
         if (!node) {
             // 一级主题本身没有节点：如实给出原因——新建目录数量到上限（顶级 / 整库），或同类太少不值得单独建目录
             plans.set(
@@ -280,7 +244,7 @@ export function placeBookmarks(ctx: PlanContext): void {
     // D230：所选重新归类经常只有一两条。同类不够新建目录时，优先归入库内唯一同名的现有目录，
     // 避免单条操作总是「保留原位」。歧义不猜。
     if (ctx.task.scope === 'selection') {
-        const folders = store.listFolders().filter(f => f.is_system_inbox !== 1 && f.name !== PRIVATE_FOLDER_NAME)
+        const folders = store.listFolders().filter(f => ctx.pool.has(f.id))
         const uniqueByName = (name: string): string | null => {
             const want = normalizeFolderName(name)
             if (!want || isCatchAllFolderName(name)) return null

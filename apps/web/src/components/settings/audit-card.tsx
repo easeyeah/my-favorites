@@ -1,64 +1,84 @@
 import { useEffect, useState } from 'react'
-import { Webhook } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { ChevronDown } from 'lucide-react'
 import { Btn, EmptyHint, NumberedPagination, timeAgo } from '@/components/shared'
-import { useShell } from '@/components/layout'
-import { SectionTitle } from '@/components/settings/section-title'
-import { apiCall, auth } from '@/lib/api'
+import { apiCall, type AdminConfig } from '@/lib/api'
 
 interface AuditEvent {
-    id: number
     eventId: string
     kind: string
     detail: string | null
     source: string | null
     created_at: string
-    scope?: 'personal' | 'instance' | 'restricted'
 }
 
-/** kind → 徽章文案 + 语义色（失效=红 / 限速=琥珀 / 正常=绿，规范同状态点） */
-const AUDIT_KINDS: Record<
-    string,
-    { label: string; badge: 'destructive' | 'warning' | 'success' | 'secondary' | 'outline' }
-> = {
-    'auth.login': { label: '登录', badge: 'success' },
-    'auth.failed': { label: '登录失败', badge: 'destructive' },
-    'auth.rate_limited': { label: '限速', badge: 'warning' },
-    'setup.done': { label: '初始化', badge: 'secondary' },
-    'token.revoked': { label: '令牌', badge: 'secondary' },
-    'provider.saved': { label: 'AI 配置', badge: 'outline' },
-    'settings.changed': { label: '偏好', badge: 'outline' },
-    'webhook.saved': { label: 'Webhook', badge: 'outline' },
-    'webhook.removed': { label: 'Webhook', badge: 'outline' },
-    'nav.published': { label: '发布', badge: 'outline' },
-    'nav.unpublished': { label: '下线', badge: 'outline' },
-    'system.registration_changed': { label: '注册设置', badge: 'secondary' },
-    'user.created': { label: '添加用户', badge: 'secondary' },
-    'user.updated': { label: '更新用户', badge: 'secondary' },
-    'user.registered': { label: '账号注册', badge: 'secondary' },
-    'user.exported': { label: '导出用户', badge: 'secondary' },
-    'data.exported': { label: '导出数据', badge: 'secondary' },
-    'bookmarks.dead_archived': { label: '归档失效', badge: 'warning' },
-    'bookmarks.purge_archived': { label: '清空归档', badge: 'destructive' },
-    'password.changed': { label: '修改密码', badge: 'secondary' },
+interface AuditPage {
+    events: AuditEvent[]
+    total: number
+    page: number
 }
 
-export function AuditCard({
-    scope = 'personal',
-    title,
-    pageSize = 25,
-}: {
-    scope?: 'personal' | 'instance' | 'restricted'
-    title?: string
-    pageSize?: number
-} = {}) {
-    const { cfg } = useShell()
-    const [result, setResult] = useState<{
-        events: AuditEvent[]
-        total: number
-        page: number
-        totalPages: number
-    } | null>(null)
+const PAGE_SIZE = 10
+
+const EVENT_TITLES: Readonly<Record<string, string>> = {
+    'auth.failed': '登录失败',
+    'auth.rate_limited': '登录尝试受限',
+    'setup.done': '初始化账号',
+    'token.mcp_issued': '签发 MCP 接入令牌',
+    'provider.saved': '更新 AI 配置',
+    'settings.changed': '更新偏好',
+    'webhook.saved': '保存 Webhook',
+    'webhook.removed': '移除 Webhook',
+    'nav.published': '发布导航站',
+    'nav.unpublished': '下线导航站',
+    'nav.deleted': '删除导航站',
+    'user.registered': '注册账号',
+    'user.exported': '导出用户数据',
+    'data.exported': '导出全部数据',
+    'data.reset_for_reimport': '清空数据以重新导入',
+    'bookmarks.purge_archived': '清空归档书签',
+    'password.changed': '修改密码',
+}
+
+function eventTitle({ kind, detail }: AuditEvent) {
+    if (kind === 'auth.login') {
+        if (detail === '通过管理台授权连接浏览器') return '连接浏览器扩展'
+        if (detail === '通过插件授权登录管理台') return '登录管理台'
+        return '登录成功'
+    }
+    if (kind === 'token.revoked') {
+        if (detail?.startsWith('退出登录')) return '退出登录'
+        if (detail?.startsWith('撤销其他登录会话')) return '退出其他会话'
+        if (detail === '撤销 MCP 接入令牌') return detail
+        return '撤销访问权限'
+    }
+    if (kind === 'bookmarks.dead_archived') {
+        const count = detail?.match(/^一键归档\s+(\d+)\s+条失效书签/)?.[1]
+        return count ? `归档 ${count} 条失效书签` : '归档失效书签'
+    }
+    return EVENT_TITLES[kind] ?? '其他操作'
+}
+
+function groupEvents(events: AuditEvent[]) {
+    const groups: AuditEvent[][] = []
+    for (const event of events) {
+        const previous = groups.at(-1)
+        const first = previous?.[0]
+        if (
+            previous && first?.kind === 'auth.login' && event.kind === 'auth.login' &&
+            event.detail?.startsWith('登录成功') && first.detail === event.detail &&
+            event.source && first.source === event.source &&
+            new Date(first.created_at).toDateString() === new Date(event.created_at).toDateString()
+        ) {
+            previous.push(event)
+        } else {
+            groups.push([event])
+        }
+    }
+    return groups
+}
+
+export function AuditCard({ cfg }: { cfg: AdminConfig }) {
+    const [result, setResult] = useState<AuditPage | null>(null)
     const [page, setPage] = useState(1)
     const [revision, setRevision] = useState(0)
     const [loading, setLoading] = useState(true)
@@ -68,7 +88,7 @@ export function AuditCard({
         let cancelled = false
         setLoading(true)
         setError(false)
-        apiCall<NonNullable<typeof result>>(cfg, `/audit?scope=${scope}&page=${page}&limit=${pageSize}`)
+        apiCall<AuditPage>(cfg, `/audit?scope=personal&page=${page}&limit=${PAGE_SIZE}`)
             .then(r => {
                 if (!cancelled) setResult(r)
             })
@@ -81,85 +101,74 @@ export function AuditCard({
         return () => {
             cancelled = true
         }
-    }, [cfg, page, revision, scope, pageSize])
-
-    const refresh = () => {
-        setPage(1)
-        setRevision(r => r + 1)
-    }
+    }, [cfg, page, revision])
 
     return (
-        <div className="text-sm">
-            <SectionTitle
-                right={
-                    <Btn onClick={refresh} disabled={loading}>
-                        {loading ? '加载中…' : '刷新'}
-                    </Btn>
-                }
-            >
-                {title ?? (scope === 'personal' ? '个人安全记录 · 只读' : scope === 'restricted' ? '受限审计 · 只读' : '实例审计 · 只读')}
-            </SectionTitle>
+        <div className="pt-1">
             {error ? (
-                <div role="alert" className="flex items-center justify-between gap-3 py-4">
-                    <span className="text-muted-foreground">操作日志加载失败，请重试。</span>
-                    <Btn onClick={() => setRevision(r => r + 1)}>重试</Btn>
+                <div role="alert" className="flex items-center justify-between gap-3 px-2 py-2">
+                    <span className="text-muted-foreground">操作日志加载失败</span>
+                    <Btn size="xs" onClick={() => setRevision(r => r + 1)}>重试</Btn>
                 </div>
-            ) : result === null ? (
-                <EmptyHint>加载中…</EmptyHint>
-            ) : result.events.length === 0 ? (
-                <EmptyHint>暂无记录</EmptyHint>
             ) : (
-                <ul aria-label="操作日志列表" aria-busy={loading}>
-                    {result.events.map((e, index) => {
-                        const k = AUDIT_KINDS[e.kind] ?? { label: '其他操作', badge: 'secondary' as const }
-                        return (
-                            <li key={e.eventId}>
-                                {index > 0 && <div className="bg-border/60 h-px" aria-hidden="true" />}
-                                <div className="data-row flex items-start gap-3 px-2 py-2.5">
-                                    <Badge
-                                        variant={k.badge}
-                                        title={`动作标识：${e.kind}`}
-                                        className="w-[72px] shrink-0 justify-center"
-                                    >
-                                        {k.label}
-                                    </Badge>
-                                    {scope !== 'personal' && e.scope === 'restricted' && (
-                                        <Badge variant="outline" title="无法可靠归属或匿名事件（受限审计）" className="shrink-0">
-                                            受限
-                                        </Badge>
-                                    )}
-                                    <span className="min-w-0 flex-1 break-words">{e.detail || k.label}</span>
-                                    <span className="text-muted-foreground hidden shrink-0 text-xs sm:inline">
-                                        {e.source ?? ''}
-                                    </span>
-                                    <time
-                                        className="text-muted-foreground w-[76px] shrink-0 text-right text-xs"
-                                        title={new Date(e.created_at).toLocaleString('zh-CN', { hour12: false })}
-                                        dateTime={e.created_at}
-                                    >
-                                        {timeAgo(e.created_at)}
-                                    </time>
-                                </div>
-                            </li>
-                        )
-                    })}
-                </ul>
+                <>
+                    <div className="flex justify-end px-2">
+                        <Btn size="xs" disabled={loading} onClick={() => {
+                            setPage(1)
+                            setRevision(r => r + 1)
+                        }}>刷新</Btn>
+                    </div>
+                    {result === null ? (
+                        <EmptyHint>正在加载安全记录…</EmptyHint>
+                    ) : result.events.length === 0 ? (
+                        <EmptyHint>暂无安全记录</EmptyHint>
+                    ) : (
+                        <ul aria-label="操作日志列表" aria-busy={loading}>
+                            {groupEvents(result.events).map((events, index) => (
+                                <li key={events[0]!.eventId}>
+                                    {index > 0 && <div aria-hidden="true" className="h-px bg-border/60" />}
+                                    <AuditRow events={events} />
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                    {result && result.total > PAGE_SIZE && (
+                        <NumberedPagination label="操作日志分页" page={result.page} total={result.total} pageSize={PAGE_SIZE}
+                            disabled={loading} onPageChange={setPage} />
+                    )}
+                </>
             )}
-            {result && !error && (
-                <NumberedPagination
-                    label="操作日志分页"
-                    page={result.page}
-                    total={result.total}
-                    pageSize={pageSize}
-                    disabled={loading}
-                    onPageChange={setPage}
-                />
-            )}
-            <p className="settings-help mt-2">
-                {scope === 'personal'
-                    ? '仅显示当前账号的安全与数据记录；旧记录与匿名失败不归入个人记录。各日志库保留最近 1000 条，不记录密码或令牌内容。'
-                    : '实例审计含实例管理与受限审计（无法可靠归属的旧记录、匿名失败）；不含其他用户的个人记录。'}
-            </p>
         </div>
+    )
+}
+
+function AuditRow({ events }: { events: AuditEvent[] }) {
+    const latest = events[0]!
+    const title = eventTitle(latest)
+    const attention = latest.kind === 'auth.failed' || latest.kind === 'auth.rate_limited'
+
+    return (
+        <details className="data-row group/audit-event rounded-md">
+            <summary className="data-row list-row cursor-pointer list-none focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                <span className={attention ? 'text-destructive' : undefined}>
+                    {title}{events.length > 1 && <span className="ml-2 text-xs text-muted-foreground">{events.length} 次</span>}
+                </span>
+                <time dateTime={latest.created_at} className="ml-auto shrink-0 text-xs text-muted-foreground">
+                    {timeAgo(latest.created_at)}
+                </time>
+                <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-open/audit-event:rotate-180" />
+            </summary>
+            <div className="space-y-1.5 px-2 pb-2.5 text-xs text-muted-foreground">
+                {events.map(event => (
+                    <div key={event.eventId} className="break-words">
+                        <div className="flex flex-wrap gap-x-2">
+                            <time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString('zh-CN', { hour12: false })}</time>
+                            {event.source && <span>来源 {event.source.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '')}</span>}
+                        </div>
+                        {event.detail && event.detail !== title && <p>{event.detail}</p>}
+                    </div>
+                ))}
+            </div>
+        </details>
     )
 }

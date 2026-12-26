@@ -18,7 +18,7 @@ import { readingImages, readingMarkdown } from './reading-images'
 import { formatPreviewCode } from './preview-code'
 import { createHash } from 'node:crypto'
 import { deflateRawSync } from 'node:zlib'
-import { zipChunks, type ZipEntryInput } from '@mf/shared'
+import { PRODUCT_NAME, zipChunks, type ZipEntryInput } from '@mf/shared'
 import type { Store } from '../../db/store'
 import type { MaterialFilter } from '../../db/store/rows'
 import { buildMaterialMarkdown } from './materials'
@@ -87,7 +87,7 @@ function tally(index: KbIndex, m: KbRow, dir: string, line: string): void {
 }
 
 function headerLines(total: number): string[] {
-    return [`> 导出自 my-favorites 资料库 · ${new Date().toISOString()} · 共 ${total} 条`]
+    return [`> 导出自 ${PRODUCT_NAME} 资料库 · ${new Date().toISOString()} · 共 ${total} 条`]
 }
 
 function tocSections(index: KbIndex): string[] {

@@ -1,5 +1,5 @@
 /**
- * D240：原生收藏夹 MCP 补齐——按目录列出、建目录、改、移；删除只出待确认清单。
+ * D240/D250：原生收藏夹 MCP 补齐——按目录列出、建目录、改、移；删除只出待确认清单，对话确认后才执行。
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { makeEnv, json, type TestEnv } from '../test-env'
@@ -158,36 +158,36 @@ describe('D240 原生收藏夹 MCP 补齐', () => {
         expect(suggested.data.deleted).toBe(false)
         expect(env.store.getBookmark(bm.id)).toBeTruthy()
 
-        const listed = (await json(await env.app.request('/api/v1/mcp/pending-deletes'))) as {
-            items: Array<{ id: string; target_id: string }>
-        }
-        const pending = listed.items.find(x => x.target_id === bm.id)
+        const listed = await callTool('deletes_pending')
+        const pending = (listed.data.items as Array<{ id: string; target_id: string }>).find(x => x.target_id === bm.id)
         expect(pending).toBeTruthy()
 
-        const dismissed = await env.app.request(`/api/v1/mcp/pending-deletes/${pending!.id}/dismiss`, { method: 'POST' })
-        expect(dismissed.status).toBe(200)
+        const dismissed = await callTool('deletes_dismiss', { id: pending!.id })
+        expect(dismissed.isError).toBeFalsy()
         expect(env.store.getBookmark(bm.id)).toBeTruthy()
 
         const again = await callTool('bookmarks_remove', { id: bm.id })
-        const pending2 = ((await json(await env.app.request('/api/v1/mcp/pending-deletes'))) as {
-            items: Array<{ id: string; target_id: string }>
-        }).items.find(x => x.target_id === bm.id)
         expect(again.data.pending).toBe(true)
-        const confirmed = await env.app.request(`/api/v1/mcp/pending-deletes/${pending2!.id}/confirm`, { method: 'POST' })
-        expect(confirmed.status).toBe(200)
+        const pending2 = ((await callTool('deletes_pending')).data.items as Array<{ id: string; target_id: string }>).find(
+            x => x.target_id === bm.id,
+        )
+        const confirmed = await callTool('deletes_confirm', { id: pending2!.id })
+        expect(confirmed.isError).toBeFalsy()
+        expect(confirmed.data.deleted).toBe(true)
         expect(env.store.getBookmark(bm.id)).toBeUndefined()
 
         const folderSuggested = await callTool('folders_remove', { id: folder.id })
         expect(folderSuggested.data.deleted).toBe(false)
         expect(env.store.getFolder(folder.id)).toBeTruthy()
-        const folderPending = ((await json(await env.app.request('/api/v1/mcp/pending-deletes'))) as {
-            items: Array<{ id: string; target_id: string }>
-        }).items.find(x => x.target_id === folder.id)
-        const folderConfirmed = await env.app.request(`/api/v1/mcp/pending-deletes/${folderPending!.id}/confirm`, {
-            method: 'POST',
-        })
-        expect(folderConfirmed.status).toBe(200)
+        const folderPending = (
+            (await callTool('deletes_pending')).data.items as Array<{ id: string; target_id: string }>
+        ).find(x => x.target_id === folder.id)
+        const folderConfirmed = await callTool('deletes_confirm', { id: folderPending!.id })
+        expect(folderConfirmed.isError).toBeFalsy()
         expect(env.store.getFolder(folder.id)).toBeUndefined()
+
+        const gone = await env.app.request('/api/v1/mcp/pending-deletes')
+        expect(gone.status).toBe(404)
     })
 
     it('私密书签不能被改、移、列入删除建议', async () => {

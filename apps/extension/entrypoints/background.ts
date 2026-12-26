@@ -8,7 +8,7 @@ import { installAdminLink } from '../src/lib/admin-link'
  * （构建期 WXT 用 mock browser 导入本模块提取 manifest，顶层 API 调用会报 not implemented）。
  */
 import { browser } from 'wxt/browser'
-import { INBOX_FOLDER_TITLE, type BrowserStatus } from '@mf/shared'
+import { INBOX_FOLDER_TITLE, sameServiceOrigin, type BrowserStatus } from '@mf/shared'
 import { api, fetchWeeklyReport, getConfig, getServerNotifyStyle, saveConfig, sendEvent, trackEvent } from '../src/lib/api'
 import { clearExtensionAnalyticsQueue, invalidateExtensionAnalyticsConsent } from '../src/lib/analytics'
 import type { BookmarkDto, ExtensionConfig, SuggestDto } from '../src/lib/api'
@@ -20,6 +20,8 @@ import {
     pauseForReimport,
     runSyncTick,
     scheduleSyncTick,
+    ensureDefaultFavoritesSync,
+    restoreFavoritesSyncAfterPause,
     setFavoritesSync,
     startEventStream,
     stopSyncForLogout,
@@ -36,6 +38,17 @@ import {
 import { createSuggestCache, SUGGEST_CACHE_KEY, type SuggestCacheStore } from '../src/lib/suggest-cache'
 import { beginOnboarding, continueOnboarding, markOnboardingComplete, promptOnboardingIfNeeded } from '../src/lib/onboarding'
 import { beginFirstImport, firstImportStatus, previewFirstImport } from '../src/lib/first-import'
+import {
+    beginBrowserReimport,
+    beginMissingImport,
+    browserReimportStatus,
+    cancelBrowserReimport,
+    cancelMissingImport,
+    installBrowserImportJobs,
+    missingImportStatus,
+    previewBrowserReimport,
+    previewMissingImport,
+} from '../src/lib/browser-import-job'
 
 const MENU_SAVE_ID = 'mf-save'
 const MENU_INBOX_ID = 'mf-save-inbox'
@@ -638,7 +651,8 @@ export default defineBackground((): void => {
         { kind: 'extension_start', ok: true, durationMs: Math.max(0, Date.now() - extensionStarted) },
         'extension',
     )
-    installAdminLink(async (action, cfg, username, userId) => {
+    installBrowserImportJobs()
+    installAdminLink(async (action, cfg, username, userId, payload) => {
         if (action === 'logout') {
             void clearExtensionAnalyticsQueue()
             invalidateExtensionAnalyticsConsent()
@@ -648,20 +662,22 @@ export default defineBackground((): void => {
             const revoked = await disconnectService(cfg, undefined, await accountDigest(cfg.serverUrl, userId))
             return { revoked }
         }
-        if (action === 'missing' || action === 'replace') {
-            await browser.windows.create({
-                type: 'popup',
-                width: 720,
-                height: 820,
-                url: browser.runtime.getURL('/imports.html') + '#' + action,
-            })
-            return { ok: true }
-        }
+        if (action === 'missing' || action === 'replace')
+            return { error: '请刷新管理台后，在数据管理的对话框中操作。' }
+        if (action === 'missing-preview') return previewMissingImport(payload)
+        if (action === 'missing-start') return beginMissingImport(payload)
+        if (action === 'missing-status') return missingImportStatus()
+        if (action === 'missing-cancel') return cancelMissingImport()
+        if (action === 'reimport-preview') return previewBrowserReimport(payload)
+        if (action === 'reimport-start') return beginBrowserReimport(payload)
+        if (action === 'reimport-status') return browserReimportStatus()
+        if (action === 'reimport-cancel') return cancelBrowserReimport()
         if (action === 'import-preview') return previewFirstImport()
         if (action === 'import-start') return beginFirstImport()
         if (action === 'import-status') return firstImportStatus()
         if (action === 'onboarding-done') {
             await markOnboardingComplete()
+            await ensureDefaultFavoritesSync()
             return { ok: true }
         }
         if (action === 'status') {
@@ -689,7 +705,7 @@ export default defineBackground((): void => {
         }
         if (await isBrowserWritePaused()) throw new Error('重导期间暂停写入，请前往数据管理查看任务。')
         const current = await getConfig()
-        if (current.token !== cfg.token || current.serverUrl !== cfg.serverUrl)
+        if (current.token !== cfg.token || !sameServiceOrigin(current.serverUrl, cfg.serverUrl))
             throw new Error('连接已变化，请刷新页面。')
         if (action === 'enable' || action === 'disable') return { info: await setFavoritesSync(action === 'enable') }
         if (action === 'sync' || action === 'restore' || action === 'confirm')
@@ -712,7 +728,7 @@ export default defineBackground((): void => {
         // 原型 02：右键菜单三条入口（收藏 / 收纳盒 / 快照）
         browser.contextMenus.create({
             id: MENU_SAVE_ID,
-            title: '收藏到 my-favorites…',
+            title: '收藏到藏舟…',
             contexts: ['page', 'link'],
         })
         browser.contextMenus.create({
@@ -776,10 +792,10 @@ export default defineBackground((): void => {
         const { reportReadDate } = await getConfig()
         if (reportReadDate === today) return
         const report = await fetchWeeklyReport()
-        if (report && (report.findings.dead ?? 0) + (report.findings.suspect ?? 0) > 0) {
+        if (report && (report.findings.dead ?? 0) > 0) {
             await saveConfig({ reportReadDate: today })
             void browser.action.setBadgeText({
-                text: `体检:${report.findings.dead ?? 0}死${report.findings.suspect ?? 0}疑`,
+                text: `体检:${report.findings.dead ?? 0}死`,
             })
             setTimeout(() => void browser.action.setBadgeText({ text: '' }), 10_000)
             void sendEvent('weekly_report_clicked', { via: 'badge' })
@@ -926,7 +942,14 @@ export default defineBackground((): void => {
         if (alarm.name === 'mf-sync-tick' || alarm.name === 'mf-sync-kick') {
             void runSyncTick().catch(err => void markSyncError(err))
         }
-        if (alarm.name === 'mf-inbox-sweep') void maybeSweepInbox()
+        if (alarm.name === 'mf-inbox-sweep') {
+            void (async () => {
+                if (!(await isBrowserWritePaused())) await restoreFavoritesSyncAfterPause()
+                await maybeSweepInbox()
+            })().catch(err => {
+                if (!isBrowserWritePausedError(err)) console.warn('[bg] resume after pause failed:', String(err).slice(0, 200))
+            })
+        }
     })
 
     // A2-3：SW 每次启动恢复持久队列 + 镜像操作（内存队列丢失 ≠ 操作丢失）
@@ -947,6 +970,8 @@ export default defineBackground((): void => {
         }) // D233：同步关闭时也要清理残留，且不得把子目录摊到书签栏
         void maybeSweepInbox() // 启动即补扫一遍（含上次 SW 被杀时卡 pending 的条目）
         // D46/D50：开关开着但告警/SSE 循环丢了（SW 重启、浏览器重启）→ 补挂 + 重连 + 延迟补一轮
+        await restoreFavoritesSyncAfterPause()
+        await ensureDefaultFavoritesSync()
         const { favoritesSync } = await getConfig()
         if (favoritesSync) {
             if (!(await browser.alarms.get('mf-sync-tick'))) {
@@ -959,7 +984,7 @@ export default defineBackground((): void => {
         if (!isBrowserWritePausedError(err)) console.warn('[bg] resume failed:', String(err).slice(0, 200))
     })
 
-    // ---------- 消息路由（popup/imports → background） ----------
+    // ---------- 消息路由（popup → background） ----------
     browser.runtime.onMessage.addListener((msg: { type: string } & Record<string, unknown>, _sender, sendResponse) => {
         void (async () => {
             // 兜底：任何分支抛错（服务不可达等）必须回包，否则 popup 卡在"进行中"且 SW 未处理拒绝反复重启
@@ -1021,8 +1046,18 @@ export default defineBackground((): void => {
                         committed?: boolean
                     }
                     if (msg.type === 'reimport-pause') await pauseForReimport(expected, leaseId)
-                    else await releaseBrowserWritePause(expected, leaseId, committed === true)
+                    else {
+                        await releaseBrowserWritePause(expected, leaseId, committed === true)
+                        await restoreFavoritesSyncAfterPause()
+                    }
                     sendResponse({ ok: true })
+                } else if (msg.type === 'sync-ensure-default') {
+                    try {
+                        await ensureDefaultFavoritesSync()
+                        sendResponse({ ok: true })
+                    } catch (err) {
+                        sendResponse({ error: String(err).slice(0, 200) })
+                    }
                 } else if (msg.type === 'sync-set') {
                     // D46 总开关：开 = 立即全量对齐；关 = 停止引擎（浏览器数据保留）
                     try {

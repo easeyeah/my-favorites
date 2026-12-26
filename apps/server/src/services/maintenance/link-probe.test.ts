@@ -2,14 +2,15 @@
  * D134 回归：DNS 失败判死口径。
  * 守卫前置解析 DNS，解析失败曾一律折叠 dns_forbidden → blocked → suspect「网络策略拦截」，
  * 域名过期（ENOTFOUND）这类最常见死因永不判 dead。修复 = 守卫区分 dns_unresolved（带 errno），
- * 探测侧 ENOTFOUND → dead、暂态（EAI_AGAIN 等）→ suspect、命中禁段仍 blocked。
+ * 探测侧 ENOTFOUND → dead、暂态（EAI_AGAIN 等）不判死、命中禁段仍 blocked。
  * mock node:dns/promises：不触真实网络（守卫在连接前即拒绝）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import http from 'node:http'
 
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }))
 import { lookup } from 'node:dns/promises'
-import { checkLink } from './link-probe'
+import { checkLink, resetLinkProbeCache } from './link-probe'
 import { fetchGuardConfigFromEnv } from '../../security/fetch-guard'
 
 const mockedLookup = vi.mocked(lookup)
@@ -23,6 +24,7 @@ function dnsError(code: string): NodeJS.ErrnoException {
 
 beforeEach(() => {
     mockedLookup.mockReset()
+    resetLinkProbeCache()
 })
 
 describe('D134：DNS 失败三级判定（checkLink）', () => {
@@ -33,17 +35,16 @@ describe('D134：DNS 失败三级判定（checkLink）', () => {
         expect(out.detail).toContain('域名不存在')
     })
 
-    it('EAI_AGAIN（暂态故障）→ suspect 不判死（DEV-20 保守口径）', async () => {
+    it('EAI_AGAIN（暂态故障）→ 不判死', async () => {
         mockedLookup.mockRejectedValue(dnsError('EAI_AGAIN'))
         const out = await checkLink('https://flaky-dns.example/page', config)
-        expect(out.verdict).toBe('suspect')
-        expect(out.detail).toContain('暂态')
+        expect(out.verdict).toBe('normal')
     })
 
-    it('解析成功但命中禁段 → 仍 suspect「网络策略拦截」（不误判死）', async () => {
+    it('解析成功但命中禁段 → 不误判死', async () => {
         mockedLookup.mockResolvedValue([{ address: '127.0.0.1', family: 4 }] as never)
         const out = await checkLink('https://internal.example/page', config)
-        expect(out.verdict).toBe('suspect')
+        expect(out.verdict).toBe('normal')
         expect(out.detail).toContain('网络策略拦截')
     })
 })

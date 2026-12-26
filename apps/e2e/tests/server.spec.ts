@@ -18,7 +18,7 @@ test('导航站公开页：宫格渲染 + 常用行 + 水印 + 深浅色样式',
     // D164 两档粒度：常用行磁贴 + 分组宫格卡各渲染一份
     await expect(page.locator('a.card', { hasText: 'GitHub 主页' }).first()).toBeVisible()
     await expect(page.locator('a.card', { hasText: 'MDN 文档' }).first()).toBeVisible()
-    await expect(page.locator('footer', { hasText: 'my-favorites' })).toBeVisible()
+    await expect(page.locator('footer', { hasText: '藏舟' })).toBeVisible()
     // 响应式宫格布局存在
     const gridDisplay = await page
         .locator('div.grid')

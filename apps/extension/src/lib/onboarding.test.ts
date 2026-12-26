@@ -68,7 +68,7 @@ it('未完成时打开欢迎页；已有标签则激活', async () => {
     const { promptOnboardingIfNeeded, markOnboardingComplete } = await import('./onboarding')
     await promptOnboardingIfNeeded(true)
     expect(mocks.browser.tabs.create).toHaveBeenCalledWith({ url: 'chrome-extension://ext/welcome.html' })
-    expect(mocks.browser.action.setTitle).toHaveBeenCalledWith({ title: 'my-favorites · 请完成初始化' })
+    expect(mocks.browser.action.setTitle).toHaveBeenCalledWith({ title: '藏舟 · 请完成初始化' })
 
     mocks.browser.tabs.query.mockResolvedValue([{ id: 3, url: 'chrome-extension://ext/welcome.html' }])
     await promptOnboardingIfNeeded(true)
@@ -76,7 +76,7 @@ it('未完成时打开欢迎页；已有标签则激活', async () => {
 
     await markOnboardingComplete()
     expect(stored.onboardingComplete).toBe(true)
-    expect(mocks.browser.action.setTitle).toHaveBeenLastCalledWith({ title: 'my-favorites' })
+    expect(mocks.browser.action.setTitle).toHaveBeenLastCalledWith({ title: '藏舟' })
 })
 
 it('已连接但未完成初始化时打开管理台首页', async () => {

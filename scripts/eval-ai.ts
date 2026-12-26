@@ -102,7 +102,7 @@ function privacyViolations(sample: ClassifySample): string[] {
     return hits
 }
 
-/** 固定模拟分类器：与 docker/llm-mock 同口径，只验证路由，不声称内容准确率 */
+/** 固定模拟分类器：只验证路由，不声称内容准确率 */
 function mockClassify(sample: ClassifySample): { category: string; source: string } {
     const blob = `${sample.title}\n${sample.url}\n${sample.contentSummary ?? ''}`
     if (/github|gitlab/i.test(blob)) return { category: '开发', source: 'mock' }

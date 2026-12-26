@@ -138,7 +138,7 @@ test('密码导航页：无密码 → 验证页；正确密码 → 卡片模板�
     await page.waitForURL(new RegExp(`/s/${slug}$`))
     await expect(page).toHaveTitle(/加密导航/)
     await expect(page.locator('h2', { hasText: '开发' })).toBeVisible()
-    await expect(page.locator('footer', { hasText: 'my-favorites' })).toBeVisible()
+    await expect(page.locator('footer', { hasText: '藏舟' })).toBeVisible()
 })
 
 test('多端同步：API 侧 push → 扩展侧镜像到浏览器书签树', async () => {

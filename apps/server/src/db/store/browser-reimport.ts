@@ -368,6 +368,8 @@ export const browserReimportMethods = {
                 // snapshot 无 bookmark FK；旧元数据不能在新库继续挂着失效书签 ID（文件由既有孤儿清理处理）。
                 db.exec('DELETE FROM snapshot')
                 const seen = new Map<string, string>()
+                const orderFolders: string[] = []
+                const orderBookmarks: string[] = []
                 const report: BrowserReimportReport = { imported: 0, skippedDuplicate: 0, skippedInvalid: 0, folders: 0, privateRestored: 0 }
                 validateBatches(db, task, item => {
                     const canonical = canonicalizeUrl(item.url)
@@ -400,9 +402,24 @@ export const browserReimportMethods = {
                         report.imported++
                         if (isPrivate) report.privateRestored++
                     }
+                    const folderId = folder?.id ?? this.getBookmark(bookmarkId)?.folder_id
+                    const lineage: string[] = []
+                    let current = folderId ? this.getFolder(folderId) : undefined
+                    const walked = new Set<string>()
+                    while (current && !walked.has(current.id)) {
+                        walked.add(current.id)
+                        if (current.is_system_inbox !== 1) lineage.push(current.id)
+                        current = current.parent_id ? this.getFolder(current.parent_id) : undefined
+                    }
+                    for (const id of lineage.reverse()) orderFolders.push(id)
+                    if (bookmarkId) orderBookmarks.push(bookmarkId)
                     // 跨批重复也回填身份：多个浏览器节点可以安全映射到同一规范 URL。
                     if (item.browserId) this.upsertIdentity({ deviceId: task.device_id, browserBookmarkId: item.browserId, appBookmarkId: bookmarkId })
                 })
+                this.saveBrowserOrder(
+                    [...new Set(orderFolders)],
+                    [...new Set(orderBookmarks)],
+                )
                 report.folders = Number(db.prepare('SELECT COUNT(*) AS n FROM folders WHERE is_system_inbox != 1').get()!.n)
                 const at = now()
                 this.audit('data.reimport_from_browser', JSON.stringify(report), task.device_id)

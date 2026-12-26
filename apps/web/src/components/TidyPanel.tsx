@@ -1,6 +1,6 @@
 /**
  * 整理能力分布：
- * - CheckupSection：失效检测（书签页「失效」标签页）——进度流 + 失效/疑似明细
+ * - CheckupSection：失效检测（书签页「失效」标签页）——进度流 + 确认失效明细
  * - DupSection：重复书签（书签页「重复」标签页）——实时组明细 + 合并全部（D28：直接生效，7 天内版本可恢复；
  *   D109：清单每次现算，与合并同源）
  * - HistoryTrigger / HistorySection：版本历史——入口挂目录树底部「直接整理全部书签」下方（链接态开关，移动端在目录 chips 行），
@@ -21,13 +21,13 @@ import {
     RotateCcw,
     ShieldOff,
     Sparkles,
+    Clock,
     Square,
     TriangleAlert,
     X,
     Archive,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
-import { Progress } from '@/components/ui/progress'
 import {
     Btn,
     EmptyState,
@@ -42,6 +42,8 @@ import {
 import { useShell } from '@/components/layout'
 import { OrganizeVersionDetailDialog } from '@/components/organize-version-detail'
 import { useServerChanges } from '@/lib/events'
+import { linkCheckPercent, linkCheckRemainLabel, linkCheckRemainShort, notifyLinkCheckChanged } from '@/lib/link-check-progress'
+import { LinkCheckHoverTip, LinkCheckMeter, LinkCheckStat } from '@/components/link-check-meter'
 import { VERSION_UNDO_HINT, versionFolderLabel, versionHeadline } from '@/lib/organize-version-copy'
 import {
     ApiError,
@@ -126,7 +128,7 @@ export function CheckupSection({
     const refreshStatus = useCallback(async () => {
         try {
             const st = await fetchers.linkStatus(cfg)
-            setTask(st.task)
+            setTask(st.task ? { ...st.task } : null)
             setRecent(st.recent ?? [])
         } catch {
             // 状态暂不可得时保留旧快照（后台任务不受页面影响）
@@ -140,7 +142,7 @@ export function CheckupSection({
         return () => onActiveRef.current?.(false)
     }, [active])
 
-    // 挂载即取快照；任务在途期间 2s 轮询（进度真相在服务端，回来就能看到）
+    // 挂载即取快照；任务在途期间 1s 轮询（进度真相在服务端，回来就能看到）
     useEffect(() => {
         void refreshStatus()
     }, [refreshStatus])
@@ -150,7 +152,7 @@ export function CheckupSection({
             void refreshStatus()
             void loadSummary()
         }
-        const h = setInterval(tick, 2000)
+        const h = setInterval(tick, 1000)
         return () => clearInterval(h)
     }, [active, refreshStatus, loadSummary])
 
@@ -164,24 +166,23 @@ export function CheckupSection({
         if (status === 'done') {
             const t = task!
             toast.ok(
-                t.dead === 0 && t.suspect === 0
+                t.dead === 0
                     ? `检测完成：${t.checked} 条全部正常`
-                    : `检测完成：失效 ${t.dead}、疑似 ${t.suspect}（已在下方标注）`,
+                    : `检测完成：失效 ${t.dead}（已在下方标注）`,
             )
         } else if (status === 'stopped') {
             toast.info(`检测已停止：已检 ${task?.checked ?? 0}/${task?.total ?? 0} 条，已检部分的结果已保留`)
         }
         void loadSummary()
         refreshBadges()
+        notifyLinkCheckChanged()
         onCheckedRef.current?.()
     }, [task, loadSummary, refreshBadges])
 
     const dead = summary?.dead ?? 0
-    const suspect = summary?.suspect ?? 0
-    const invalidTotal = dead + suspect
     const lastCheck = summary?.lastCheck ?? null
     const scopeChecked = summary?.scopeChecked ?? Boolean(lastCheck)
-    const recentProblems = recent.filter(it => it.verdict === 'dead' || it.verdict === 'suspect')
+    const recentProblems = recent.filter(it => it.verdict === 'dead')
 
     const startCheckup = async () => {
         if (starting || active) return
@@ -189,6 +190,7 @@ export function CheckupSection({
         try {
             const r = await fetchers.linkStart(cfg, scopeFolder)
             setTask(r.task)
+            notifyLinkCheckChanged()
             if (r.existing) toast.info(`已有检测在进行（范围：${r.task.scope_label}）——下面是它的实时进度`)
         } catch (e) {
             toast.err(`无法开始检测：${e instanceof ApiError ? e.message : String(e)}`)
@@ -201,6 +203,7 @@ export function CheckupSection({
         try {
             const r = await fetchers.linkStop(cfg)
             if (r.task) setTask(r.task)
+            notifyLinkCheckChanged()
         } catch (e) {
             toast.err(`停止失败：${e instanceof Error ? e.message : String(e)}`)
         }
@@ -208,7 +211,7 @@ export function CheckupSection({
 
     /**
      * 一键归档范围内全部确认失效书签（D108）：服务端按**当下库里的状态**取数——不依赖检测报告快照，
-     * 也不受下方列表「已加载几页」限制；软归档可在「已归档」恢复，疑似项不参与（未必真失效）。
+     * 也不受下方列表「已加载几页」限制；软归档可在「已归档」恢复。
      */
     const archiveDead = async () => {
         if (archivingDead || dead === 0) return
@@ -258,85 +261,95 @@ export function CheckupSection({
                 )}
             </div>
             {active && task && (
-                <div className="bg-accent/40 space-y-3 rounded-xl p-3">
-                    <div className="flex items-center justify-between text-sm">
-                        <span className="text-sm font-medium tabular">
-                            {task.checked}/{task.total || '…'} 条已检查 · 范围「{task.scope_label}」
-                            {task.status === 'stopping' && '（停止中…）'}
-                        </span>
-                        <span className="flex gap-1.5">
-                            <Badge variant="success">正常 {task.normal}</Badge>
-                            <Badge variant="warning">疑似 {task.suspect}</Badge>
-                            <Badge variant="destructive">失效 {task.dead}</Badge>
-                            {task.skipped > 0 && <Badge variant="outline">跳过 {task.skipped}</Badge>}
+                <div className="bg-accent/40 space-y-2.5 rounded-xl p-3">
+                    <div className="flex items-center justify-between gap-3 text-sm">
+                        <LinkCheckHoverTip
+                            text={[
+                                `已检查 ${task.checked}/${task.total || '…'}`,
+                                `范围 ${task.scope_label}`,
+                                task.status === 'stopping' ? '正在停止' : null,
+                            ]
+                                .filter(Boolean)
+                                .join('\n')}
+                        >
+                            <span className="font-medium tabular">
+                                {task.checked}/{task.total || '…'}
+                                <span className="text-muted-foreground ml-1.5 text-xs font-normal">{linkCheckPercent(task)}%</span>
+                                {task.status === 'stopping' && <Square className="text-muted-foreground ml-1.5 inline size-3" />}
+                            </span>
+                        </LinkCheckHoverTip>
+                        <span className="flex items-center gap-2.5 text-xs">
+                            <LinkCheckStat tone="normal" value={task.normal} label="正常" />
+                            <LinkCheckStat tone="dead" value={task.dead} label="失效" />
+                            {task.skipped > 0 && <LinkCheckStat tone="skipped" value={task.skipped} label="跳过" />}
+                            {linkCheckRemainShort(task) && (
+                                <LinkCheckHoverTip text={linkCheckRemainLabel(task) ?? '剩余时间'}>
+                                    <span className="text-muted-foreground inline-flex items-center gap-0.5 tabular">
+                                        <Clock aria-hidden className="size-3" />
+                                        {linkCheckRemainShort(task)}
+                                    </span>
+                                </LinkCheckHoverTip>
+                            )}
                         </span>
                     </div>
-                    <Progress value={task.total > 0 ? Math.round((task.checked / task.total) * 100) : 0} />
-                    {recentProblems.length > 0 ? (
+                    <LinkCheckHoverTip
+                        className="flex w-full [&>[role=progressbar]]:w-full"
+                        text={[
+                            `已检查 ${task.checked}/${task.total || '…'}（${linkCheckPercent(task)}%）`,
+                            `正常 ${task.normal} · 失效 ${task.dead}${task.skipped > 0 ? ` · 跳过 ${task.skipped}` : ''}`,
+                            linkCheckRemainLabel(task),
+                            `范围 ${task.scope_label}`,
+                        ]
+                            .filter(Boolean)
+                            .join('\n')}
+                    >
+                        <LinkCheckMeter task={task} className="h-2" />
+                    </LinkCheckHoverTip>
+                    {recentProblems.length > 0 && (
                         <ul className="space-y-1 text-xs">
                             {recentProblems.map((it, i) => (
                                 <li key={`${it.title}-${it.host}-${i}`} className="flex items-center justify-between gap-2">
                                     <span className="min-w-0 flex-1 truncate">
-                                        {it.verdict === 'dead' ? (
-                                            <TriangleAlert className="text-destructive inline size-3.5" />
-                                        ) : (
-                                            <TriangleAlert className="text-amber-500 inline size-3.5" />
-                                        )}{' '}
-                                        {it.title}
+                                        <TriangleAlert className="text-destructive inline size-3.5" /> {it.title}
                                     </span>
-                                    <Badge
-                                        variant={it.verdict === 'dead' ? 'destructive' : 'warning'}
-                                        className="shrink-0"
-                                    >
-                                        {it.verdict === 'dead' ? '失效' : '疑似'}
-                                    </Badge>
                                 </li>
                             ))}
                         </ul>
-                    ) : (
-                        <p className="text-muted-foreground text-xs">正在检查，发现的问题会列在下方。</p>
                     )}
-                    <p className="text-muted-foreground text-[11px]">可以离开此页，回来后进度还在。</p>
                 </div>
             )}
             {task?.status === 'stopped' && (
                 <p className="text-muted-foreground text-xs">
-                    上次检测已停止：已检 {task.checked}/{task.total} 条（正常 {task.normal} · 疑似 {task.suspect} · 失效{' '}
-                    {task.dead}
+                    上次检测已停止：已检 {task.checked}/{task.total} 条（正常 {task.normal} · 失效 {task.dead}
                     ）——已检部分的结果已标注在下方，可重新开始。
                 </p>
             )}
             {task?.status === 'failed' && (
                 <p className="text-destructive text-xs">检测任务失败：{task.error ?? '未知原因'}——可重新开始。</p>
             )}
-            {/* 摘要行：数字 = 当前库里真实存在的失效/疑似（与下方列表同范围），不是某次检测的快照 */}
+            {/* 摘要行：数字 = 当前库里真实存在的确认失效（与下方列表同范围），不是某次检测的快照 */}
             {summary ? (
+                active && dead === 0 ? null : (
                 <p className="text-muted-foreground px-1 text-xs">
                     {active ? (
-                        invalidTotal > 0 ? (
-                            <>
-                                目前发现打不开 <span className="text-foreground font-medium">{dead}</span> 条 · 疑似{' '}
-                                <span className="text-foreground font-medium">{suspect}</span> 条——都列在下方
-                            </>
-                        ) : (
-                            <>检测进行中，已发现的失效会列在下方。</>
-                        )
-                    ) : invalidTotal > 0 ? (
                         <>
-                            打不开 <span className="text-foreground font-medium">{dead}</span> 条（确认失效）· 疑似{' '}
-                            <span className="text-foreground font-medium">{suspect}</span> 条（被反爬 / 限流 /
-                            登录墙挡住，未必真失效）——都列在下方
+                            目前发现打不开 <span className="text-foreground font-medium">{dead}</span> 条——都列在下方
+                        </>
+                    ) : dead > 0 ? (
+                        <>
+                            打不开 <span className="text-foreground font-medium">{dead}</span> 条——都列在下方
                             {lastCheck && ` · 最近一次检测 ${fmtDate(lastCheck.at)}，共检 ${lastCheck.checked} 条`}
                         </>
                     ) : scopeChecked ? (
                         <>
-                            当前没有失效或疑似的书签
+                            当前没有失效的书签
                             {lastCheck ? `——最近一次检测 ${fmtDate(lastCheck.at)}，共检 ${lastCheck.checked} 条` : ''}
                         </>
                     ) : (
                         <>还没检测过——点上方「检测」跑一遍</>
                     )}
                 </p>
+                )
             ) : (
                 !active && <p className="text-muted-foreground px-1 text-xs">摘要加载中…</p>
             )}
@@ -458,7 +471,12 @@ export function DupSection() {
                 <ul className="divide-border/60 divide-y">
                     {groups.map(g => (
                         <li key={g.keep} className="flex items-start gap-2.5 py-3">
-                            <SiteIcon title={g.title} url={g.items.find(it => it.isKeep)?.url} size="sm" />
+                            <SiteIcon
+                                title={g.title}
+                                url={g.items.find(it => it.isKeep)?.url}
+                                faviconUrl={g.items.find(it => it.isKeep)?.favicon_url}
+                                size="sm"
+                            />
                             <div className="min-w-0 flex-1">
                                 <div className="truncate text-[13px] font-medium">{g.title}</div>
                                 <div className="text-muted-foreground/80 mt-0.5 space-y-0.5 text-[11px]">
@@ -544,34 +562,31 @@ export function HistoryTrigger({
  *  与目录整理同一流程（进度、可停止、可撤销）；取代旧的同步全库重分类面板。
  *  撤销口径与实现一致：整次撤销（按批次逆序恢复整个任务）在「整理记录」的任务详情里；
  *  版本历史撤销的是单个批次版本。
- *  confirmLabel：同范围已有待评估预览时的误触确认——第一次点击先要求确认（§3.2），由页面传入 */
+ */
 export function OrganizeAllButton({
     mobile = false,
     onClick,
-    confirmLabel,
 }: {
     mobile?: boolean
     onClick: () => void
-    confirmLabel?: string
 }) {
     const title =
         '直接整理全部书签：按内容重新规划目录并归位书签，内容页转入资料——立即生效、先整理先变动；只移动不删除，有进度、可停止；整理记录里可整次撤销，版本历史可撤销单个批次'
     return mobile ? (
         <TidyChip
             icon={Sparkles}
-            label={confirmLabel ?? '直接整理全部书签'}
-            title={confirmLabel ? '再点一次确认：这份方案尚未评估，直接整理会按方案改动书签（仍可撤销）' : title}
+            label="直接整理全部书签"
+            title={title}
             onClick={onClick}
         />
     ) : (
         <button
             onClick={onClick}
-            title={confirmLabel ? '再点一次确认：这份方案尚未评估，直接整理会按方案改动书签（仍可撤销）' : title}
-            data-organize-all={confirmLabel ? 'confirm' : 'idle'}
+            title={title}
+            data-organize-all="idle"
             className="text-muted-foreground hover:text-foreground mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors"
         >
-            <Sparkles className={confirmLabel ? 'text-amber-500 size-3.5' : 'size-3.5'} />{' '}
-            {confirmLabel ?? '直接整理全部书签'}
+            <Sparkles className="size-3.5" /> 直接整理全部书签
         </button>
     )
 }

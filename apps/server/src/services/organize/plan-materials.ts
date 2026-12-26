@@ -1,7 +1,7 @@
-import { MATERIAL_ARTICLE_MIN_TEXT, classifyMaterialKind } from '@mf/shared'
+import { MATERIAL_ARTICLE_MIN_TEXT, classifyMaterialKind, isSiteHomepageUrl, looksLikeContentPage } from '@mf/shared'
 import { rejectFingerprintOf, runWithIsolation } from './llm-isolation'
 import { sha256Text } from '../../security/hash'
-import { JUDGE_BATCH, CONVERT_CONFIDENCE, MAX_CATEGORIES, MAX_CATEGORIES_LIBRARY, PlanError, type JudgeResult, type JudgeCandidate, type PlanContext } from './plan-contract'
+import { JUDGE_BATCH, CONVERT_CONFIDENCE, MAX_CATEGORIES, MAX_CATEGORIES_LIBRARY, PlanError, type JudgeResult, type JudgeCandidate, type PlanContext, type RawVerdict } from './plan-contract'
 import { chunk, cleanCategory, textOf, safeUrl, fail, keep, skip } from './plan-helpers'
 import { MATERIAL_CATEGORY_CONTEXT_LIMIT, resolveMaterialCategory } from '../materials/category-policy'
 import { judgeSystem } from './plan-prompts'
@@ -9,7 +9,17 @@ import { judgeSystem } from './plan-prompts'
 export async function judgeMaterials(ctx: PlanContext): Promise<void> {
     const { host, store, usable, verdicts, plans, modelTag, isolationBudget, library } = ctx
     // ---------- ④ 内容资料：正文取证 → 内容型判定 → 资料分类 ----------
-    const contentRows = usable.filter(it => verdicts.get(it.bookmark_id)?.use === 'content')
+    // D252：主题模型漏标的文章页仍进入取证。已有结论（拿不准留原处）的条目不重开。
+    const contentRows = usable.filter(it => {
+        if (plans.has(it.bookmark_id)) return false
+        if (verdicts.get(it.bookmark_id)?.use === 'content') return true
+        const bm = store.getBookmark(it.bookmark_id)
+        if (!bm) return false
+        const cache = store.getCache(bm.id)
+        if (textOf(cache).length >= MATERIAL_ARTICLE_MIN_TEXT) return true
+        if (cache?.page_kind === 'content') return true
+        return looksLikeContentPage(bm.title, bm.url_canonical)
+    })
     const toJudge: JudgeCandidate[] = []
     let evidenced = 0
     for (const it of contentRows) {
@@ -17,10 +27,26 @@ export async function judgeMaterials(ctx: PlanContext): Promise<void> {
         host.note(`正在为内容页确认正文 · ${evidenced} / ${contentRows.length}`)
         evidenced += 1
         const bm = store.getBookmark(it.bookmark_id)!
-        const v = verdicts.get(it.bookmark_id)!
+        const v =
+            verdicts.get(it.bookmark_id) ??
+            ({
+                use: 'site',
+                topic: '',
+                subtopic: '',
+                topicKey: '',
+                subKey: null,
+                confidence: 0,
+                reason: '',
+            } satisfies RawVerdict)
+        if (!verdicts.has(it.bookmark_id)) verdicts.set(it.bookmark_id, v)
         const cls = classifyMaterialKind(bm.url_canonical)
         if (!cls) {
             v.use = 'site'
+            continue
+        }
+        if (cls.kind === 'article' && isSiteHomepageUrl(bm.url_canonical)) {
+            v.use = 'site'
+            plans.set(it.bookmark_id, keep(it, 'home_entry'))
             continue
         }
         if (cls.kind === 'video' || cls.kind === 'image') {

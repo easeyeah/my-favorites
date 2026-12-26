@@ -15,6 +15,9 @@ export const MCP_WRITE_TOOLS = new Set([
     'folders_update',
     'folders_move',
     'folders_remove',
+    'deletes_confirm',
+    'deletes_dismiss',
+    'bookmarks_convert',
 ])
 
 export const MCP_PENDING_DELETES_PREF = 'mcp_pending_deletes'
@@ -136,6 +139,12 @@ export function dismissPendingDelete(store: Store, id: string): boolean {
     if (!rows.some(r => r.id === id)) return false
     savePendingDeletes(store, rows.filter(r => r.id !== id))
     return true
+}
+
+function pendingIdsOf(args: Record<string, unknown>): string[] {
+    if (Array.isArray(args.ids)) return args.ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    if (typeof args.id === 'string' && args.id.trim()) return [args.id.trim()]
+    return []
 }
 
 export function callLibraryTool(store: Store, name: string, args: Record<string, unknown>): ToolOut | null {
@@ -363,7 +372,7 @@ export function callLibraryTool(store: Store, name: string, args: Record<string,
                 pending: true,
                 deleted: false,
                 items: pending,
-                hint: '删除尚未执行。请在管理台「能力 → MCP」确认后才会删除。',
+                hint: '删除尚未执行。请向用户列出将删除的内容，得到本轮明确确认后再调用 deletes_confirm。',
             },
         }
     }
@@ -388,9 +397,51 @@ export function callLibraryTool(store: Store, name: string, args: Record<string,
                 pending: true,
                 deleted: false,
                 item,
-                hint: '删除尚未执行。请在管理台「能力 → MCP」确认后才会删除该目录及其内容。',
+                hint: '删除尚未执行。请向用户列出该目录及其中书签，得到本轮明确确认后再调用 deletes_confirm。',
             },
         }
+    }
+
+    if (name === 'deletes_pending') {
+        const items = listPendingDeletes(store)
+        return { ok: true, payload: { count: items.length, items } }
+    }
+
+    if (name === 'deletes_confirm') {
+        const ids = pendingIdsOf(args)
+        if (ids.length === 0) return { ok: false, message: 'id or ids required' }
+        const deleted: McpPendingDelete[] = []
+        const failed: Array<{ id: string; error: string; hint: string }> = []
+        for (const id of ids) {
+            const out = confirmPendingDelete(store, id)
+            if (out.ok) deleted.push(out.deleted)
+            else failed.push({ id, error: out.error, hint: out.hint })
+        }
+        if (deleted.length === 0) {
+            return { ok: false, message: failed[0]?.hint ?? '待确认删除不存在或已处理。' }
+        }
+        return {
+            ok: true,
+            payload: {
+                deleted: true,
+                count: deleted.length,
+                items: deleted,
+                failed,
+            },
+        }
+    }
+
+    if (name === 'deletes_dismiss') {
+        const ids = pendingIdsOf(args)
+        if (ids.length === 0) return { ok: false, message: 'id or ids required' }
+        const dismissed: string[] = []
+        const missing: string[] = []
+        for (const id of ids) {
+            if (dismissPendingDelete(store, id)) dismissed.push(id)
+            else missing.push(id)
+        }
+        if (dismissed.length === 0) return { ok: false, message: '待确认删除不存在或已处理。' }
+        return { ok: true, payload: { dismissed: true, count: dismissed.length, ids: dismissed, missing } }
     }
 
     return null

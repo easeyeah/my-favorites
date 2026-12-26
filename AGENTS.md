@@ -19,8 +19,8 @@
 
 先按[分仓规范](docs/功能设计文档/专题/D215-开源核心与私有运营分仓.md)判断归属。此仓是公开核心，所有变更按可公开发布处理。
 
-- 扩展、Web、服务端、官网、通用引擎、部署策略、权益执行、公开协议和模拟器都在此仓。自建与官方云共用主线、同一核心镜像和同一扩展。默认自建开发，云端差异通过部署策略、能力和权益接口处理。
-- 订单、支付、内部计价规则、点数账本、员工控制台、运营服务、正式云编排和真实联调在平级独立 Git 仓 `my-favorites-ops`。禁止在公开仓创建运营分支副本、嵌套私有目录、子模块、跨仓依赖或软链接。跨仓任务分别读取各仓 AGENTS.md、检查 Git 根目录，分别测试、提交和发布。
+- 扩展、Web、服务端、通用引擎、部署策略、权益执行、公开协议和模拟器都在此仓。自建与官方云共用主线、同一核心镜像和同一扩展。默认自建开发，云端差异通过部署策略、能力和权益接口处理。
+- 品牌官网与用户文档在平级独立 Git 仓 `my-favorites-website`。订单、支付、内部计价规则、权益账本、员工控制台、运营服务、正式云编排和真实联调在平级独立 Git 仓 `my-favorites-ops`。禁止在公开仓创建运营分支副本、嵌套私有目录、子模块、跨仓依赖或软链接。跨仓任务分别读取各仓 AGENTS.md、检查 Git 根目录，分别测试、提交和发布。
 - 公开 CI 只使用虚构测试身份和回环模拟器。真实密钥、用户数据、备份与日志不得提交到任一仓库。提交前执行 `node scripts/check-public-boundary.mjs`，Husky 与 CI 使用 `--index` 校验快照。
 - 新增资源消耗点同步验证自建离线、云端正常与超额、托管到期、运营不可用和查看导出。协议变更先兼容旧客户端，再升级调用方。
 
@@ -37,16 +37,15 @@
 ## 仓库结构（实际）
 
 ```
-apps/extension   # WXT 扩展，6 个 entrypoint：background / popup（单面 D46）/ newtab /
-                 #   options（原生 DOM）/ welcome（4 步引导）/ viewer（快照查看器）
+apps/extension   # WXT 扩展，入口包括 background / popup（单面 D46）/
+                 #   welcome（连接引导）/ viewer（快照查看器）/ capture-extractor（正文提取）
                  #   无 sidepanel（D42 删）、从未有 offscreen
 apps/server      # Hono API + 静态托管管理台 + 公开导航站 /s/:slug 渲染（云端/自建同代码，env 区分）；内部按层分目录，见下
 apps/web         # Web 管理台（React + shadcn/ui；?mock 演示模式在 src/lib/mock.ts）
 apps/e2e         # Playwright（加载未打包扩展 + 真服务端）
-packages/shared  # 领域模型、zod schema、URL 规范化 v2、分类/隐私/敏感词/站点信号引擎、netscape、widgets
-                 #   黄历走子路径 @mf/shared/almanac（不进服务端 bundle）
+packages/shared  # 领域模型、zod schema、URL 规范化 v2、分类/隐私/敏感词/站点信号引擎、netscape
 packages/ai      # providers.json + OpenAI 兼容 llm-client（审核错误识别）
-docker/          # Dockerfile（dev/prod 多目标）、compose.dev.yml、compose.full.yml、llm-mock.mjs
+docker/          # Dockerfile（dev/prod 多目标）、compose.dev.yml、compose.full.yml
 ```
 
 不存在 `packages/ui`；三端无共享组件包（扩展内 BrandHeader 不发包）。
@@ -77,7 +76,7 @@ apps/server/test/<领域>/   # 集成测试（makeEnv 起整套 app）：app boo
 ```bash
 pnpm install                     # 安装
 pnpm dev                         # turbo 全量 dev
-docker compose -f docker/docker-compose.dev.yml up   # 服务端必须跑在 Docker 里
+docker compose -f docker/docker-compose.dev.yml up   # 服务端必须跑在 Docker 里；默认只起主实例
 docker compose -f docker/docker-compose.dev.yml --profile multi-instance up -d   # 可选第二实例 :3100（完全同形态，仅地址/数据卷不同）
 pnpm --filter @mf/extension dev  # 扩展 WXT HMR（连接 http://localhost:3000）
 pnpm --filter @mf/web build      # 改 web 必须重新构建（服务端从 web-dist 托管；**构建后真实实例界面立刻更新**）
@@ -95,23 +94,25 @@ docker build --target prod -t my-favorites:ci -f docker/Dockerfile .   # 生产�
 
 1. **NAS 资源红线**：自建容器运行内存 <300MB、镜像 ≤250MB（node:22-alpine 基线约 235MB，约束为"bundle 级增量，禁止整包 node_modules 进运行层"；server 以 esbuild bundle 交付）；SQLite 单文件；必须支持 ARM64
 2. **隐私不可绕过**：隐私域名校验在 `packages/shared` 引擎内部执行（五动作：读正文/上传/调模型/服务端抓取/快照），设备端策略未加载时保守拒绝；任何抓取/AI 调用前强制校验，不是可选步骤
-3. **用户数据安全**：删除类操作永不自动执行（AI 只出建议清单）；AI/自动整理采用「直接生效 + 可撤销」（D27），AI 产生的所有移动必须写入 `organize_version` 且撤销入口可达（手工拖拽/逐条 PATCH 是用户直接操作，不写版本——产品.md §10⑫ 已登记此差异）
+3. **用户数据安全**：删除类操作永不自动执行（AI 只出建议清单；MCP 删除须用户在当前对话确认后才执行，D250）；AI/自动整理采用「直接生效 + 可撤销」（D27），AI 产生的所有移动必须写入 `organize_version` 且撤销入口可达（手工拖拽/逐条 PATCH 是用户直接操作，不写版本——产品.md §10⑫ 已登记此差异）
 4. **版权红线**：公开导航站永不展示快照内容，仅站点级元数据+摘要（且仅限站点已发布的公开范围——D170 起默认「全部目录」减去「不公开的目录」，私密 / 归档 / 已转资料 / 收纳盒 / 「私人收藏」永不公开；D30 文章/详情页不进公开投影）
 5. **导入不进收纳盒**：`ingest` 直接落映射目录，走两阶段整理；收纳盒只接"以后随手丢"的增量
 6. **不更新容器不算交付**：功能开发完成后必须把改动更新到运行中的开发容器并验证生效（web 构建 / 服务端重启 / 依赖变更重建镜像成对做到），再写交付说明；交付说明须如实写明真实实例的状态、执行过的命令与数据库迁移结果。只构建不重启、或声称「未部署」而实例已被更新，一律视为未交付（D93）
 
 ## 管理台 UI 设计规范（2026-11-18 定稿 · D39 修订主色，违反=返工重做）
 
-1. **视觉基调 = shadcn 结构 + 品牌靛蓝主色**（D39，母版 `assets/brand/`）：zinc 中性色不动；主色 = 中靛蓝 `#4F46E5`（主按钮/激活页签/选中态），hover 加深 `#4338CA`，焦点环靛蓝；彩色只做两类用途——品牌主色 + 语义标注：失效=红 / 疑似=琥珀 / 正常=绿的小圆点与徽章。品牌色板其余三色（#C7D2FE/#1F2937/#F4F6F9）只用于品牌物料不进控制台；不做品牌渐变、不做彩色头像块、不自创配色
+1. **视觉基调 = shadcn 结构 + 品牌靛蓝主色**（D39，母版 `assets/brand/`）：zinc 中性色不动；主色 = 中靛蓝 `#4F46E5`（主按钮/激活页签/选中态），hover 加深 `#4338CA`，焦点环靛蓝；彩色只做两类用途——品牌主色 + 语义标注：失效=红 / 疑似=琥珀 / 正常=绿的小圆点与徽章。图形标为纸舟，只进 logo；不做品牌渐变、不做彩色头像块、不自创配色。官网视觉独立，不把宣纸/朱砂搬进控制台
 2. **布局**：顶部轻导航（logo 一行、导航页签第二行）+ 居中窄栏 `max-w-[920px]` 随页面自然滚动。禁止全屏侧栏壳、悬浮窗、点阵画布、框中框、页面级内部滚动条（固定高度区可用 `.scroll-slim` 细滚动条）。**页签标题统一口径**：h2 = 页签同款 lucide 图标（size-4）+ `text-lg font-bold`，副标题 `text-[13px]`——与导航站基准一致（PageHeader 用 icon 参数），不得出现无图标/text-xl/串号图标
 3. **禁边框分层**：层次靠 shadow 与 `bg-muted` 浅底圆角条；边框仅限功能必需件（输入框 / Sheet·Dialog 浮层 / 上传虚线框 / 模板选择这类选择器）
-4. **表格与列表（强制）**：所有数据表格与行式数据列表必须具备整行 hover / focus-within 文字反馈（D224，偏好选项行背景不随状态变化，书签库与资料库的数据行另有整行浅底反馈，当前项标题仅加粗，选中前后内边距一致）（复用 `.data-row`，真实 table 数据行有全局兜底），不得遗漏只读行；高亮不代表整行可点击，无动作不加 pointer。**行内及分页按钮统一小号 `size="xs"`（h-7、text-xs，图标约 14px），图标按钮也不得超过 28px；顶部工具栏/弹窗按钮保持原尺寸**，形成层级辨识。分割线必须是独立元素（不挂在圆角行 border 上，与圆角解耦）；行内信息位 ≤4 个
+4. **表格与列表（强制）**：所有数据表格与行式数据列表必须具备整行 hover / focus-within 文字反馈（D224，偏好选项行背景不随状态变化，书签库与资料库的数据行另有整行浅底反馈，当前项标题仅加粗，选中前后内边距一致）（复用 `.data-row`，真实 table 数据行有全局兜底），不得遗漏只读行；高亮不代表整行可点击，无动作不加 pointer。**行内及分页按钮统一小号 `size="xs"`（h-7、text-xs，图标约 14px），图标按钮也不得超过 28px；顶部工具栏/弹窗按钮保持原尺寸**，形成层级辨识。分割线必须是独立元素（不挂在圆角行 border 上，与圆角解耦）；行内信息位 ≤4 个。**管理台页面上的行式数据列表复用 `.list-row`（`min-h-11`、`px-2 py-2.5`，与 `.settings-row` 同高）；弹窗内密集选择列表和书签库/资料库主列表不套这层。**
 5. **页面结构**：高频路径默认露出；低频/高级操作折叠或收进弹窗/页内栏；设置二级页 `#settings/<sub>`；能力二级页 `#capabilities/<sub>`（D191，顶栏右侧与设置并列，承接模块/AI/MCP/Webhook，不进内容页签滚动区）；说明文案压成一行；主操作按钮无改动时置灰显示「已保存」类状态。注意：**版本历史是书签库右栏互斥面板（不是 hash 二级页）**，导航站设置复用响应式左右布局，栏目路由为 `#nav/<sub>`，`#nav` 默认显示内容，各栏目共用预览与保存（D228）；公开范围用两态切换 +「选择目录」搜索式弹窗，不平铺全量目录（D170）
 6. **首页哲学**：产品自动替用户处理，不给用户派任务——首页=问候 + 自动化承诺条 + 已完成的自动动态（可撤销）+ 内容浏览 + 安静事实行；禁止待办清单（「今日建议」形态已被否）
 7. **整理 = 功能点行式列表**（点了就跑，结果区/弹窗化），不做聊天框（D42）；撤销 = 逆放 diff 生成新版本，版本历史面板是唯一安全面
 8. **能力模块**：core 常开。navsite、ai、kbexport 注册在 `apps/web/src/lib/modules.ts`，随账号偏好保存。对应服务端入口在 `apps/server/src/app.ts` 统一检查开关（D127、D158）。
 9. **带前缀的显示名走唯一归一函数**：收纳盒显示名必须经 `inboxLabel()`（剥前导 emoji 再补恰好一个，兼容数据层自带「📥 收纳盒」的 D36 命名）——禁止手拼 `📥 ${name}`；回归锁 `apps/e2e/tests/inbox-label.spec.ts`（真实库断言恰一个图标）
 10. **迭代方式**：改 `apps/web` 代码 → `?mock` 演示模式（`lib/mock.ts` 网络层拦截）→ 浏览器逐页截图自检（标准：像 shadcn 官方 demo 一样干净）→ 交付；不再走原型评审
+
+11. **多栏目设置页统一双栏（D256）**：用户中心、设置及同类多栏目配置页复用 `.settings-layout`、`.settings-nav`、`.settings-nav-item` 与 `.settings-panel`。宽屏左侧常显栏目菜单、右侧只显示当前栏目的内容，切换栏目时菜单保留。窄屏将菜单放在内容上方并允许折行。当前项加粗并标记 `aria-current="page"`。每个栏目保留可直达、可刷新的路由。
 
 ### 管理表格补充规范（强制）
 
@@ -166,7 +167,7 @@ docker build --target prod -t my-favorites:ci -f docker/Dockerfile .   # 生产�
 
 ## 本地测试（Docker 优先）
 
-服务端一律在本地 Docker 运行（开发环境即自建端形态）。LLM 三档切换只改 `LLM_BASE_URL`：`llm-mock`（默认，CI 稳定）→ 本机 Ollama → 真实端点。测试四层：shared/ai 单测 / server API 集成（vitest）/ Playwright E2E（加载未打包扩展）/ 镜像冒烟。走查以「真实数据 + 真机/浏览器截图」为准——静默 catch 曾让 /bookmarks/top 与 popup suggest 两处功能长期失效（D40、产品.md §10①）。
+服务端一律在本地 Docker 运行（开发环境即自建端形态）。默认编排不注入模型地址：管理台 BYOK 优先，也可成对设置 `LLM_BASE_URL` 与 `LLM_MODEL`；两者缺一则降级规则引擎。测试四层：shared/ai 单测 / server API 集成（vitest）/ Playwright E2E（加载未打包扩展）/ 镜像冒烟。走查以「真实数据 + 真机/浏览器截图」为准——静默 catch 曾让 /bookmarks/top 与 popup suggest 两处功能长期失效（D40、产品.md §10①）。
 
 ## 浏览器平台限制
 

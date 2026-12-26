@@ -8,7 +8,7 @@ import { mountBrowserLink } from './browser-link'
  */
 import type { Hono } from 'hono'
 import type { AuditScope } from '@mf/shared'
-import { MCP_TOKEN_LABEL } from '../db/registry'
+import { MCP_TOKEN_LABEL, normalizeClientId } from '../db/registry'
 import { currentUserId, SELF_USER_ID } from '../db/tenancy'
 import { login, authEnabled } from '../security/auth'
 import { hashPassword, verifyPasswordHash, passwordWithinLimit } from '../security/password'
@@ -195,10 +195,15 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
         return c.json({ changed: true })
     })
 
-    api.get('/auth/me', c => {
+    api.get('/auth/me', async c => {
         const uid = currentUserId()
         const user = registry.findUserById(uid)
         const isAdmin = ctx.policy.canManageInstance(registry, uid)
+        const capabilities = ctx.policy.authCapabilities(registry, uid)
+        if (ctx.deployment.kind === 'cloud') {
+            const snap = await ctx.entitlements.getSnapshot(uid)
+            capabilities.officialAi = snap.snapshot?.officialAi === true
+        }
         return c.json({
             userId: uid,
             username: user?.username ?? null,
@@ -208,7 +213,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
             registrationOpen: ctx.policy.registrationOpen(registry),
             deployMode: 'unified',
             deployment: ctx.deployment.kind,
-            capabilities: ctx.policy.authCapabilities(registry, uid),
+            capabilities,
         })
     })
 
@@ -218,10 +223,12 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
             username?: string
             password?: string
             label?: string
+            clientId?: string
         }
         if (!body.password) return c.json({ error: 'password_required' }, 400)
         const clientKey = clientKeyOf(c)
         const label = body.label ?? 'device'
+        const clientId = normalizeClientId(body.clientId) ?? normalizeClientId(c.req.header('x-mf-device'))
         // D68 统一：username + password 是一切部署形态的默认登录（自托管=官方云，仅地址不同）
         if (body.username) {
             const key = `user:${body.username}:${clientKey}`
@@ -258,7 +265,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
                 return c.json({ error: 'account_disabled' }, 403)
             }
             clearLoginFailures(key)
-            const created = registry.createToken(user.id, label)
+            const created = registry.createToken(user.id, label, undefined, clientId)
             store.audit(
                 'auth.login',
                 `登录成功：${body.username}（${label}）`,
@@ -282,7 +289,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
                 store.audit('auth.rate_limited', '登录被限速（env 模式）', clientKey, meta('restricted', null, null))
                 return c.json({ error: 'rate_limited' }, 429)
             }
-            const result = login(registry, adminPassword, body.password, label)
+            const result = login(registry, adminPassword, body.password, label, clientId)
             if ('error' in result) {
                 recordLoginFailure(key)
                 store.audit(
@@ -303,7 +310,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
         }
         // A4-1 DB hash 模式（生产语义首启 setup 后，自建兼容）
         if (isProductionLike() && !setupRequired(registry)) {
-            const result = await loginWithDbHash(registry, body.password, label, `admin-db:${clientKey}`)
+            const result = await loginWithDbHash(registry, body.password, label, `admin-db:${clientKey}`, clientId)
             if ('status' in result) {
                 const status = result.status as 401 | 429
                 if (result.error === 'rate_limited')
@@ -358,6 +365,7 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
             password?: string
             displayName?: string
             label?: string
+            clientId?: string
         }
         if (!body.username || !body.password) {
             recordLoginFailure(key)
@@ -383,7 +391,12 @@ export function mountAuth(root: Hono, api: Hono, ctx: RouteContext): void {
         const { hash } = await hashPassword(body.password)
         const user = registry.createUser(body.username, hash, body.displayName ?? null, 'user')
         userDbs.dbFor(user.id) // 注册即建数据文件（openDb 内含同版迁移）
-        const created = registry.createToken(user.id, body.label ?? 'signup')
+        const created = registry.createToken(
+            user.id,
+            body.label ?? 'signup',
+            undefined,
+            normalizeClientId(body.clientId) ?? normalizeClientId(c.req.header('x-mf-device')),
+        )
         clearLoginFailures(key)
         store.audit(
             'user.registered',

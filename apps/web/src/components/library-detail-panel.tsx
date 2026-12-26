@@ -12,7 +12,6 @@ import {
     Pencil,
     ShieldCheck,
     Sparkles,
-    Trash2,
     X,
 } from 'lucide-react'
 import { useState, type Dispatch, type SetStateAction } from 'react'
@@ -40,7 +39,6 @@ export function LibraryDetailPanel({
     convertingId,
     convertMaterial,
     reclassifyBookmark,
-    setPendingDelete,
     setMoveDialogs,
     openSnapshot,
     folderPath,
@@ -53,7 +51,6 @@ export function LibraryDetailPanel({
     convertingId: string | null
     convertMaterial: (b: Bookmark) => Promise<void>
     reclassifyBookmark?: (b: Bookmark) => void
-    setPendingDelete: Dispatch<SetStateAction<Bookmark | null>>
     setMoveDialogs: Dispatch<SetStateAction<number>>
     openSnapshot: (snapshotId: string) => Promise<void>
     folderPath: (id: string) => string
@@ -126,7 +123,8 @@ export function LibraryDetailPanel({
                     )}
                 </div>
 
-                {/* D52 编辑区：安静一行入口，点开变三条内联输入（标题/URL/备注） */}
+                {/* D52 编辑区：备注安静一行，点「编辑」变三条内联输入（标题/URL/备注） */}
+                {(editing || detail.description) && (
                 <div className="mt-2 max-w-[560px] pr-7">
                     {editing ? (
                         <div className="space-y-1.5">
@@ -238,59 +236,16 @@ export function LibraryDetailPanel({
                                 </span>
                             </div>
                         </div>
-                    ) : (
-                        <div className="flex items-center gap-2">
-                            {detail.description && (
-                                <span
-                                    className="text-muted-foreground min-w-0 flex-1 truncate text-[12px]"
-                                    title={
-                                        detail.description
-                                    }
-                                >
-                                    <Pencil aria-hidden size={14} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> {detail.description}
-                                </span>
-                            )}
-                            <button
-                                className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
-                                onClick={() =>
-                                    startEdit(detail)
-                                }
-                            >
-                                <Pencil className="size-3.5" />{' '}
-                                编辑
-                            </button>
-                            <button
-                                className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
-                                disabled={
-                                    convertingId !== null
-                                }
-                                onClick={() =>
-                                    void convertMaterial(
-                                        detail,
-                                    )
-                                }
-                            >
-                                {convertingId ===
-                                detail.id ? (
-                                    <Loader2 className="size-3.5 animate-spin" />
-                                ) : (
-                                    <BookMarked className="size-3.5" />
-                                )}
-                                {convertingId === detail.id
-                                    ? '转资料中…'
-                                    : '转资料'}
-                            </button>
-                            {reclassifyBookmark && detail.status !== 'archived' && (
-                                <button
-                                    className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors"
-                                    onClick={() => reclassifyBookmark(detail)}
-                                >
-                                    <Sparkles className="size-3.5" /> AI 重新归类
-                                </button>
-                            )}
-                        </div>
-                    )}
+                    ) : detail.description ? (
+                        <p
+                            className="text-muted-foreground truncate text-[12px]"
+                            title={detail.description}
+                        >
+                            <Pencil aria-hidden size={14} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> {detail.description}
+                        </p>
+                    ) : null}
                 </div>
+                )}
 
                 {/* AI 摘要：有内容才显示，没有就安静；纯文本与上方元信息同列对齐 */}
                 {(detail.cache?.l1_summary ||
@@ -388,8 +343,33 @@ export function LibraryDetailPanel({
                     </div>
                 )}
 
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                {!editing && (
+                <div
+                    className="mt-3 flex flex-wrap items-center gap-2"
+                    data-detail-actions
+                >
+                    <Btn size="xs" onClick={() => startEdit(detail)}>
+                        <Pencil /> 编辑
+                    </Btn>
+                    <Btn
+                        size="xs"
+                        disabled={convertingId !== null}
+                        onClick={() => void convertMaterial(detail)}
+                    >
+                        {convertingId === detail.id ? (
+                            <Loader2 className="animate-spin" />
+                        ) : (
+                            <BookMarked />
+                        )}
+                        {convertingId === detail.id ? '转资料中…' : '转资料'}
+                    </Btn>
+                    {reclassifyBookmark && detail.status !== 'archived' && (
+                        <Btn size="xs" onClick={() => reclassifyBookmark(detail)}>
+                            <Sparkles /> AI 重新归类
+                        </Btn>
+                    )}
                     <MoveButton
+                        size="xs"
                         tree={tree}
                         current={detail.folder_id}
                         onOpenChange={open =>
@@ -410,6 +390,7 @@ export function LibraryDetailPanel({
                     />
                     {detail.status === 'archived' ? (
                         <Btn
+                            size="xs"
                             onClick={() =>
                                 void patch(
                                     detail.id,
@@ -422,6 +403,7 @@ export function LibraryDetailPanel({
                         </Btn>
                     ) : (
                         <Btn
+                            size="xs"
                             onClick={() =>
                                 void patch(
                                     detail.id,
@@ -435,6 +417,7 @@ export function LibraryDetailPanel({
                         </Btn>
                     )}
                     <Btn
+                        size="xs"
                         onClick={() =>
                             void patch(
                                 detail.id,
@@ -455,16 +438,8 @@ export function LibraryDetailPanel({
                             ? '取消私密'
                             : '设为私密'}
                     </Btn>
-                    <span className="flex-1" />
-                    <button
-                        className="text-destructive hover:bg-destructive/10 flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors"
-                        onClick={() =>
-                            setPendingDelete(detail)
-                        }
-                    >
-                        <Trash2 className="size-3.5" /> 删除
-                    </button>
                 </div>
+                )}
             </>
         )}
     </div>

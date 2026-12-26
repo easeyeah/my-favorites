@@ -116,7 +116,7 @@ describe('D214 到期只读与导出/查看不受影响', () => {
 })
 
 describe('D214 配额：暂停新增、允许查看/导出/主动精简、不自动删除', () => {
-    it('书签达上限后新增/导入/同步创建被拒（402 quota_exceeded），删除后可继续', async () => {
+    it('运营快照即使带书签条数，新增/导入/同步创建仍写入，删除继续向浏览器传播', async () => {
         const { env: e, ops, token, userId } = await startCloud()
         ops.snapshotFor = uid =>
             activeSnapshot(uid, { bookmarkLimit: 1 })
@@ -125,10 +125,7 @@ describe('D214 配额：暂停新增、允许查看/导出/主动精简、不自
         const firstId = ((await first.json()) as { id: string }).id
 
         const second = await addBookmark(token, 'https://example.com/two', '第二条')
-        expect(second.status).toBe(402)
-        const err = (await second.json()) as { error: string; resource: string; hint: string }
-        expect(err).toMatchObject({ error: 'quota_exceeded', resource: 'bookmarks' })
-        expect(err.hint).toMatch(/不会自动删除/)
+        expect(second.status).toBe(201)
 
         const ingest = await e.app.request('/api/v1/bookmarks/ingest', {
             method: 'POST',
@@ -138,8 +135,7 @@ describe('D214 配额：暂停新增、允许查看/导出/主动精简、不自
                 items: [{ url: 'https://example.com/three', title: '第三条', folderPath: ['导入'] }],
             }),
         })
-        expect(ingest.status).toBe(402)
-        expect(((await ingest.json()) as { error: string }).error).toBe('quota_exceeded')
+        expect(ingest.status).toBe(200)
 
         const syncCreate = await e.app.request('/api/v1/sync/apply', {
             method: 'POST',
@@ -157,41 +153,28 @@ describe('D214 配额：暂停新增、允许查看/导出/主动精简、不自
                 ],
             }),
         })
-        expect(syncCreate.status).toBe(402)
+        expect(syncCreate.status).toBe(200)
 
-        // 超额仍可查看/导出/主动精简（删除）
+        const entitlement = await e.app.request('/api/v1/account/entitlement', { headers: bearer(token) })
+        expect(entitlement.status).toBe(200)
+        expect(
+            ((await entitlement.json()) as { subscription: { bookmarkLimit: number | null } }).subscription.bookmarkLimit,
+        ).toBeNull()
+
         expect((await e.app.request('/api/v1/bookmarks', { headers: bearer(token) })).status).toBe(200)
         expect((await e.app.request('/api/v1/export/user', { headers: bearer(token) })).status).toBe(200)
+        const deviceId = 'device-quota-2'
+        runAsUser(userId, () => e.store.ensureDevice(deviceId))
+        runAsUser(userId, () =>
+            e.store.upsertIdentity({ deviceId, browserBookmarkId: 'browser-q', appBookmarkId: firstId }),
+        )
         const del = await e.app.request(`/api/v1/bookmarks/${firstId}`, {
             method: 'DELETE',
             headers: bearer(token),
         })
         expect(del.status).toBeLessThan(300)
-        const after = await addBookmark(token, 'https://example.com/two', '第二条')
-        expect(after.status).toBe(201)
-
-        // 超额（降额后现有条数 > 上限）时禁止向浏览器传播删除，但仍允许主动精简
-        ops.snapshotFor = uid => activeSnapshot(uid)
-        const third = await addBookmark(token, 'https://example.com/three-back', '第三条保留')
-        expect(third.status).toBe(201)
-        ops.snapshotFor = uid => activeSnapshot(uid, { bookmarkLimit: 1 })
-        const deviceId = 'device-quota-2'
-        runAsUser(userId, () => e.store.ensureDevice(deviceId))
-        const current = (await (await e.app.request('/api/v1/bookmarks', { headers: bearer(token) })).json()) as Array<{
-            id: string
-        }>
-        expect(current.length).toBe(2)
-        runAsUser(userId, () =>
-            e.store.upsertIdentity({ deviceId, browserBookmarkId: 'browser-q', appBookmarkId: current[0]!.id }),
-        )
-        const del2 = await e.app.request(`/api/v1/bookmarks/${current[0]!.id}`, {
-            method: 'DELETE',
-            headers: bearer(token),
-        })
-        expect(del2.status).toBeLessThan(300)
         const opsRes = await e.app.request(`/api/v1/browser/ops?deviceId=${deviceId}`, { headers: bearer(token) })
-        expect(((await opsRes.json()) as { ops: Array<{ op: string }> }).ops.some(o => o.op === 'remove')).toBe(false)
-        void userId
+        expect(((await opsRes.json()) as { ops: Array<{ op: string }> }).ops.some(o => o.op === 'remove')).toBe(true)
     })
 
     it('云端存储统计仅返回本人快照用量，运营中断时仍可查询', async () => {
@@ -275,38 +258,41 @@ describe('D214 运营服务中断：有效缓存允许普通写入；无有效�
     })
 })
 
-describe('D214 官方 AI 点数：预留、结算、释放与对账', () => {
-    it('成功调用预留+结算；点数不足不调用模型；无法预留返回可解释原因', async () => {
+describe('D261 官方 AI：Pro 且托管有效才开放', () => {
+    it('Pro 可调用官方模型；Free 与到期拒绝；运营不可用时返回可解释原因', async () => {
         const { env: e, ops, token, userId } = await startCloud({ refreshMs: 0 })
         const ents = e.deployment!.entitlements
         const ok = await ents.reserveOfficialAi(userId, {
             requestId: 'req-ok-1',
             action: 'organize',
             model: 'mock-chat',
-            estimatedPoints: 1,
+            estimatedPoints: 0,
         })
         expect(ok.ok).toBe(true)
-        if (ok.ok) await ok.reservation.settle(1)
-        expect(ops.reservations.get('req-ok-1')?.status).toBe('settled')
-        expect(ops.balances.get(userId)).toBe(999)
 
-        // 点数不足：不预留、不发起调用
-        ops.snapshotFor = uid => activeSnapshot(uid, { aiPoints: 0 })
-        ops.balances.set(userId, 0)
-        const before = ops.calls.filter(c => c.method === 'reserveAi').length
+        ops.snapshotFor = uid => activeSnapshot(uid, { plan: 'free', pro: false, officialAi: false })
         const denied = await ents.reserveOfficialAi(userId, {
-            requestId: 'req-no-points',
+            requestId: 'req-free',
             action: 'organize',
             model: 'mock-chat',
-            estimatedPoints: 1,
+            estimatedPoints: 0,
         })
         expect(denied.ok).toBe(false)
-        if (!denied.ok) expect(denied.failure.code).toBe('ai_points_insufficient')
-        expect(ops.calls.filter(c => c.method === 'reserveAi').length).toBe(before)
+        if (!denied.ok) expect(denied.failure.code).toBe('official_ai_denied')
 
-        // 运营不可用且无有效缓存 → 暂停官方付费调用
-        ops.snapshotFor = uid => activeSnapshot(uid, { aiPoints: 100 })
-        ops.balances.set(userId, 100)
+        ops.snapshotFor = uid => activeSnapshot(uid, {
+            hostingState: 'expired', readOnly: true, officialAi: false,
+        })
+        const expired = await ents.reserveOfficialAi(userId, {
+            requestId: 'req-expired',
+            action: 'organize',
+            model: 'mock-chat',
+            estimatedPoints: 0,
+        })
+        expect(expired.ok).toBe(false)
+        if (!expired.ok) expect(expired.failure.code).toBe('subscription_read_only')
+
+        ops.snapshotFor = uid => activeSnapshot(uid)
         ops.unavailable = true
         e.registry.db
             .prepare("UPDATE ops_entitlement_cache SET valid_until = '2000-01-01T00:00:00.000Z'")
@@ -315,36 +301,17 @@ describe('D214 官方 AI 点数：预留、结算、释放与对账', () => {
             requestId: 'req-unavailable',
             action: 'organize',
             model: 'mock-chat',
-            estimatedPoints: 1,
+            estimatedPoints: 0,
         })
         expect(unavailable.ok).toBe(false)
         if (!unavailable.ok) expect(unavailable.failure.code).toBe('entitlement_unavailable')
         void token
     })
 
-    it('响应丢失后对账：未调用模型 → 释放预留；个人 BYOK 不触发扣点', async () => {
+    it('官方路径按权益放行；个人 BYOK 不走官方授权', async () => {
         const ops = new MockOps()
         const { env: e, token, userId } = await startCloud({ ops, refreshMs: 0 })
         const ents = e.deployment!.entitlements
-        ops.dropFirstReserveResponse = true
-        const r = await ents.reserveOfficialAi(userId, {
-            requestId: 'req-drop-1',
-            action: 'summarize',
-            model: 'mock-chat',
-            estimatedPoints: 1,
-        })
-        expect(r.ok).toBe(false) // 模拟实现不重试，直接视为结果不明
-        expect(e.registry.getAiReservation('req-drop-1')?.status).toBe('releasing')
-        // 运营侧实际已预留
-        expect(ops.reservations.get('req-drop-1')?.status).toBe('reserved')
-        const reconciled = await ents.reconcilePending()
-        expect(reconciled).toBe(1)
-        expect(e.registry.getAiReservation('req-drop-1')?.status).toBe('released')
-        expect(ops.reservations.get('req-drop-1')?.status).toBe('released')
-        expect(ops.balances.get(userId)).toBe(1000)
-        ops.dropFirstReserveResponse = false
-
-        // LlmClient 计费钩子：官方路径预留+结算；不挂 billing（个人 BYOK）零扣点
         const calls: string[] = []
         const llmServer = createServer((req, res) => {
             calls.push(req.url ?? '')
@@ -359,7 +326,6 @@ describe('D214 官方 AI 点数：预留、结算、释放与对账', () => {
         await new Promise<void>(resolve => llmServer.listen(0, '127.0.0.1', () => resolve()))
         const llmUrl = `http://127.0.0.1:${(llmServer.address() as AddressInfo).port}`
         try {
-            const beforeReserve = ops.calls.filter(c => c.method === 'reserveAi').length
             const official = new LlmClient({
                 baseUrl: llmUrl,
                 apiKey: 'k',
@@ -368,17 +334,11 @@ describe('D214 官方 AI 点数：预留、结算、释放与对账', () => {
             })
             const answer = await runAsUser(userId, () => official.chat([{ role: 'user', content: 'hi' }]))
             expect(answer).toBe('ok')
-            expect(ops.calls.filter(c => c.method === 'reserveAi').length).toBe(beforeReserve + 1)
-            expect(ops.calls.filter(c => c.method === 'settleAi').length).toBeGreaterThan(0)
 
-            const beforeByok = ops.calls.filter(c => c.method === 'reserveAi').length
             const byok = new LlmClient({ baseUrl: llmUrl, apiKey: 'k', model: 'mock-chat' })
             await runAsUser(userId, () => byok.chat([{ role: 'user', content: 'hi' }]))
-            expect(ops.calls.filter(c => c.method === 'reserveAi').length).toBe(beforeByok)
 
-            // 点数不足时 billing.reserve 抛可解释错误，且不调用模型
-            ops.snapshotFor = uid => activeSnapshot(uid, { aiPoints: 0 })
-            ops.balances.set(userId, 0)
+            ops.snapshotFor = uid => activeSnapshot(uid, { plan: 'free', pro: false, officialAi: false })
             const callsBefore = calls.length
             await expect(
                 runAsUser(userId, () =>
@@ -395,6 +355,67 @@ describe('D214 官方 AI 点数：预留、结算、释放与对账', () => {
             await new Promise<void>(resolve => llmServer.close(() => resolve()))
         }
         void token
+    })
+
+    it('云端可下单并用预览支付开通；自建不提供支付入口', async () => {
+        const { env: e, token } = await startCloud({ refreshMs: 0 })
+        const catalog = await e.app.request('/api/v1/account/billing', { headers: bearer(token) })
+        expect(catalog.status).toBe(200)
+        const catalogBody = (await catalog.json()) as { purchaseCents: number; paymentReady: boolean }
+        expect(catalogBody.purchaseCents).toBe(9900)
+        expect(catalogBody.paymentReady).toBe(true)
+
+        const checkout = await e.app.request('/api/v1/account/billing/checkout', {
+            method: 'POST',
+            headers: bearer(token),
+            body: JSON.stringify({ kind: 'renew', channel: 'mock' }),
+        })
+        expect(checkout.status).toBe(200)
+        const order = (await checkout.json()) as { orderId: string; cents: number; status: string }
+        expect(order.cents).toBe(3900)
+        expect(order.status).toBe('pending')
+
+        const paid = await e.app.request(`/api/v1/account/billing/orders/${order.orderId}/mock-pay`, {
+            method: 'POST',
+            headers: bearer(token),
+        })
+        expect(paid.status).toBe(200)
+        expect(((await paid.json()) as { status: string }).status).toBe('paid')
+    })
+
+    it('支付页到账后查单会刷新缓存权益，用户立刻看到 Pro', async () => {
+        const ops = new MockOps()
+        ops.snapshotFor = uid => activeSnapshot(uid, { plan: 'free', pro: false, officialAi: false, hostingState: 'active' })
+        const { env: e, token, userId } = await startCloud({ ops, refreshMs: 30_000 })
+        const before = await e.app.request('/api/v1/account/entitlement', { headers: bearer(token) })
+        expect(((await before.json()) as { subscription: { plan: string; officialAi: boolean } }).subscription).toMatchObject({
+            plan: 'free',
+            officialAi: false,
+        })
+
+        const checkout = await e.app.request('/api/v1/account/billing/checkout', {
+            method: 'POST',
+            headers: bearer(token),
+            body: JSON.stringify({ kind: 'purchase', channel: 'mock' }),
+        })
+        expect(checkout.status).toBe(200)
+        const order = (await checkout.json()) as { orderId: string }
+
+        await ops.mockPay(order.orderId, userId)
+        const cached = await e.app.request('/api/v1/account/entitlement', { headers: bearer(token) })
+        expect(((await cached.json()) as { subscription: { plan: string } }).subscription.plan).toBe('free')
+
+        const polled = await e.app.request(`/api/v1/account/billing/orders/${order.orderId}`, { headers: bearer(token) })
+        expect(polled.status).toBe(200)
+        expect(((await polled.json()) as { status: string }).status).toBe('paid')
+
+        const after = await e.app.request('/api/v1/account/entitlement', { headers: bearer(token) })
+        expect(((await after.json()) as { subscription: { plan: string; officialAi: boolean } }).subscription).toMatchObject({
+            plan: 'pro',
+            officialAi: true,
+        })
+        const me = await e.app.request('/api/v1/auth/me', { headers: bearer(token) })
+        expect(((await me.json()) as { capabilities: { officialAi: boolean } }).capabilities.officialAi).toBe(true)
     })
 })
 
@@ -432,34 +453,92 @@ it('缓存仍有效但托管已到期时只读，停止删除传播和官方预�
     expect(ops.calls.map(c => c.method)).toEqual(['getEntitlement'])
 })
 
-it('对账不抢先结算进行中或结果未知的调用，网络恢复后按原操作重试', async () => {
+it('官方模型按权益即时放行，不再向运营预留或对账点数', async () => {
     const { env: e, ops, userId } = await startCloud()
     const service = e.deployment!.entitlements
-    const reserve = (requestId: string) => service.reserveOfficialAi(userId, {
-        requestId, action: 'summary', model: 'mock', estimatedPoints: 1,
+    const first = await service.reserveOfficialAi(userId, {
+        requestId: 'once', action: 'summary', model: 'mock', estimatedPoints: 0,
     })
-    const a = await reserve('release')
-    const b = await reserve('settle')
-    const c = await reserve('timeout')
-    if (!a.ok || !b.ok || !c.ok) throw new Error('reserve failed')
-    expect((await reserve('release')).ok).toBe(false)
-    await c.reservation.markUnknown('timeout')
+    const second = await service.reserveOfficialAi(userId, {
+        requestId: 'once', action: 'summary', model: 'mock', estimatedPoints: 0,
+    })
+    expect(first.ok).toBe(true)
+    expect(second.ok).toBe(true)
     expect(await service.reconcilePending()).toBe(0)
-    expect(ops.calls.some(call => call.method === 'settleAi')).toBe(false)
-    ops.unavailable = true
-    await a.reservation.release('error')
-    await b.reservation.settle(1)
-    ops.unavailable = false
-    expect(await Promise.all([service.reconcilePending(), service.reconcilePending()])).toEqual([2, 0])
-    expect(ops.reservations.get('release')?.status).toBe('released')
-    expect(ops.reservations.get('settle')?.status).toBe('settled')
-    expect(ops.balances.get(userId)).toBe(998)
-    await ops.releaseAi({ requestId: 'timeout', userId, reason: 'expired' })
-    expect(await service.reconcilePending()).toBe(1)
-    expect(e.registry.getAiReservation('timeout')?.status).toBe('released')
+    expect(ops.calls.some(call => call.method === 'reserveAi' || call.method === 'settleAi')).toBe(false)
 })
 
-it('并发争用最后一个名额，收纳盒、MCP、同步重放共用同一配额', async () => {
+it('自建账号访问云端支付接口返回不可用', async () => {
+    env = makeEnv()
+    const health = await env.app.request('/healthz')
+    expect(health.status).toBe(200)
+    const billing = await env.app.request('/api/v1/account/billing')
+    expect([401, 404]).toContain(billing.status)
+    const history = await env.app.request('/api/v1/account/billing/orders')
+    expect([401, 404]).toContain(history.status)
+})
+
+it('当前用户只能看到自己的支付记录，别人的订单号表现为不存在', async () => {
+    const { env: e, token, userId } = await startCloud()
+    const checkout = await e.app.request('/api/v1/account/billing/checkout', {
+        method: 'POST',
+        headers: bearer(token),
+        body: JSON.stringify({ kind: 'purchase', channel: 'mock' }),
+    })
+    expect(checkout.status).toBe(200)
+    const created = (await checkout.json()) as { orderId: string }
+    const paid = await e.app.request(`/api/v1/account/billing/orders/${created.orderId}/mock-pay`, {
+        method: 'POST',
+        headers: bearer(token),
+    })
+    expect(paid.status).toBe(200)
+
+    const listed = await e.app.request('/api/v1/account/billing/orders?userId=someone-else', { headers: bearer(token) })
+    expect(listed.status).toBe(200)
+    const listBody = (await listed.json()) as {
+        total: number
+        records: Array<{ orderId: string; product: string; amount: string; statusLabel: string; paymentMethod: string }>
+    }
+    expect(listBody.total).toBe(1)
+    expect(listBody.records[0]).toMatchObject({
+        orderId: created.orderId,
+        product: '开通 Pro',
+        amount: '¥99.00',
+        statusLabel: '已支付',
+        paymentMethod: '预览支付',
+    })
+
+    const detail = await e.app.request(`/api/v1/account/billing/orders/${created.orderId}`, { headers: bearer(token) })
+    expect(detail.status).toBe(200)
+    expect(await detail.json()).toMatchObject({
+        orderId: created.orderId,
+        status: 'paid',
+        previewNote: '本笔为预览支付，用于测试开通或续费。',
+    })
+
+    const bob = await e.app.request('/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'bob', password: 'cloud-pass-12345', label: 'device-bob' }),
+    })
+    expect(bob.status).toBe(201)
+    const bobToken = ((await bob.json()) as { token: string }).token
+    const bobList = await e.app.request('/api/v1/account/billing/orders', { headers: bearer(bobToken) })
+    expect(bobList.status).toBe(200)
+    expect(((await bobList.json()) as { total: number; records: unknown[] })).toMatchObject({ total: 0, records: [] })
+    const stolen = await e.app.request(`/api/v1/account/billing/orders/${created.orderId}`, { headers: bearer(bobToken) })
+    expect(stolen.status).toBe(404)
+    expect(((await stolen.json()) as { error: string }).error).toBe('order_not_found')
+    void userId
+})
+
+it('未登录不能查询支付记录', async () => {
+    const { env: e } = await startCloud()
+    const listed = await e.app.request('/api/v1/account/billing/orders')
+    expect(listed.status).toBe(401)
+})
+
+it('运营快照带书签条数时，收纳盒、MCP、同步仍可写入；到期只读仍拒绝写入', async () => {
     const { env: e, ops, token } = await startCloud()
     ops.snapshotFor = uid => activeSnapshot(uid, { bookmarkLimit: 1 })
     const post = (path: string, input: unknown) => e.app.request('/api/v1/' + path, {
@@ -467,24 +546,23 @@ it('并发争用最后一个名额，收纳盒、MCP、同步重放共用同一�
     })
     const urls = ['https://example.com/a', 'https://example.com/b']
     const results = await Promise.all(urls.map(url => addBookmark(token, url, 'test')))
-    expect(results.map(r => r.status).sort()).toEqual([201, 402])
-    const url = urls[results.findIndex(r => r.status === 201)]
+    expect(results.map(r => r.status).sort()).toEqual([201, 201])
     const deviceId = 'device-214'
-    const duplicate = { kind: 'bookmark.create', browserId: 'b1', url, title: 'test', folderPath: [] }
+    const duplicate = { kind: 'bookmark.create', browserId: 'b1', url: urls[0], title: 'test', folderPath: [] }
     expect((await post('sync/apply', { deviceId, mutations: [duplicate] })).status).toBe(200)
     const next = 'https://example.com/c'
-    expect((await post('inbox/map', { deviceId, browserBookmarkId: 'b2', url: next })).status).toBe(402)
+    expect((await post('inbox/map', { deviceId, browserBookmarkId: 'b2', url: next })).status).toBeLessThan(300)
     const rpc = (name: string) => post('mcp', {
         id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: { url: next } },
     })
-    expect((await rpc('bookmarks_add')).status).toBe(402)
+    expect((await rpc('bookmarks_add')).status).toBe(200)
     ops.snapshotFor = uid => activeSnapshot(uid, { readOnly: true })
     expect((await rpc('bookmarks_add')).status).toBe(403)
     expect((await rpc('bookmarks_search')).status).toBe(200)
     expect((await e.app.request('/api/v1/materials/scan/stream', { headers: bearer(token) })).status).toBe(403)
 })
 
-it('整库重导按替换后唯一 URL 计数，超额拒绝时原库保持不变', async () => {
+it('整库重导在运营快照带书签条数时仍可提交', async () => {
     const { env: e, ops, token } = await startCloud()
     ops.snapshotFor = uid => activeSnapshot(uid, { bookmarkLimit: 1 })
     expect((await addBookmark(token, 'https://example.com/old', '保留')).status).toBe(201)
@@ -502,20 +580,19 @@ it('整库重导按替换后唯一 URL 计数，超额拒绝时原库保持不�
     const path = '/tasks/' + id
     const items = ['one', 'two', 'one'].map(title => ({ title, url: 'https://example.com/' + title, folderPath: [] }))
     expect((await post(path + '/batches', { offset: 0, items })).status).toBe(200)
-    expect((await post(path + '/commit', { confirm: true })).status).toBe(402)
-    const kept = await e.app.request('/api/v1/bookmarks', { headers: bearer(token) })
-    expect(await kept.json()).toMatchObject([{ title: '保留' }])
-    ops.snapshotFor = uid => activeSnapshot(uid, { bookmarkLimit: 2 })
     expect((await post(path + '/commit', { confirm: true })).status).toBe(200)
+    const kept = await e.app.request('/api/v1/bookmarks', { headers: bearer(token) })
+    const titles = ((await kept.json()) as Array<{ title: string }>).map(row => row.title).sort()
+    expect(titles).toEqual(['one', 'two'])
 })
 
-it('D216 首次全量导入仅放宽导入请求，成功后不可再次使用旧授权', async () => {
+it('Free 账号即使运营快照书签上限为 0，同步与导入仍可写入', async () => {
     const { env: e, ops, token, userId } = await startCloud()
     ops.snapshotFor = id => activeSnapshot(id, { plan: 'free', pro: false, bookmarkLimit: 0, firstImportUnlimited: true })
     const ingest = (html: string) => e.app.request('/api/v1/bookmarks/ingest/html', {
         method: 'POST', headers: bearer(token), body: html,
     })
-    expect((await addBookmark(token, 'https://example.com/a', '普通收藏')).status).toBe(402)
+    expect((await addBookmark(token, 'https://example.com/a', '普通收藏')).status).toBe(201)
     expect((await ingest('invalid')).status).toBe(400)
     expect(e.registry.getSetting('cloud.firstImportAt.' + userId)).toBeNull()
     const first = await ingest('<DT><A HREF="https://example.com/b">B</A>')
@@ -523,6 +600,6 @@ it('D216 首次全量导入仅放宽导入请求，成功后不可再次使用�
     expect(((await first.json()) as { imported: number }).imported).toBe(1)
     const start = e.registry.getSetting('cloud.firstImportAt.' + userId)
     expect(start).toBeTruthy()
-    expect((await ingest('<DT><A HREF="https://example.com/c">C</A>')).status).toBe(402)
+    expect((await ingest('<DT><A HREF="https://example.com/c">C</A>')).status).toBe(200)
     expect(e.registry.getSetting('cloud.firstImportAt.' + userId)).toBe(start)
 })

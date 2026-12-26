@@ -129,14 +129,15 @@ describe('死链检测 + 查重 + 体检（F5）', () => {
         expect(st.task?.dead).toBe(0)
         // 明细可解释（为什么没探测）
         expect(st.recent[0]?.detail).toContain('隐私策略拦截')
-        expect(st.recent[0]?.verdict).toBe('suspect')
+        expect(st.recent[0]?.verdict).toBe('normal')
 
-        // 报告可取（隐私域不误判为 dead：suspect 计数 1）
+        // 报告可取（隐私域不误判为 dead）
         const report = (await (await env.app.request('/api/v1/maintenance/report/latest?type=link_check')).json()) as {
-            findings: { dead: number; suspect: number }
+            findings: { dead: number; suspect: number; skipped?: number }
         }
         expect(report.findings.dead).toBe(0)
-        expect(report.findings.suspect).toBe(1)
+        expect(report.findings.suspect).toBe(0)
+        expect(report.findings.skipped).toBe(1)
     })
 
     it('重复书签实时视图产出合并建议（不自动删除，红线 3）', async () => {

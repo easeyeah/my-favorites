@@ -3,9 +3,17 @@
  * 哲学：产品了解用户、自动处理（D27 收纳盒默认全自动 + 直接生效可撤销）；
  * 首页只汇报自动处理的动态（可撤销）与内容（最近添加），绝不给用户派任务。
  */
+import { PRODUCT_NAME } from '@mf/shared'
 import { usePrivateVisible } from '@/lib/use-private-visible'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { Bookmark as BookmarkIcon, CircleCheck, ShieldCheck, RotateCcw } from 'lucide-react'
+import {
+    Bookmark as BookmarkIcon,
+    CircleCheck,
+    Link2,
+    RotateCcw,
+    ShieldCheck,
+    Sparkles,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton, greeting, PageScroll, SiteIcon, tidyNotify, timeAgo, todayLabel, toast } from '@/components/shared'
 import { useRoute, useShell } from '@/components/layout'
@@ -196,8 +204,7 @@ function OverviewContent() {
     }
 
     const dead = health?.dead ?? 0
-    const suspect = health?.suspect ?? 0
-    const calm = dead === 0 && suspect === 0
+    const calm = dead === 0
 
     // 自动动态 = 产品最近做的事（整理版本 + 体检标注），全部是「已完成」，不是待办
     const feed: FeedItem[] = []
@@ -218,14 +225,6 @@ function OverviewContent() {
             tag: '已标注',
         })
     }
-    if (feed.length < 4 && suspect > 0 && report) {
-        feed.push({
-            key: 'suspect',
-            time: timeAgo(report.created_at),
-            text: `${suspect} 条疑似失效（反爬拦截），按保守规则仅标注，不打扰你`,
-            tag: '仅标注',
-        })
-    }
     const feedSlice = feed.slice(0, 4)
     const showWelcome = Boolean(stats && stats.total === 0 && importStatus?.phase !== 'done')
     const showWelcomeResult = importStatus?.phase === 'done'
@@ -235,11 +234,11 @@ function OverviewContent() {
             <PageScroll>
                 <section className="mx-auto max-w-xl py-10 text-center" data-testid="empty-guide">
                     <BookmarkIcon className="text-primary mx-auto size-10" aria-hidden />
-                    <h1 className="mt-4 text-[22px] font-bold tracking-tight">欢迎使用 my-favorites</h1>
+                    <h1 className="mt-4 text-[22px] font-bold tracking-tight">欢迎使用{PRODUCT_NAME}</h1>
                     <p className="text-muted-foreground mt-2 text-sm leading-7">
                         集中管理书签，随时收藏、整理和查找。先把本机书签收进来，大约 1 分钟。
                     </p>
-                    <div className="border-primary/70 bg-card mt-8 rounded-2xl border-[1.5px] px-6 py-7 shadow-sm">
+                    <div className="bg-muted/50 mt-8 rounded-xl px-6 py-7">
                         <p className="text-sm font-semibold">
                             {browserState === 'connected' ? '导入本机书签' : '先连接当前浏览器'}
                         </p>
@@ -291,24 +290,36 @@ function OverviewContent() {
     return (
         <PageScroll>
             {/* 问候 */}
-            <header className="pb-6 pt-1">
-                <h1 className="text-[22px] font-bold tracking-tight">
-                    {greeting()}
-                </h1>
+            <header className="mb-6">
+                <h1 className="text-[22px] font-bold tracking-tight">{greeting()}</h1>
                 <p className="text-muted-foreground mt-1.5 text-sm">
                     {todayLabel()}
                     {stats && (
                         <>
-                            {/* G：stats.total 是全库口径（含私密与已归档），比书签库默认视图大——用「共」明示范围 */}
                             {' · '}共 {stats.total.toLocaleString()} 条书签
+                            {' · '}
+                            {stats.folders.toLocaleString()} 个目录
                         </>
                     )}
-                    {calm && stats ? '，一切正常' : ''}
+                    {stats && dead > 0 ? (
+                        <>
+                            {' · '}
+                            <button
+                                type="button"
+                                className="text-red-600 hover:underline dark:text-red-400"
+                                onClick={() => go('bookmarks', { status: 'dead' })}
+                            >
+                                {dead} 个失效
+                            </button>
+                        </>
+                    ) : calm && stats ? (
+                        '，一切正常'
+                    ) : null}
                 </p>
             </header>
 
             {showWelcomeResult && importStatus && (
-                <section className="border-primary/70 bg-card mb-8 rounded-2xl border-[1.5px] px-6 py-7 text-center shadow-sm" data-testid="import-result">
+                <section className="bg-muted/50 mb-8 rounded-xl px-6 py-7 text-center" data-testid="import-result">
                     <CircleCheck className="text-primary mx-auto size-8" aria-hidden />
                     <h2 className="mt-3 text-lg font-bold">已经帮你导入好了</h2>
                     <p className="text-muted-foreground mt-2 text-sm leading-7">
@@ -320,22 +331,18 @@ function OverviewContent() {
             )}
 
             {/* 自动化承诺：产品在替你盯着，不是你在盯产品 */}
-            <div className="text-muted-foreground mb-8 flex flex-wrap gap-x-6 gap-y-1.5 text-xs">
-                <span className="flex items-center gap-1.5">
-                    <span className="bg-emerald-500 size-1.5 rounded-full" />
-                    收纳盒自动归位
+            <div className="text-muted-foreground mb-8 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                <span className="inline-flex items-center gap-1.5">
+                    <Sparkles className="text-primary size-3.5" /> 收纳盒自动归位
                 </span>
-                <span className="flex items-center gap-1.5">
-                    <span className="bg-emerald-500 size-1.5 rounded-full" />
-                    失效链接检测
+                <span className="inline-flex items-center gap-1.5">
+                    <Link2 className="text-primary size-3.5" /> 失效链接检测
                 </span>
-                <span className="flex items-center gap-1.5">
-                    <span className="bg-emerald-500 size-1.5 rounded-full" />
-                    隐私域名强制保护
+                <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="text-primary size-3.5" /> 隐私域名强制保护
                 </span>
-                <span className="flex items-center gap-1.5">
-                    <span className="bg-emerald-500 size-1.5 rounded-full" />
-                    内容自动入资料库
+                <span className="inline-flex items-center gap-1.5">
+                    <BookmarkIcon className="text-primary size-3.5" /> 内容自动入资料库
                 </span>
                 <button
                     className="hover:text-foreground inline-flex items-center gap-1 hover:underline"
@@ -347,8 +354,8 @@ function OverviewContent() {
             </div>
 
             {/* AI 动态：已经做了什么（全部可撤销），不是待办清单 */}
-            <section className="mb-9">
-                <h2 className="mb-1 text-sm font-semibold">最近的自动动态</h2>
+            <section className="home-section">
+                <h2 className="home-section-title">最近的自动动态</h2>
                 {versions === null ? (
                     <div className="space-y-2 py-2">
                         {Array.from({ length: 3 }).map((_, i) => (
@@ -360,7 +367,7 @@ function OverviewContent() {
                         ))}
                     </div>
                 ) : feedSlice.length === 0 ? (
-                    <p className="text-muted-foreground bg-muted/50 rounded-xl px-4 py-5 text-sm leading-relaxed">
+                    <p className="text-muted-foreground py-2 text-sm leading-relaxed">
                         <CircleCheck aria-hidden size={15} strokeWidth={1.8} className="inline-block shrink-0 align-[-0.16em]" /> 一切正常。AI
                         收纳盒会自动归位。失效检测和合并重复在书签库里发起，做完的结果会出现在这里，随时可撤销。
                     </p>
@@ -368,8 +375,8 @@ function OverviewContent() {
                     <ul>
                         {feedSlice.map((item, index) => (
                             <Fragment key={item.key}>
-                                <li className="data-row flex items-start gap-3 rounded-lg px-1 py-2.5 text-sm">
-                                    <span className="text-muted-foreground/60 w-16 shrink-0 pt-0.5 text-xs">
+                                <li className="data-row list-row text-sm">
+                                    <span className="text-muted-foreground/60 w-16 shrink-0 text-xs">
                                         {item.time}
                                     </span>
                                     {item.version ? (
@@ -378,10 +385,10 @@ function OverviewContent() {
                                             onOpen={() => setDetailVersion(item.version!)}
                                         />
                                     ) : (
-                                        <span className="min-w-0 flex-1">{item.text}</span>
+                                        <span className="min-w-0 flex-1 truncate">{item.text}</span>
                                     )}
                                     {item.tag && (
-                                        <span className="border-border/60 text-muted-foreground shrink-0 rounded-full border px-2 py-0.5 text-[10.5px]">
+                                        <span className="text-muted-foreground shrink-0 text-[11px]">
                                             {item.tag}
                                         </span>
                                     )}
@@ -422,9 +429,9 @@ function OverviewContent() {
 
             {/* 最近添加：内容浏览，不是任务 */}
             {recent.length > 0 && (
-                <section className="mb-9">
-                    <div className="mb-1 flex items-center justify-between">
-                        <h2 className="text-sm font-semibold">最近添加</h2>
+                <section className="home-section">
+                    <div className="mb-2 flex items-center justify-between gap-3">
+                        <h2 className="home-section-title mb-0">最近添加</h2>
                         <button
                             className="text-muted-foreground hover:text-foreground text-xs hover:underline"
                             onClick={() => go('bookmarks')}
@@ -436,7 +443,7 @@ function OverviewContent() {
                         {recent.map(b => (
                             <button
                                 key={b.id}
-                                className="data-row flex w-full items-center gap-2.5 px-1.5 py-1.5 text-left transition-colors"
+                                className="data-row list-row w-full gap-2.5 text-left transition-colors"
                                 title="在书签库中查看"
                                 onClick={() => {
                                     void fetchers.recordBookmarkClick(cfg, b.id)
@@ -458,7 +465,7 @@ function OverviewContent() {
             )}
 
             {/* 安静的事实行 */}
-            <p className="text-muted-foreground/60 text-xs">
+            <p className="text-muted-foreground/60 mt-8 text-xs">
                 {stats && `共 ${stats.total.toLocaleString()} 条书签 · ${stats.folders} 个目录`}
                 {health && ` · 快照 ${health.snapshotUsageMb} MB`}
                 {report && ` · 上次体检 ${report.created_at.slice(0, 10)}`}

@@ -172,6 +172,7 @@ export interface Store {
             model: string
         }>,
     ): void
+    clearTopicVerdictCache(): number
     listSensitiveWords(): Array<{ id: string; pattern: string; created_at: string }>
     addSensitiveWord(pattern: string): { id: string; pattern: string; created: boolean }
     deleteSensitiveWord(id: string): boolean
@@ -198,7 +199,7 @@ export interface Store {
               categoryRevisionAfter: number
               fromFolderId: string
           }
-        | { error: 'bookmark_unavailable' | 'material_dismissed' | 'category_invalid' }
+        | { error: 'bookmark_unavailable' | 'material_dismissed' | 'category_invalid' | 'home_entry' }
     clearCache(bookmarkId: string): void
     identitiesWithState(deviceId: string): Array<{
         browser_bookmark_id: string
@@ -512,6 +513,9 @@ export interface Store {
     maxChangeId(): number
     minChangeId(): number | null
     saveBrowserOrder(folders: string[], bookmarks: string[]): boolean
+    readBrowserOrder(): { folders: string[]; bookmarks: string[] } | null
+    rememberImportedBrowserOrder(folders: string[], bookmarks: string[]): boolean
+    clearBrowserOrder(): void
     syncGeneration(): string
     syncSnapshot(): {
         folders: FolderRow[]
@@ -659,7 +663,8 @@ export interface Store {
     setTaxonomyCandidateStatus(id: string, status: 'accepted' | 'dismissed'): boolean
     recordCategoryAdoption(category: string): void
     topCategories(limit?: number): string[]
-    folderSampleTitles(perFolder?: number, allow?: (url: string, title: string) => boolean): Map<string, string[]>
+    folderSampleTitles(perFolder?: number, allow?: (url: string, title: string, id: string) => boolean): Map<string, string[]>
+    organizeBookmarkInventory(): import('./store/rows').OrganizeInventoryRow[]
     listProviderConfigs(): Array<Record<string, unknown>>
     saveProviderConfig(input: {
         id?: string
@@ -706,7 +711,12 @@ export interface Store {
     dismissFolderMergeSuggestion(id: string): boolean
     staleSynonymSuggestionsFor(folderIds: string[]): void
     openSynonymFolderIds(): string[]
-    mergeFoldersAtomic(fromId: string, toId: string, label: string): { movedBookmarks: number; removedFolders: number; versionId: string }
+    mergeFoldersAtomic(
+        fromId: string,
+        toId: string,
+        label: string,
+        opts?: { taskId?: string | null; taskBatch?: number | null },
+    ): { movedBookmarks: number; removedFolders: number; versionId: string }
     saveNavSite(slug: string, title: string): void
     getNavSite(slug: string): { slug: string; title: string } | undefined
     getNavSiteFull(slug: string):
@@ -854,6 +864,27 @@ export interface Store {
         basis: 'clicks' | 'recent'
         items: Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }>
     }
+    getSiteFavicon(host: string): {
+        host: string
+        favicon_url: string | null
+        fail_reason: string | null
+        fetched_at: string | null
+        next_attempt_at: string | null
+    } | undefined
+    upsertSiteFavicon(input: {
+        host: string
+        faviconUrl?: string | null
+        failReason?: string | null
+        nextAttemptAt?: string | null
+    }): void
+    listFaviconBookmarks(): Array<{
+        id: string
+        url_canonical: string
+        url_raw: string
+        favicon_url: string | null
+        is_private: number
+    }>
+    setBookmarkFavicon(id: string, faviconUrl: string): void
     subtreeBookmarks(rootFolderId: string): BookmarkRow[]
     libraryBookmarks(excludeFolderIds: string[]): BookmarkRow[]
     countActiveBookmarksIn(folderIds: string[]): number
@@ -914,6 +945,13 @@ export interface Store {
     inTransaction<T>(fn: () => T): T
     getOrganizeTaskGuard(taskId: string): { status: string; lease: string | null; undo_status: string } | undefined
     setOrganizeTaskItemVersion(itemId: string, versionId: string): void
+    appendOrganizeTaskEvent(taskId: string, phase: string, message: string, bookmarkId?: string | null): number
+    listOrganizeTaskEvents(
+        taskId: string,
+        after?: number,
+        limit?: number,
+    ): Array<{ seq: number; phase: string; message: string; bookmark_id: string | null; created_at: string }>
+    countOrganizeTaskEvents(taskId: string): number
     // ---------- D175 统一检索 / 快照正文索引 ----------
     snapshotIndexStats(): { pending: number; ready: number; failed: number; skipped: number }
     enqueueSnapshotIndex(input: { snapshotId: string; bookmarkId: string; path: string; size: number }): void

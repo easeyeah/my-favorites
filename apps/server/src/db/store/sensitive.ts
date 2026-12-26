@@ -19,6 +19,11 @@ export const sensitiveMethods = {
         return out
     },
 
+    clearTopicVerdictCache(this: Store): number {
+        const r = this.db.prepare('DELETE FROM topic_verdict_cache').run()
+        return Number(r.changes ?? 0)
+    },
+
     /** D121 主题结论缓存：批量落（INSERT OR IGNORE——同指纹首写为准，防并发翻覆） */
     saveTopicVerdictCache(this: Store, 
         rows: Array<{

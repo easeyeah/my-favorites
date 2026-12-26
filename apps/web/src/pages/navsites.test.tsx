@@ -285,7 +285,8 @@ describe('NavSites 公开范围（D170）', () => {
         db.sites = []
         db.siteDetail = {}
         renderPage()
-        expect(await screen.findByText(/还没有发布站点/)).toBeInTheDocument()
+        expect(await screen.findByText('尚未发布')).toBeInTheDocument()
+        expect(screen.queryByText(/还没有发布站点/)).not.toBeInTheDocument()
 
         expect(modeButton('全部目录')).toHaveAttribute('aria-pressed', 'true')
         const stats = navScopeStats({ scopeMode: 'all' })

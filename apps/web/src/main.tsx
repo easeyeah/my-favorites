@@ -1,3 +1,4 @@
+import { canonicalServiceOrigin } from '@mf/shared'
 import { acceptLaunch } from '@/lib/browser-link'
 /** my-favorites Web 管理台入口（F6.2）：自建端单容器自带，打开服务端地址即是管理台 */
 import { StrictMode } from 'react'
@@ -41,8 +42,14 @@ function mount() {
         </StrictMode>,
     )
 }
-if (location.hash.startsWith('#mf='))
-    void acceptLaunch()
-        .catch(() => console.warn('插件登录衔接不可用，请检查连接或手动登录'))
-        .finally(mount)
-else mount()
+function boot() {
+    if (location.hash.startsWith('#mf='))
+        void acceptLaunch()
+            .catch(() => console.warn('插件登录衔接不可用，请检查连接或手动登录'))
+            .finally(mount)
+    else mount()
+}
+const canonicalOrigin = location.protocol.startsWith('http') ? canonicalServiceOrigin(location.origin) : location.origin
+if (canonicalOrigin !== location.origin)
+    location.replace(canonicalOrigin + location.pathname + location.search + location.hash)
+else boot()

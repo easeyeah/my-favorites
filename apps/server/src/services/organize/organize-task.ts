@@ -30,7 +30,7 @@ import { isCatchAllFolderName } from '../pipeline/purpose'
 import { SensitiveSemanticIndex } from '../sensitive/sensitive-semantic'
 import type { OrganizeService } from './organize'
 import { enqueueMirrorMoves } from './organize'
-import { trackFeatureUsed, trackPlacements, trackPreviewRated } from '../analytics'
+import { trackFeatureUsed, trackPlacements } from '../analytics'
 import { isFirstOrganizePending, runWithAiCall, runWithAiTask } from '../ai-usage'
 import {
     isUnrootedOrganizeScope,
@@ -53,17 +53,18 @@ import {
     type PlanOutcome,
     type TaskPlan,
 } from './organize-task-plan'
+import { assembleOrganizeVision, structureScope, visionSummary } from './agent-vision'
 import {
-    buildPreviewTree,
+    applyStructurePlan,
+    auditStructure,
+    emptyCandidates,
+    type StructurePlan,
+} from './agent-structure'
+import {
     computeApplyRewrite,
     itemStaleChecker,
-    previewNodeItems,
-    previewReadiness,
-    previewSample,
     readTaskPlan,
     reclassifyItems,
-    type PreviewItemRow,
-    type PreviewTree,
     type ReclassifyItemRow,
 } from './organize-task-review'
 
@@ -190,6 +191,9 @@ export interface OrganizeTaskView {
     new_categories: number
     reused_categories: number
     topics: string[]
+    vision?: unknown
+    structure?: unknown
+    tree_fingerprint?: string | null
     error: string | null
     revision: number
     can_continue: boolean
@@ -288,8 +292,7 @@ export class OrganizeTaskService {
      * 创建任务：同幂等键回同一任务；已有活动任务/撤销则回它（不并行）。
      * 范围在此刻固定——目录整理：目录及全部后代中的有效书签（D92）；整库整理：全库有效书签，收纳盒与「私人收藏」
      * 不参与（D110：前者由收纳盒流程处理，后者是用户明确的手动归置）。受保护条目只计数、不落明细。
-     * 整理预览（options.preview）：同范围已有待评估预览先转 discarded（preview_superseded）再建新任务；
-     * 任务带抽检种子，规划完成后停在 review（runTask 分流）。
+     * 所选重新归类规划完成后停在 review，确认后才改库。目录 / 整库整理规划完成后直接提交。
      */
     create(
         target: { folderId?: string; scope?: OrganizeTaskScope; bookmarkIds?: string[] },
@@ -334,6 +337,8 @@ export class OrganizeTaskService {
         const privacyRevision = this.store.privacyRevision()
         // D123 出网唯一闸（私密 → 用户/内置词表 → 隐私域）+ D124 语义第二道闸（只读已有向量）
         const gate = bookmarkGate(this.store, { semantic: new SensitiveSemanticIndex(this.store) })
+        const protectedFolders = new Set(this.store.protectedFolderIds())
+        if (scope === 'selection') protectedFolders.delete(this.store.inboxFolder()?.id ?? '')
         const ts = now()
         const taskId = newId()
         const items: OrganizeTaskItemRow[] = []
@@ -345,7 +350,7 @@ export class OrganizeTaskService {
                 excludedArchived += 1
                 continue
             }
-            if (gate(bm)) {
+            if (protectedFolders.has(bm.folder_id) || gate(bm)) {
                 protectedCount += 1
                 continue
             }
@@ -392,8 +397,8 @@ export class OrganizeTaskService {
             )
         }
         // total 含受保护条目：它们计入 skipped，保证 total = moved + converted + unchanged + skipped + failed + remaining
-        // 整理预览：同范围待评估预览被新预览取代（§3.9）；抽检种子在建任务时固定（§4.1 服务端固定种子洗牌）
-        const preview = options.preview === true
+        // 所选重新归类一律先规划再确认；目录 / 整库忽略 preview 标记，规划完成后直接提交
+        const preview = scope === 'selection'
         // D125：用户在选择大类数量时，这一次选择同时成为之后的默认（prefs），任务行留存当次值
         const categoryCount = options.categoryCount === undefined ? 0 : clampCategoryCount(options.categoryCount)
         if (categoryCount > 0) this.store.setPref('organize_category_count', categoryCount)
@@ -531,6 +536,7 @@ export class OrganizeTaskService {
         const ts = now()
         this.store.inSavepoint('mf_organize_task_continue', () => {
             for (const it of targets) {
+                if (it.decision === 'remaining' && it.plan_decision && it.plan_decision !== 'fail') continue
                 this.store.updateOrganizeTaskItem(it.id, {
                     decision: 'remaining',
                     reason: null,
@@ -621,40 +627,13 @@ export class OrganizeTaskService {
         return this.store.reviewOrganizeTaskForScope(scope, folderId)
     }
 
-    /** 待评估是预览类操作的唯一门槛：非 review 一律 409 task_not_in_review（§6.3） */
+    /** 待评估只留给所选重新归类：非 review 一律 409 task_not_in_review */
     private requireReview(taskId: string): OrganizeTaskRow {
         const task = this.get(taskId)
-        if (task.status !== 'review' || task.preview !== 1) {
+        if (task.status !== 'review' || task.preview !== 1 || task.scope !== 'selection') {
             throw new OrganizeTaskError('task_not_in_review', '任务不在待评估状态', 409)
         }
         return task
-    }
-
-    /** 预览树（§3.5/§3.6）：整理后的目录树 + 资料库节点 + 摘要与抽检计数；树带任务快照（展示与执行同源） */
-    previewTree(taskId: string): { task: OrganizeTaskView } & PreviewTree {
-        const task = this.requireReview(taskId)
-        return { task: this.view(task), ...buildPreviewTree(this.store, task) }
-    }
-
-    previewItems(
-        taskId: string,
-        nodeKey: string,
-        view: 'in' | 'keep' | 'out',
-        limit: number,
-        offset: number,
-    ): { items: PreviewItemRow[]; total: number } {
-        const task = this.requireReview(taskId)
-        return previewNodeItems(this.store, task, nodeKey, view, limit, offset)
-    }
-
-    previewSampleItems(taskId: string, limit: number): { items: PreviewItemRow[]; pool: number } {
-        const task = this.requireReview(taskId)
-        return previewSample(this.store, task, limit)
-    }
-
-    readiness(taskId: string): ReturnType<typeof previewReadiness> {
-        const task = this.requireReview(taskId)
-        return previewReadiness(this.store, task)
     }
 
     /** D230：所选重新归类的逐条建议。仅 selection + 待评估。 */
@@ -752,37 +731,7 @@ export class OrganizeTaskService {
         return { task: this.view(this.store.getOrganizeTask(taskId)!) }
     }
 
-    /** 逐条评估（§4/§5.1）：决定一经操作即落库；verdict null = 撤销标记。仅待评估态、仅拟移动 / 拟转资料条目 */
-    setVerdict(taskId: string, itemId: string, verdict: 'ok' | 'wrong' | null): { task: OrganizeTaskView } {
-        const task = this.requireReview(taskId)
-        const item = this.store.getOrganizeTaskItem(itemId)
-        if (!item || item.task_id !== task.id) throw new OrganizeTaskError('item_not_found', '条目不存在', 404)
-        if (item.plan_decision !== 'move' && item.plan_decision !== 'convert') {
-            throw new OrganizeTaskError('not_action_item', '只能评估拟移动 / 拟转资料的条目', 400)
-        }
-        this.store.setOrganizeTaskItemVerdict(itemId, verdict === 'ok' ? 1 : verdict === 'wrong' ? 0 : null)
-        this.refreshVerdicts(taskId)
-        const reason = String(item.plan_reason ?? '')
-        const source = reason.includes('rule')
-            ? 'rule'
-            : reason.includes('proto')
-              ? 'prototype'
-              : reason.includes('user_rule')
-                ? 'user_rule'
-                : reason
-                  ? 'model'
-                  : 'unknown'
-        trackPreviewRated(this.store, {
-            taskId,
-            itemId,
-            verdict,
-            source,
-            confidenceBand: 'unknown',
-        })
-        return { task: this.view(this.store.getOrganizeTask(taskId)!) }
-    }
-
-    /** 抽检计数回填任务行（明细被保留裁剪后「抽检认可 N / M」仍可显示，§5.5）；bump revision 触发任务门铃 */
+    /** 抽检计数回填任务行；所选重新归类「留在原目录」仍走 verdict = 0 */
     private refreshVerdicts(taskId: string): void {
         const counts = this.store.organizeTaskVerdictCounts(taskId)
         this.store.bumpOrganizeTask(taskId, { review_ok: counts.ok, review_wrong: counts.wrong }, false)
@@ -790,63 +739,7 @@ export class OrganizeTaskService {
     }
 
     /**
-     * 目录级操作（§3.6）：拟新建目录改名 / 不建（级联否决全部后代新建节点）；复用节点「不放进来」。
-     * 只改 plan_json、零书签变更；改名输入校验与 createFolder 同口径，失败走 { error, hint }（D102 ⑤）。
-     */
-    patchPreviewNode(
-        taskId: string,
-        nodeKey: string,
-        patch: { name?: string; rejected?: boolean },
-    ): { task: OrganizeTaskView } {
-        const task = this.requireReview(taskId)
-        const plan = readTaskPlan(task)
-        if (!plan) throw new OrganizeTaskError('preview_expired', '方案已不存在，请重新预览', 409)
-        // D115：web 预览树的节点 key 带 `n:` 前缀（buildPreviewTree / previewNodeItems 同一口径），
-        // 计划本体 key 无前缀——两种形态都接受，UI 的改名/不建/撤销不再与「不放进来」（planKey）口径分裂
-        const planKey = nodeKey.startsWith('n:') ? nodeKey.slice(2) : nodeKey
-        const node = plan.folderNodes.find(n => n.key === planKey)
-        if (!node) throw new OrganizeTaskError('preview_node_not_found', '预览节点不存在', 404)
-        if (patch.name !== undefined) {
-            if (node.reuseId) throw new OrganizeTaskError('rename_only_new', '只能对拟新建的目录改名', 400)
-            const name = String(patch.name).replace(/[/\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 64)
-            if (!name) throw new OrganizeTaskError('invalid_name', '目录名不能为空', 400)
-            node.name = name
-        }
-        if (patch.rejected !== undefined) {
-            // 标记作用于整棵子树：不建 → 级联否决后代新建节点；撤销标记 → 级联恢复（语义与「预览树 = 应用结果」一致）
-            const byParent = new Map<string, string[]>()
-            for (const n of plan.folderNodes) {
-                if (!n.parentKey) continue
-                const arr = byParent.get(n.parentKey) ?? []
-                arr.push(n.key)
-                byParent.set(n.parentKey, arr)
-            }
-            const cascade = (key: string, value: boolean): void => {
-                for (const child of byParent.get(key) ?? []) {
-                    const childNode = plan.folderNodes.find(x => x.key === child)
-                    if (!childNode || childNode.reuseId) continue
-                    childNode.rejected = value ? true : undefined
-                    cascade(child, value)
-                }
-            }
-            node.rejected = patch.rejected ? true : undefined
-            cascade(planKey, patch.rejected)
-        }
-        this.store.bumpOrganizeTask(taskId, { plan_json: JSON.stringify(plan) }, false)
-        this.emit(taskId)
-        return { task: this.view(this.store.getOrganizeTask(taskId)!) }
-    }
-
-    /** 转资料分支开关（§3.6）：只影响本次预览，不改全局策略（D101） */
-    setSkipConverts(taskId: string, value: boolean): { task: OrganizeTaskView } {
-        this.requireReview(taskId)
-        this.store.bumpOrganizeTask(taskId, { skip_convert: value ? 1 : 0 }, false)
-        this.emit(taskId)
-        return { task: this.view(this.store.getOrganizeTask(taskId)!) }
-    }
-
-    /**
-     * 应用（§5.1/§3.8）：按已落库评估改写方案（被否决条目 plan_decision → keep + 原因码），任务回 queued
+     * 应用：按已落库评估改写方案（被否决条目 plan_decision → keep + 原因码），任务回 queued
      * 走既有提交阶段——planPhase 无待规划条目直接返回，不新增写路径。有活动任务或撤销在进行则 409。
      */
     applyReview(taskId: string): { task: OrganizeTaskView } {
@@ -1020,6 +913,9 @@ export class OrganizeTaskService {
             excluded_inbox: task.excluded_inbox,
             ...(pruned ? history : structure),
             topics: plan?.topics ?? [],
+            vision: this.readJson(task.vision_json),
+            structure: this.readJson(task.structure_json),
+            tree_fingerprint: task.tree_fingerprint ?? null,
             error: task.error,
             revision: task.revision,
             preview: task.preview === 1,
@@ -1244,8 +1140,7 @@ export class OrganizeTaskService {
                 this.finishStopped(taskId)
                 return
             }
-            // 整理预览：规划完成且方案里有拟移动 / 拟转资料 → 停在待评估（review 不占执行槽、不被重启接管，
-            // 前端不轮询）；零动作方案照常提交——keeps / skips 落库收尾，零变更（§6.1 进入 review 的条件）。
+            // 所选重新归类：规划完成后停在待评估，确认后才改库。目录 / 整库规划完成后直接提交。
             // 只在「本轮真的跑了规划」时分流：应用（apply）重入时 planPhase 空转，直接走提交阶段，不再回 review
             const planned = await this.planPhase(task, lease)
             this.checkpoint(taskId, lease)
@@ -1254,7 +1149,7 @@ export class OrganizeTaskService {
                 this.finishStopped(taskId)
                 return
             }
-            if (task.preview === 1 && planned) {
+            if (task.preview === 1 && planned && task.scope === 'selection') {
                 const proposed = this.store.organizeTaskProposedCounts(taskId)
                 // D232：所选重新归类即使全部留在原处，也要停在待评估，让用户看见原因
                 if (task.scope === 'selection' || proposed.move + proposed.convert > 0) {
@@ -1275,8 +1170,10 @@ export class OrganizeTaskService {
                 }
             }
             await this.commitPhase(taskId, lease)
+            if (this.prepareBookmarkCorrections(taskId, lease)) await this.commitPhase(taskId, lease)
+            this.applyStructureAfterCommit(taskId, lease)
             this.finish(taskId)
-            // D125：整库整理成功后，把这次的大类骨架固定下来（下次预览复用；「重新设计大类」清空）
+            // D125：整库整理成功后，把这次的大类骨架固定下来（下次整库整理复用；「重新设计大类」清空）
             this.persistTaxonomy(taskId)
         } catch (err) {
             const current = this.store.getOrganizeTask(taskId)
@@ -1306,6 +1203,101 @@ export class OrganizeTaskService {
         return this.llmFor('organize') ?? this.llmFor('summarize')
     }
 
+    private recordEvent(taskId: string, phase: string, message: string, bookmarkId?: string | null): void {
+        try {
+            this.store.appendOrganizeTaskEvent(taskId, phase, message, bookmarkId)
+        } catch (err) {
+            console.error('[organize-task] event write failed:', String(err).slice(0, 160))
+        }
+    }
+
+    private readJson(raw: string | null | undefined): unknown {
+        if (!raw) return null
+        try {
+            return JSON.parse(raw)
+        } catch {
+            return null
+        }
+    }
+
+    private readCheckpoint(task: OrganizeTaskRow): { round?: string; treeFingerprint?: string } | null {
+        const parsed = this.readJson(task.checkpoint_json)
+        return parsed && typeof parsed === 'object' ? (parsed as { round?: string; treeFingerprint?: string }) : null
+    }
+
+    /** Revisit uncertain keeps once using independent rule/prototype evidence and the normal versioned commit. */
+    private prepareBookmarkCorrections(taskId: string, lease: string): boolean {
+        this.checkpoint(taskId, lease)
+        const task = this.store.getOrganizeTask(taskId)!
+        const round = this.readCheckpoint(task)?.round
+        if (round === 'correct' || round === 'correct_bookmarks' || task.mode !== 'ai' || task.scope === 'selection') return false
+        // Explicit user classification instructions take precedence over automatic second opinions.
+        if (this.store.getOrganizeRules().length) return false
+        const plan = this.readPlan(task)
+        if (!plan) return false
+        const reasons = new Set(['insufficient_evidence', 'too_few_to_group', 'new_roots_capped', 'new_folders_capped'])
+        const stale = itemStaleChecker(this.store)
+        const items = this.store.organizeTaskItemsByDecision(taskId, ['keep']).filter(it =>
+            reasons.has(it.reason ?? '') && !stale(this.store.getBookmark(it.bookmark_id), it))
+        if (!items.length) return false
+        const candidates = planRuleOnly({
+            store: this.store, protoClassify: id => this.pipeline.protoClassifier?.classify(id) ?? null,
+        }, task, items)
+        const moves = candidates.items.filter(p => p.decision === 'move')
+        const used = new Set(moves.map(p => p.targetKey))
+        for (const node of candidates.plan.folderNodes) {
+            if (used.has(node.key) && !plan.folderNodes.some(old => old.key === node.key)) plan.folderNodes.push(node)
+        }
+        this.store.inSavepoint('mf_correct_bookmarks', () => {
+            for (const move of moves) {
+                this.store.updateOrganizeTaskItem(move.itemId, {
+                    decision: 'remaining', reason: null, plan_decision: 'move', plan_target_key: move.targetKey,
+                    plan_reason: move.reason, updated_at: now(),
+                })
+            }
+            this.store.updateOrganizeTask(taskId, { plan_json: JSON.stringify(plan),
+                checkpoint_json: JSON.stringify({ round: 'correct_bookmarks', treeFingerprint: task.tree_fingerprint }) })
+            this.recordEvent(taskId, 'correct', `复核 ${items.length} 条未确定落点的书签，找到 ${moves.length} 条有独立依据的归位建议`)
+        })
+        return moves.length > 0
+    }
+
+    private applyStructureAfterCommit(taskId: string, lease: string): void {
+        this.checkpoint(taskId, lease)
+        const task = this.store.getOrganizeTask(taskId)
+        if (!task) return
+        if (this.readCheckpoint(task)?.round === 'correct') return
+        this.store.inSavepoint('mf_structure_round', () => {
+            const vision = assembleOrganizeVision(this.store)
+            const scope = structureScope(this.store, task)
+            const plan = this.readJson(task.structure_json) as StructurePlan | null
+            // Older tasks lack a scoped revision snapshot. Only new, validated plans can mutate structure.
+            const batch = this.store.taskVersions(task.id).length + 1
+            const execute = task.mode === 'ai' && task.scope !== 'selection' && plan?.allowRestructure
+            const result = execute ? applyStructurePlan(this.store, plan, task.id, batch, vision,
+                message => this.recordEvent(task.id, 'structure', message)) : null
+            const after = result?.merged || result?.lifted || result?.renamed ? assembleOrganizeVision(this.store) : vision
+            let correction = null
+            if (execute && (result?.merged || result?.lifted || result?.renamed)) {
+                const correctionPlan = auditStructure(after, false, { scope, rootId: task.folder_id, lift: false })
+                // Never adopt concurrent user edits as a new proposal.
+                for (const id of Object.keys(correctionPlan.fingerprints)) {
+                    if (plan.fingerprints[id] !== correctionPlan.fingerprints[id]) delete correctionPlan.fingerprints[id]
+                }
+                correction = applyStructurePlan(this.store, correctionPlan, task.id,
+                    this.store.taskVersions(task.id).length + 1, after, message => this.recordEvent(task.id, 'correct', message))
+            }
+            const finalVision = correction?.merged ? assembleOrganizeVision(this.store) : after
+            const emptyPending = emptyCandidates(finalVision, scope, task.folder_id)
+            this.store.updateOrganizeTask(taskId, {
+                structure_json: JSON.stringify({ ...plan, result, correction, emptyPending }),
+                checkpoint_json: JSON.stringify({ round: 'correct', treeFingerprint: finalVision.treeFingerprint }),
+            })
+            this.recordEvent(taskId, 'correct', `结构复核完成，待确认空目录 ${emptyPending.length} 个`)
+        })
+        this.emit(taskId)
+    }
+
     /** 规划阶段：只规划尚无判断的条目（继续剩余时沿用已持久化的判断）；返回是否真的规划了（预览分流依据） */
     private async planPhase(task: OrganizeTaskRow, lease: string): Promise<boolean> {
         const taskId = task.id
@@ -1313,9 +1305,28 @@ export class OrganizeTaskService {
         const unplanned = pending.filter(it => !it.plan_decision)
         if (unplanned.length === 0) return false
         const llm = this.planningModel()
+        const selected = task.scope === 'selection' ? new Set(unplanned.map(it => it.bookmark_id)) : undefined
+        const vision = assembleOrganizeVision(this.store, selected)
+        let lastChange = this.store.maxChangeId()
+        let lastPrivacy = this.store.privacyRevision()
+        let sensitiveRules = JSON.stringify(this.store.userSensitivePatterns())
+        const verifyPrivacy = () => {
+            this.checkpoint(taskId, lease)
+            const current = this.store.maxChangeId()
+            const privacy = this.store.privacyRevision()
+            const words = JSON.stringify(this.store.userSensitivePatterns())
+            if (lastChange === current && lastPrivacy === privacy && sensitiveRules === words) return
+            const visible = assembleOrganizeVision(this.store, selected).publicIds
+            for (const id of vision.publicIds) {
+                if (!visible.has(id)) throw new PlanError('privacy_changed', '书签可见范围已变化，请继续任务以重新检查。')
+            }
+            lastChange = current
+            lastPrivacy = privacy
+            sensitiveRules = words
+        }
         const host: PlanHost = {
             store: this.store,
-            callJson: <T>(messages: ChatMessage[], timeoutMs?: number) => this.callJson<T>(llm!, messages, timeoutMs),
+            callJson: <T>(messages: ChatMessage[], timeoutMs?: number) => this.callJson<T>(llm!, messages, timeoutMs, verifyPrivacy),
             modelName: () => llm?.model ?? '',
             checkpoint: async () => {
                 await sleep(0)
@@ -1323,6 +1334,7 @@ export class OrganizeTaskService {
             },
             note: text => {
                 this.store.updateOrganizeTask(taskId, { phase_note: text })
+                this.recordEvent(taskId, 'plan', text)
                 this.emit(taskId)
             },
             privacyAllowed: (bm, action) =>
@@ -1332,12 +1344,24 @@ export class OrganizeTaskService {
         }
         let outcome: PlanOutcome
         let mode: 'ai' | 'rule_only'
+        const preferExistingDirs =
+            task.scope === 'selection' || this.store.getPref('organize_prefer_existing_dirs') === true
+        const fingerprint = vision.treeFingerprint
+        const prior = this.readCheckpoint(task)
+        if (prior?.treeFingerprint && prior.treeFingerprint !== fingerprint) {
+            this.recordEvent(taskId, 'observe', '目录树已变化，重新读取完整视野')
+        } else if (prior?.round) {
+            this.recordEvent(taskId, 'observe', '已从上次进度继续')
+        }
+        this.store.updateOrganizeTask(taskId, {
+            vision_json: JSON.stringify(visionSummary(vision)),
+            tree_fingerprint: vision.treeFingerprint,
+            checkpoint_json: JSON.stringify({ ...(prior?.treeFingerprint === fingerprint ? prior : {}), round: 'observe', treeFingerprint: fingerprint }),
+        })
+        this.recordEvent(taskId, 'observe', `已读取 ${vision.folderCount} 个目录、${vision.listedTitles} 条可整理标题`)
         if (llm) {
             mode = 'ai'
-            // D120：已有目录优先（prefs organize_prefer_existing_dirs，默认关 = 按内容重新规划精简分类）
             // D232：所选重新归类不受该开关影响，始终对照已有目录
-            const preferExistingDirs =
-                task.scope === 'selection' || this.store.getPref('organize_prefer_existing_dirs') === true
             outcome = await runWithAiTask(
                 this.store,
                 {
@@ -1346,7 +1370,7 @@ export class OrganizeTaskService {
                     itemKeys: unplanned.map(it => it.bookmark_id),
                     firstOrganize: isFirstOrganizePending(this.store),
                 },
-                () => planWithAi(host, task, unplanned, preferExistingDirs),
+                () => planWithAi(host, task, unplanned, preferExistingDirs, vision),
             )
         } else {
             mode = 'rule_only'
@@ -1354,6 +1378,10 @@ export class OrganizeTaskService {
         }
         this.checkpoint(taskId, lease)
         this.persistPlan(task, outcome, mode)
+        this.store.updateOrganizeTask(taskId, {
+            checkpoint_json: JSON.stringify({ round: 'plan', treeFingerprint: fingerprint }),
+        })
+        this.recordEvent(taskId, 'plan', '落点方案已确定，开始提交调整')
         return true
     }
 
@@ -1575,6 +1603,7 @@ export class OrganizeTaskService {
                     })
                     if ('error' in r) {
                         if (r.error === 'material_dismissed') finalize(it, 'skip', 'material_dismissed')
+                        else if (r.error === 'home_entry') finalize(it, 'keep', 'home_entry')
                         else if (r.error === 'category_invalid')
                             finalize(it, 'fail', 'category_invalid', { retryable: 1 })
                         else finalize(it, 'skip', 'converted_elsewhere')
@@ -1871,15 +1900,19 @@ export class OrganizeTaskService {
         llm: LlmClient,
         messages: ChatMessage[],
         timeoutMs: number = PLAN_LLM_TIMEOUT_MS,
+        verify?: () => void,
     ): Promise<T> {
         let lastErr: unknown
         return runWithAiCall(async () => {
             for (let attempt = 0; attempt < 2; attempt++) {
                 try {
-                    return await this.withSlot(this.llmQueue, 'llm', () => llm.chatJson<T>(messages, { timeoutMs }))
+                    return await this.withSlot(this.llmQueue, 'llm', () => {
+                        verify?.()
+                        return llm.chatJson<T>(messages, { timeoutMs })
+                    })
                 } catch (err) {
                     lastErr = err
-                    if (isLlmContentModeration(err)) throw err
+                    if (err instanceof StopSignal || err instanceof LeaseLost || err instanceof PlanError || isLlmContentModeration(err)) throw err
                     if (attempt === 0) await sleep(600)
                 }
             }
@@ -1890,12 +1923,15 @@ export class OrganizeTaskService {
     private crawl(bookmarkId: string): Promise<{ ok: boolean; reason?: string; detail?: string; text?: string }> {
         return this.withSlot(this.crawlQueue, 'crawl', async () => {
             // 取证只补正文：不物化、不生成摘要、不补写描述（描述会递增修订，破坏 await 前基线）
-            const r = await this.pipeline.crawlOne(bookmarkId, {
+            const opts = {
                 skipMaterialize: true,
                 skipSummary: true,
                 skipMeta: true,
-            })
-            return r
+                budget: 'explicit' as const,
+            }
+            const first = await this.pipeline.crawlOne(bookmarkId, opts)
+            if (first.ok || !isTransientCrawlFailure(first.detail ?? first.reason ?? '')) return first
+            return this.pipeline.crawlOne(bookmarkId, opts)
         })
     }
 
@@ -1935,6 +1971,10 @@ function selectionRows(store: Store, ids: string[]): BookmarkRow[] {
         rows.push(row)
     }
     return rows
+}
+
+function isTransientCrawlFailure(detail: string): boolean {
+    return /timeout|hang up|ECONNRESET|ENETUNREACH|EAI_AGAIN|HTTP 50[234]|socket/i.test(detail)
 }
 
 function selectionScopeName(items: OrganizeTaskItemRow[]): string {

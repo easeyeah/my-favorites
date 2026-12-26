@@ -91,7 +91,7 @@ export function NavProjectionPanel() {
                                 {rows.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE).map((row, index) => (
                                     <li key={`${row.domain}-${row.url}`}>
                                         {index > 0 && <div aria-hidden className="h-px bg-border/60" />}
-                                        <div tabIndex={0} className="data-row flex items-center gap-3 rounded-lg px-3 py-2">
+                                        <div tabIndex={0} className="data-row list-row">
                                             <div className="min-w-0 flex-1">
                                                 <p className="truncate text-[13px] font-medium">{row.title || row.domain}</p>
                                                 <p className="text-muted-foreground truncate text-xs">{row.domain}</p>

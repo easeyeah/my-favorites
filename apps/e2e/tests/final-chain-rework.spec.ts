@@ -1,6 +1,6 @@
 /**
  * 返工·最终联验：同一隔离账号贯穿添加 → 规则归类建议 → 显式移动可查 ID → 点击增量。
- * 不触真实收藏；同步中断见 CARD-C*；新标签页竞态见 newtab-session-race。
+ * 不触真实收藏；同步中断见 CARD-C*。
  */
 import { chromium, expect, test } from '@playwright/test'
 import {
@@ -73,7 +73,7 @@ test('接口冒烟：同一 ID 添加、建议和点击计数', async ({ request
     expect(detail.url_raw).toContain(`final-chain.example/${stamp}`)
 })
 
-test('隔离账号同一书签从界面添加、归类、撤销、同步中断恢复到两端找回', async ({ request }) => {
+test('隔离账号同一书签从界面添加、归类、撤销、同步中断恢复到管理台找回', async ({ request }) => {
     test.setTimeout(90000)
     await startFaultProxy()
     const ctx = await chromium.launchPersistentContext(
@@ -89,7 +89,7 @@ test('隔离账号同一书签从界面添加、归类、撤销、同步中断�
         const { token } = await login.json()
         const headers = { authorization: 'Bearer ' + token }
         const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'))
-        await sw.evaluate(({ serverUrl, token }) => chrome.storage.local.set({ serverUrl, token }), {
+        await sw.evaluate(({ serverUrl, token }) => chrome.storage.local.set({ serverUrl, token, favoritesSync: false, favoritesSyncPref: false }), {
             serverUrl: PROXY_BASE,
             token,
         })
@@ -135,11 +135,8 @@ test('隔离账号同一书签从界面添加、归类、撤销、同步中断�
         await page.keyboard.press('Escape')
         await page.reload()
         await page.locator('button[title^="点击进入"]').filter({ hasText: '联验来源' }).first().click()
-        await page.locator('[data-preview-start]').click()
-        await expect(page.locator('[data-preview-state]')).toHaveText('待评估', { timeout: 20000 })
-        expect((await current()).folder_id).toBe(source.id)
-        await page.locator('[data-preview-apply]').click()
-        await expect.poll(async () => (await current()).folder_id).toBe(dev.id)
+        await page.locator('[data-organize-start]').click()
+        await expect.poll(async () => (await current()).folder_id, { timeout: 20000 }).toBe(dev.id)
         await page.getByRole('button', { name: '撤销本次整理' }).click()
         await expect.poll(async () => (await current()).folder_id).toBe(source.id)
         const extensionPage = await ctx.newPage()
@@ -181,16 +178,6 @@ test('隔离账号同一书签从界面添加、归类、撤销、同步中断�
         const clicks = async () =>
             (await read('bookmarks/top?limit=24')).items.find((b: { id: string }) => b.id === id)?.clicks ?? 0
         const before = await clicks()
-        const ntp = await ctx.newPage()
-        await ntp.goto(AUTH_BASE + '/newtab.html')
-        const input = ntp.getByPlaceholder(/搜索书签、资料与目录/)
-        await input.fill(updated)
-        await expect(ntp.getByTestId('ntp-search-results')).toContainText(updated)
-        const verify = ntp.waitForResponse('**/search/bookmarks/' + id)
-        await input.press('Enter')
-        expect((await verify).ok()).toBeTruthy()
-        await expect.poll(clicks).toBe(before + 1)
-        await page.bringToFront()
         await page.goto(AUTH_BASE + '/#overview')
         await page.getByTitle('全局搜索', { exact: false }).click()
         const q = page.getByRole('dialog', { name: '全局搜索' }).locator('input')
@@ -199,7 +186,7 @@ test('隔离账号同一书签从界面添加、归类、撤销、同步中断�
         const webVerify = page.waitForResponse('**/search/bookmarks/' + id)
         await q.press('Enter')
         expect((await webVerify).ok()).toBeTruthy()
-        await expect.poll(clicks).toBe(before + 2)
+        await expect.poll(clicks).toBe(before + 1)
         await sync(false)
         console.log({
             id,

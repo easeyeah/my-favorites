@@ -9,12 +9,18 @@ const mocks = vi.hoisted(() => ({
     newImportKey: vi.fn(() => 'first-key'),
     flattenBookmarkTree: vi.fn(),
     markOnboardingComplete: vi.fn(),
+    stopSyncEngine: vi.fn(),
+    ensureDefaultFavoritesSync: vi.fn(),
 }))
 
 vi.mock('wxt/browser', () => ({ browser: mocks.browser }))
 vi.mock('./ingest', () => ({ importItems: mocks.importItems, newImportKey: mocks.newImportKey, INGEST_BATCH: 100 }))
 vi.mock('./import', () => ({ flattenBookmarkTree: mocks.flattenBookmarkTree }))
 vi.mock('./onboarding', () => ({ markOnboardingComplete: mocks.markOnboardingComplete }))
+vi.mock('./sync', () => ({
+    stopSyncEngine: mocks.stopSyncEngine,
+    ensureDefaultFavoritesSync: mocks.ensureDefaultFavoritesSync,
+}))
 
 let stored: Record<string, unknown>
 
@@ -34,6 +40,8 @@ beforeEach(() => {
         return stat
     })
     mocks.markOnboardingComplete.mockResolvedValue(undefined)
+    mocks.stopSyncEngine.mockResolvedValue(undefined)
+    mocks.ensureDefaultFavoritesSync.mockResolvedValue(undefined)
 })
 
 it('预览只返回可导入条数', async () => {
@@ -48,6 +56,8 @@ it('导入完成后写入进度并标记初始化完成', async () => {
     expect(done).toMatchObject({ phase: 'done', imported: 1 })
     expect(done.applied).toBeUndefined()
     expect(mocks.markOnboardingComplete).toHaveBeenCalledOnce()
+    expect(mocks.stopSyncEngine).toHaveBeenCalledOnce()
+    expect(mocks.ensureDefaultFavoritesSync).toHaveBeenCalledOnce()
     await expect(firstImportStatus()).resolves.toMatchObject({ phase: 'done', imported: 1 })
 })
 
@@ -59,4 +69,6 @@ it('本机没有可导入书签时如实失败', async () => {
         error: '本机没有可导入的书签（只导入 http/https 链接）',
     })
     expect(mocks.importItems).not.toHaveBeenCalled()
+    expect(mocks.stopSyncEngine).toHaveBeenCalledOnce()
+    expect(mocks.ensureDefaultFavoritesSync).toHaveBeenCalledOnce()
 })

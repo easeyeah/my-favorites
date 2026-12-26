@@ -6,8 +6,8 @@
  */
 import type { Hono } from 'hono'
 import { captureRequest, isPrivacyDomain } from '@mf/shared'
-import { resolveFavicon } from '../services/favicon'
-import { ipCoveredByAllowlist } from '../security/fetch-guard'
+import { isDataFavicon } from '../services/favicon'
+import { ensureFaviconForUrl } from '../services/favicon-fill'
 import { privateVisible, type RouteContext } from './context'
 import { trackOperationFinished } from '../services/analytics'
 
@@ -75,8 +75,7 @@ export function mountContent(api: Hono, ctx: RouteContext): void {
     })
 
     // ---------- 站点原始图标（favicon）回填 ----------
-    // 前端 SiteIcon 对缺图书签异步调用；成功后以 data URL 持久化到 bookmarks.favicon_url，
-    // 与扩展快照捕获通道同字段同语义——一次获取，列表/导航站/新标签页全部复用
+    // 列表优先用已入库 data URL；缺图时按站点复用或抓取，并回填同站书签
     api.get('/favicon', async c => {
         const started = Date.now()
         const url = c.req.query('url') ?? ''
@@ -90,19 +89,22 @@ export function mountContent(api: Hono, ctx: RouteContext): void {
             return c.json({ error: 'invalid_url' }, 400)
         }
         const bm = store.findByCanonical(parsed.toString()) ?? store.findByCanonical(url)
-        if (bm?.favicon_url) return c.json({ favicon_url: bm.favicon_url })
-        // 红线②：隐私域名/私密书签不向站点发起取图请求（探测即泄露"该域名在册"）。
-        // 与死链探测同规则的唯一例外：部署显式 allowlist 且目标为字面内网 IP（NAS 自有服务需要图标）
-        const decision = pipeline.serverDecide('server_fetch', url, {
-            isPrivateBookmark: bm?.is_private === 1,
-        })
-        if (!decision.allowed && !ipCoveredByAllowlist(parsed.hostname.replace(/^\[|\]$/g, ''), guardConfig)) {
+        if (bm?.is_private === 1) {
+            if (isDataFavicon(bm.favicon_url)) return c.json({ favicon_url: bm.favicon_url })
             trackOperationFinished(store, 'favicon', Date.now() - started, false, { errorCode: 'privacy_blocked' })
-            return c.json({ favicon_url: null, reason: `privacy_${decision.reason}` })
+            return c.json({ favicon_url: null, reason: 'privacy_private_bookmark' })
         }
-        const icon = await resolveFavicon(url, guardConfig)
-        if (icon && bm) store.updateBookmark(bm.id, { favicon_url: icon })
-        trackOperationFinished(store, 'favicon', Date.now() - started, Boolean(icon), icon ? undefined : { errorCode: 'not_found' })
-        return c.json({ favicon_url: icon })
+        const result = await ensureFaviconForUrl({ store, pipeline, guardConfig }, url)
+        if (result.reason === 'invalid_url') return c.json({ error: 'invalid_url' }, 400)
+        trackOperationFinished(
+            store,
+            'favicon',
+            Date.now() - started,
+            Boolean(result.favicon_url?.startsWith('data:image/')),
+            result.favicon_url?.startsWith('data:image/')
+                ? undefined
+                : { errorCode: result.reason?.startsWith('privacy_') ? 'privacy_blocked' : 'not_found' },
+        )
+        return c.json({ favicon_url: result.favicon_url, ...(result.reason ? { reason: result.reason } : {}) })
     })
 }

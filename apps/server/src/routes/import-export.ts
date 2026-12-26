@@ -14,16 +14,38 @@ import {
     parseNetscapeBookmarks,
     exportNetscapeHtml,
     normalizeFolderPath,
+    PRODUCT_NAME_EN,
 } from '@mf/shared'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { newId, now } from '../db/connection'
 import { createImportedFolderSourceValidator } from '../db/store/folders'
+import type { Store } from '../db/store'
 import { currentUserId, runAsSyncDevice } from '../db/tenancy'
 import { buildUserExport } from '../services/user-export'
 import { newBookmarkCount } from '../deployment/guards'
 import { clientKeyOf, privateVisible, safeUser, type RouteContext } from './context'
 import { analyticsEventIdFor, recordServerEvent, trackOperationFinished } from '../services/analytics'
+
+/** 导入条目按请求顺序记下目录链和书签 ID，供管理台在同步上报前跟随收藏夹位置。 */
+function collectImportedOrder(
+    store: Store,
+    folderId: string | null | undefined,
+    bookmarkId: string | null | undefined,
+    folders: string[],
+    bookmarks: string[],
+): void {
+    const lineage: string[] = []
+    let current = folderId ? store.getFolder(folderId) : undefined
+    const seen = new Set<string>()
+    while (current && !seen.has(current.id)) {
+        seen.add(current.id)
+        if (current.is_system_inbox !== 1) lineage.push(current.id)
+        current = current.parent_id ? store.getFolder(current.parent_id) : undefined
+    }
+    for (const id of lineage.reverse()) folders.push(id)
+    if (bookmarkId) bookmarks.push(bookmarkId)
+}
 
 export function mountImportExport(api: Hono, ctx: RouteContext): void {
     const { store, registry, listVisibleBookmarks } = ctx
@@ -89,6 +111,8 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         // 之后管理台删除才能精确镜像 remove 浏览器节点（无映射则不动浏览器）
         const deviceId = parsed.data.deviceId
         if (deviceId) store.ensureDevice(deviceId)
+        const orderFolders: string[] = []
+        const orderBookmarks: string[] = []
         for (const item of parsed.data.items) {
             const canon = canonicalizeUrl(item.url)
             if (!canon) {
@@ -104,6 +128,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
                     store.upsertIdentity({ deviceId, browserBookmarkId: item.browserId, appBookmarkId: existing.id })
                 }
                 skippedDuplicate++
+                collectImportedOrder(store, existing?.folder_id ?? importedFolder?.id, existing?.id, orderFolders, orderBookmarks)
                 continue
             }
             batchSeen.add(canon.canonical)
@@ -121,8 +146,10 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
             if (deviceId && item.browserId) {
                 store.upsertIdentity({ deviceId, browserBookmarkId: item.browserId, appBookmarkId: bm.id })
             }
+            collectImportedOrder(store, folder.id, bm.id, orderFolders, orderBookmarks)
             imported++
         }
+        store.rememberImportedBrowserOrder(orderFolders, orderBookmarks)
         const result = {
             imported,
             skipped_duplicate: skippedDuplicate,
@@ -176,18 +203,22 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         let imported = 0
         let skippedDuplicate = 0
         let skippedInvalid = 0
+        const orderFolders: string[] = []
+        const orderBookmarks: string[] = []
         for (const item of normalized) {
             const canon = canonicalizeUrl(item.url)
             if (!canon) {
                 skippedInvalid++
                 continue
             }
-            if (store.findByCanonical(canon.canonical)) {
+            const existing = store.findByCanonical(canon.canonical)
+            if (existing) {
                 skippedDuplicate++
+                collectImportedOrder(store, existing.folder_id, existing.id, orderFolders, orderBookmarks)
                 continue
             }
             const folder = store.ensureImportedPath(item)
-            store.createBookmark({
+            const bm = store.createBookmark({
                 folderId: folder.id,
                 urlRaw: item.url,
                 urlCanonical: canon.canonical,
@@ -196,8 +227,10 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
                 title: item.title,
                 addedAt: item.addedAt,
             })
+            collectImportedOrder(store, folder.id, bm.id, orderFolders, orderBookmarks)
             imported++
         }
+        store.rememberImportedBrowserOrder(orderFolders, orderBookmarks)
         const result = {
             imported,
             skipped_duplicate: skippedDuplicate,
@@ -275,7 +308,7 @@ export function mountImportExport(api: Hono, ctx: RouteContext): void {
         const user = registry.findUserById(currentUserId())
         const payload = buildUserExport(store.db, user ? safeUser(user) : null)
         const name = user?.username ?? 'owner'
-        c.header('content-disposition', `attachment; filename="my-favorites-${name}-export.json"`)
+        c.header('content-disposition', `attachment; filename="${PRODUCT_NAME_EN.toLowerCase()}-${name}-export.json"`)
         store.audit('data.exported', '导出当前账号全部数据', clientKeyOf(c))
         return c.json(payload)
     })

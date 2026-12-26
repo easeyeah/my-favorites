@@ -9,7 +9,7 @@ import path from 'node:path'
 import { newId } from '../db/connection'
 import { currentUserId } from '../db/tenancy'
 import { entitlementJson, snapshotCapacityFailure } from '../deployment/guards'
-import { buildSnapshotView } from '../views/snapshot'
+import { buildSnapshotView, SNAPSHOT_VIEW_POLICY } from '../views/snapshot'
 import type { RouteContext } from './context'
 import { sizeBucket } from '@mf/shared'
 import { contentEligible, recordServerEvent, trackFeatureUsed, trackOperationFinished } from '../services/analytics'
@@ -104,7 +104,7 @@ export function mountSnapshots(api: Hono, ctx: RouteContext): void {
                 )
                 trackFeatureUsed(store, 'snapshot', 'manual')
             }
-            c.header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'")
+            c.header('content-security-policy', SNAPSHOT_VIEW_POLICY)
             c.header('content-type', 'text/html; charset=utf-8')
             return c.body(view.viewer)
         } catch {

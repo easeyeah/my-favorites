@@ -33,7 +33,6 @@ export function folderTree(hidePrivate: boolean): FolderTreeNode[] {
 
 export function buildLinkReport(): LinkCheckReport {
     const dead = db.bookmarks.filter(b => b.status === 'dead')
-    const suspect = db.bookmarks.filter(b => b.status === 'normal' && cacheFail(b)?.startsWith('403'))
     const checked = db.bookmarks.filter(b => b.status !== 'archived').length
     return {
         id: nid('rpt'),
@@ -41,24 +40,15 @@ export function buildLinkReport(): LinkCheckReport {
         findings: {
             checked,
             dead: dead.length,
-            suspect: suspect.length,
-            normal: checked - dead.length - suspect.length,
-            results: [
-                ...dead.map(b => ({
-                    id: b.id,
-                    url: b.url_canonical,
-                    title: b.title,
-                    verdict: 'dead' as const,
-                    detail: cacheFail(b) ?? '探测失败',
-                })),
-                ...suspect.map(b => ({
-                    id: b.id,
-                    url: b.url_canonical,
-                    title: b.title,
-                    verdict: 'suspect' as const,
-                    detail: cacheFail(b) ?? '403（反爬拦截）',
-                })),
-            ],
+            suspect: 0,
+            normal: checked - dead.length,
+            results: dead.map(b => ({
+                id: b.id,
+                url: b.url_canonical,
+                title: b.title,
+                verdict: 'dead' as const,
+                detail: cacheFail(b) ?? '探测失败',
+            })),
         },
     }
 }
@@ -145,6 +135,7 @@ export function dupSuggestions(): DupView['suggestions'] {
                 url: b.url_canonical,
                 added_at: b.added_at,
                 isKeep: b.id === keep.id,
+                favicon_url: b.favicon_url,
             })),
         })
     }

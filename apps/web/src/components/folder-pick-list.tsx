@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react'
 import { Search } from 'lucide-react'
 import { Input } from '@/components/ui/input'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { inboxLabel } from '@/lib/library-view'
 import type { FolderTreeNode } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -93,10 +94,11 @@ export function FolderPickList({
             {visible.length === 0 && !showRoot ? (
                 <p className="text-muted-foreground py-6 text-center text-xs">没有匹配的目录</p>
             ) : (
+                <ScrollArea className="bg-muted/40 max-h-72 rounded-lg">
                 <div
                     role="listbox"
                     aria-label="选择目录"
-                    className="scroll-slim bg-muted/40 max-h-72 overflow-y-auto rounded-lg p-1"
+                    className="p-1"
                 >
                     {showRoot && (
                         <button
@@ -133,6 +135,7 @@ export function FolderPickList({
                         )
                     })}
                 </div>
+                </ScrollArea>
             )}
         </div>
     )

@@ -21,6 +21,14 @@
 import { browser } from 'wxt/browser'
 import { INBOX_FOLDER_TITLE, classifyBookmarkRoot, isBrowserPermanentFolderId, isVirtualBookmarkRootTitle } from '@mf/shared'
 import { api, getConfig, saveConfig, trackEvent } from './api'
+import {
+    markSyncResumeAfterPause,
+    migrateFavoritesSyncDefault,
+    rememberFavoritesSyncPref,
+    takeSyncResumeAfterPause,
+    wantsFavoritesSync,
+} from './favorites-sync-default'
+import { shouldDeferDefaultSync } from './onboarding'
 import { getDeviceId, pruneEmptyMirrorFolders, reportDeviceSyncState } from './device'
 import { drainBrowserExecutor, withBrowserExecutor } from './executor'
 import {
@@ -1726,7 +1734,7 @@ export function stopEventStream(): void {
 
 // ---------- 对外 API ----------
 /** 通用关停：先禁止新轮次，再等已开始的引擎完成；不暂停无关的普通浏览器操作。 */
-async function stopSyncEngine(expected?: ConnectionIdentity): Promise<void> {
+export async function stopSyncEngine(expected?: ConnectionIdentity): Promise<void> {
     await setFavoritesSyncFlag(false, expected)
     await clearSyncTriggers()
     if (running) {
@@ -1745,6 +1753,7 @@ async function stopSyncEngine(expected?: ConnectionIdentity): Promise<void> {
 export async function pauseForReimport(expected: ConnectionIdentity, leaseId: string): Promise<void> {
     const account = { serverUrl: expected?.serverUrl, token: expected?.token }
     const deadline = Date.now() + BROWSER_WRITE_PAUSE_TIMEOUT_MS
+    await rememberPauseResumeIntent()
     await waitForBrowserWriteStep(beginBrowserWritePause(account, leaseId), deadline)
     await waitForBrowserWriteStep(stopSyncEngine(), deadline)
     await waitForBrowserWriteStep(drainBrowserWriteActivities(), deadline)
@@ -1767,15 +1776,17 @@ export async function stopSyncForLogout(expected: ConnectionIdentity) {
     }
 }
 
-export async function setFavoritesSync(on: boolean): Promise<SyncInfo> {
+export async function setFavoritesSync(on: boolean, opts?: { wait?: boolean; remember?: boolean }): Promise<SyncInfo> {
     const account = await getConfig()
     if (!on) {
+        if (opts?.remember !== false) await rememberFavoritesSyncPref(false)
         await stopSyncEngine()
         await reportDeviceSyncState(false, account)
         return { at: Date.now(), phase: 'tick', ok: true }
     }
     // 和 pause 建标共用准入锁；重导期间用户主动开同步必须明确失败，不能覆盖暂停。
     await setFavoritesSyncFlag(true, account)
+    if (opts?.remember !== false) await rememberFavoritesSyncPref(true)
     await reportDeviceSyncState(true, account)
     await assertBrowserWritesAllowed()
     if (!(await assertConnectionIdentity(account)).favoritesSync)
@@ -1787,17 +1798,52 @@ export async function setFavoritesSync(on: boolean): Promise<SyncInfo> {
     // 把 tick/recover 留下的待重试操作（含失败保留的目录创建）抹掉（复核 R06 根因）。
     // 无基线（首次开启）才全量重建。保险丝挂起（pending_confirm）由 tick 返回，天然不再重建。
     const hasBaseline = Boolean(await readObj<Snapshot | null>(SNAPSHOT_KEY, null))
-    try {
-        const info = await runExclusive(async () => {
-            if (hasBaseline) return doTick(false)
-            return doRebuild('fresh')
-        }, 'align')
-        await setInfoWrapped(info)
-        return info
-    } catch (err) {
-        await markSyncError(err)
-        return { at: Date.now(), phase: 'align', ok: false, state: 'error', error: String(err).slice(0, 200) }
+    const align = async () => {
+        try {
+            const info = await runExclusive(async () => {
+                if (hasBaseline) return doTick(false)
+                return doRebuild('fresh')
+            }, 'align')
+            await setInfoWrapped(info)
+            return info
+        } catch (err) {
+            await markSyncError(err)
+            return { at: Date.now(), phase: 'align' as const, ok: false, state: 'error' as const, error: String(err).slice(0, 200) }
+        }
     }
+    if (opts?.wait === false) {
+        void align()
+        return { at: Date.now(), phase: 'align', ok: true }
+    }
+    return align()
+}
+
+/** 连接成功或升级后按默认开启同步。配对过程不等待全量对齐。 */
+export async function ensureDefaultFavoritesSync(opts?: { wait?: boolean }): Promise<void> {
+    await migrateFavoritesSyncDefault()
+    const cfg = await getConfig()
+    if (!cfg.token || cfg.favoritesSyncPref === false || (await isBrowserWritePaused())) return
+    if (await shouldDeferDefaultSync()) return
+    if (!wantsFavoritesSync(cfg) && cfg.favoritesSyncPref !== true) return
+    if (cfg.favoritesSync === true) {
+        if (!(await browser.alarms.get('mf-sync-tick')))
+            await browser.alarms.create('mf-sync-tick', { periodInMinutes: 1 })
+        startEventStream()
+        return
+    }
+    await setFavoritesSync(true, { wait: opts?.wait === true, remember: true })
+}
+
+/** 重导释放或租约过期后，若暂停前同步开着则恢复。 */
+export async function restoreFavoritesSyncAfterPause(): Promise<void> {
+    if (await isBrowserWritePaused()) return
+    if (!(await takeSyncResumeAfterPause())) return
+    await setFavoritesSync(true, { wait: false, remember: false })
+}
+
+export async function rememberPauseResumeIntent(): Promise<void> {
+    const cfg = await getConfig()
+    await markSyncResumeAfterPause(cfg.favoritesSync === true)
 }
 
 // 取消的是镜像删除。仅恢复挂起集合，不覆盖其它尚未上传的本地修改。

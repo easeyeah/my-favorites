@@ -1,6 +1,7 @@
 import { isMock, mockServerInfo } from '../mock'
 import { rememberCapabilitiesHealth } from '../capabilities'
 import { ApiError, api, apiUrl } from './client'
+import { clientHeaders, clientId } from './config'
 import type { AdminConfig, AuthIdentity, HealthInfo } from './types'
 
 async function rootPost<T>(
@@ -24,8 +25,10 @@ async function rootPost<T>(
         method: 'POST',
         redirect: 'error',
         signal: AbortSignal.timeout(15_000),
-        headers: { 'content-type': 'application/json', ...extraHeaders },
-        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', ...clientHeaders(), ...extraHeaders },
+        body: JSON.stringify(
+            body && typeof body === 'object' && !Array.isArray(body) ? { ...(body as object), clientId: clientId() } : body,
+        ),
     })
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>
     if (!res.ok) {
@@ -85,7 +88,7 @@ export async function probeAuthorized(cfg: AdminConfig): Promise<'authed' | 'una
     try {
         const res = await fetch(apiUrl(cfg, '/api/v1/stats'), {
             signal: AbortSignal.timeout(5000),
-            headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {},
+            headers: { ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}), ...clientHeaders() },
         })
         return res.ok ? 'authed' : 'unauthorized'
     } catch {

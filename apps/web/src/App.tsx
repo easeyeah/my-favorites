@@ -16,6 +16,7 @@ import { Library } from '@/pages/library'
 import { Materials } from '@/pages/materials'
 import { NavSites } from '@/pages/navsites'
 import { Settings } from '@/pages/settings'
+import { UserCenter } from '@/pages/user-center'
 import { Capabilities } from '@/pages/capabilities'
 import { MODULES, type ModuleId } from '@/lib/modules'
 import { loadConfig, probeAuthorized, probeHealth, saveServerUrl, type AdminConfig, type HealthInfo } from '@/lib/api'
@@ -151,13 +152,14 @@ function RoutePages() {
         )
     }
     // 兜底：未注册页签（如已回滚的独立 #inbox）落回概览，杜绝白屏死路由
-    const known = ['bookmarks', 'materials', 'nav', 'settings', 'capabilities']
+    const known = ['bookmarks', 'materials', 'nav', 'settings', 'capabilities', 'account']
     return (
         <>
             {tab === 'bookmarks' && <Library />}
             {tab === 'materials' && <Materials />}
             {tab === 'nav' && <NavSites />}
             {tab === 'settings' && <Settings />}
+            {tab === 'account' && <UserCenter />}
             {tab === 'capabilities' && <Capabilities />}
             {(tab === 'overview' || !known.includes(tab)) && <Overview />}
         </>

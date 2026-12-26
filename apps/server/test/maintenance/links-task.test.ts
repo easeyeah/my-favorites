@@ -306,4 +306,41 @@ describe('POST /maintenance/links/run（D105 后台任务）', () => {
         expect(env.store.getBookmark(child!.id)?.status).toBe('archived')
         expect(env.store.getBookmark(other!.id)?.status).toBe('dead')
     })
+
+    it('D248：403 不标失效、不进失效列表；521 标确认失效', async () => {
+        env = makeEnv()
+        const blocked = http.createServer((_q, r) => {
+            r.writeHead(403).end('no')
+        })
+        const originDown = http.createServer((_q, r) => {
+            r.writeHead(521).end('down')
+        })
+        await new Promise<void>(r => blocked.listen(31814, r))
+        await new Promise<void>(r => originDown.listen(31815, r))
+        await ingest(env, 'links-task-d248', [
+            { url: 'http://127.0.0.1:31814/forbidden', title: '反爬页' },
+            { url: 'http://127.0.0.1:31815/down', title: '源站挂了' },
+        ])
+        const { status } = await startTask(env)
+        expect(status).toBe(202)
+        const st = await waitForTaskDone(env)
+        expect(st.task?.status).toBe('done')
+        expect(st.task?.dead).toBe(1)
+        expect(st.task?.suspect).toBe(0)
+
+        const forbidden = env.store.listBookmarks({ limit: 10 }).find(b => b.title === '反爬页')
+        const down = env.store.listBookmarks({ limit: 10 }).find(b => b.title === '源站挂了')
+        expect(forbidden?.status).toBe('normal')
+        expect(down?.status).toBe('dead')
+        expect(down?.last_fail_reason).toContain('源站不可用')
+
+        const page = (await (await env.app.request('/api/v1/bookmarks/page?status=invalid&limit=20')).json()) as {
+            total: number
+            items: Array<{ title: string }>
+        }
+        expect(page.total).toBe(1)
+        expect(page.items.map(b => b.title)).toEqual(['源站挂了'])
+        blocked.close()
+        originDown.close()
+    })
 })

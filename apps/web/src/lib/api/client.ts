@@ -1,5 +1,5 @@
 import { isMock } from '../mock'
-import { loadPrivateVisible } from './config'
+import { clientHeaders, loadPrivateVisible } from './config'
 import type { AdminConfig } from './types'
 
 export class ApiError extends Error {
@@ -48,6 +48,7 @@ export async function api<T>(
             headers: {
                 'content-type': 'application/json',
                 ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}),
+                ...clientHeaders(),
                 ...(init?.headers as Record<string, string> | undefined),
             },
         })
@@ -70,7 +71,7 @@ export async function apiDownload(cfg: AdminConfig, path: string): Promise<Blob>
     }
     const res = await fetch(apiUrl(cfg, `/api/v1${path}`), {
         signal: AbortSignal.timeout(2 * 60_000),
-        headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {},
+        headers: { ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}), ...clientHeaders() },
     })
     if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string; hint?: string }
@@ -92,6 +93,7 @@ export async function apiRawText(cfg: AdminConfig, path: string, body: string): 
         headers: {
             'content-type': 'text/html',
             ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}),
+            ...clientHeaders(),
         },
         body,
     })
@@ -121,6 +123,7 @@ export async function apiPreviewHtml(cfg: AdminConfig, path: string, body: unkno
             headers: {
                 'content-type': 'application/json',
                 ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}),
+                ...clientHeaders(),
             },
             body: JSON.stringify(body),
         })

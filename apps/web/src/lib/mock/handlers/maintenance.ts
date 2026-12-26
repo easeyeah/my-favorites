@@ -1,8 +1,5 @@
-import { type DemoBookmark, cacheFail, db, type MockCtx } from '../db'
+import { type DemoBookmark, db, type MockCtx } from '../db'
 import { dupSuggestions, subtreeIds } from '../helpers'
-
-const suspectRow = (b: { status: string } & Parameters<typeof cacheFail>[0]) =>
-    b.status === 'suspect' || (b.status === 'normal' && Boolean(cacheFail(b)?.startsWith('403')))
 
 export function handleMaintenance(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
     if (method === 'GET' && seg[0] === 'maintenance' && seg[1] === 'report' && seg[2] === 'latest') {
@@ -25,7 +22,7 @@ export function handleMaintenance(method: string, path: string, seg: string[], c
         )
         return {
             dead: scope.filter(b => b.status === 'dead').length,
-            suspect: scope.filter(suspectRow).length,
+            suspect: 0,
             lastCheck: db.lastLink
                 ? { at: db.lastLink.created_at, checked: db.lastLink.findings.checked }
                 : null,

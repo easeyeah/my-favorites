@@ -282,6 +282,7 @@ export const foldersSynonymMethods = {
         fromId: string,
         toId: string,
         label: string,
+        opts: { taskId?: string | null; taskBatch?: number | null } = {},
     ): { movedBookmarks: number; removedFolders: number; versionId: string } {
         const from = this.getFolder(fromId)
         const to = this.getFolder(toId)
@@ -309,6 +310,7 @@ export const foldersSynonymMethods = {
             }
             tree.sort((a, b) => depthOf(a) - depthOf(b))
             // ② 书签移动：from 子树相对路径在 to 侧 find-or-create
+            const created: Array<{ type: 'createFolder'; folderId: string; createdParentId: string; createdRoot: string }> = []
             const moves: Array<{ type: 'move'; bookmarkId: string; fromFolderId: string; toFolderId: string; revisionAfter: number }> = []
             const pathOf = (folderId: string): FolderRow[] => {
                 const chain: FolderRow[] = []
@@ -329,7 +331,9 @@ export const foldersSynonymMethods = {
                 let targetId = toId
                 for (const name of relNames) {
                     const existing = this.findFolderUnder(name, targetId, root)
-                    targetId = existing?.id ?? this.createFolder(name, targetId, 'user', false, root).id
+                    const parent = targetId
+                    targetId = existing?.id ?? this.createFolder(name, parent, 'user', false, root).id
+                    if (!existing) created.push({ type: 'createFolder', folderId: targetId, createdParentId: parent, createdRoot: root })
                 }
                 const bms = db.prepare('SELECT id, folder_id, content_revision FROM bookmarks WHERE folder_id = ?').all(folderId) as Array<{
                     id: string
@@ -355,10 +359,16 @@ export const foldersSynonymMethods = {
             this.staleSynonymSuggestionsFor([fromId, toId])
             // ④ 版本：actions = [move…, pruneFolder…]（逆序执行 → 先复活目录、再移回书签）
             const actions: unknown[] = [
+                ...created,
                 ...moves,
-                ...tree.map(f => ({ type: 'pruneFolder', folder: { id: f.id, name: f.name, parent_id: f.parent_id, root: f.root, sort: f.sort, source: f.source } })),
+                ...tree.reverse().map(f => ({ type: 'pruneFolder', folder: { id: f.id, name: f.name, parent_id: f.parent_id, root: f.root, sort: f.sort, source: f.source } })),
             ]
-            const versionId = this.saveVersion(null, actions, { kind: 'apply', label })
+            const versionId = this.saveVersion(null, actions, {
+                kind: 'apply',
+                label,
+                taskId: opts.taskId ?? null,
+                taskBatch: opts.taskBatch ?? null,
+            })
             db.exec('RELEASE mf_merge_folders')
             return { movedBookmarks, removedFolders: acc.folders, versionId }
         } catch (err) {

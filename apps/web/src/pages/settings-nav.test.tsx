@@ -85,12 +85,12 @@ describe('Settings 分组导航（D218）', () => {
         expect(aside().queryByText('高级')).not.toBeInTheDocument()
         expect(aside().queryByRole('button', { name: /系统管理/ })).not.toBeInTheDocument()
         expect(aside().queryByRole('button', { name: /实例审计/ })).not.toBeInTheDocument()
-        expect(aside().getByRole('button', { name: /账号与安全/ })).toBeInTheDocument()
+        expect(aside().queryByRole('button', { name: /账号与安全/ })).not.toBeInTheDocument()
     })
 
-    it('未知 sub 回退账号与安全', () => {
+    it('未知 sub 回退浏览器与同步', () => {
         renderSettings('no-such-section')
-        expect(screen.getByRole('heading', { name: '账号与安全' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: '浏览器与同步' })).toBeInTheDocument()
     })
 
     it('旧高级深链显示迁移占位', () => {
@@ -98,10 +98,15 @@ describe('Settings 分组导航（D218）', () => {
         expect(screen.getByText(/正在前往能力/)).toBeInTheDocument()
     })
 
-    it('已拆除的 system/audit/analytics 深链回退占位', () => {
-        for (const sub of ['system', 'audit', 'analytics'] as const) {
+    it('捕获通道深链迁到能力页', () => {
+        renderSettings('capture')
+        expect(screen.getByText(/正在前往能力/)).toBeInTheDocument()
+    })
+
+    it('旧账号与系统设置深链迁到用户中心', () => {
+        for (const sub of ['account', 'account-sessions', 'account-activity', 'system', 'audit', 'analytics']) {
             const { view } = renderSettings(sub)
-            expect(screen.getByText(/正在前往账号与安全/)).toBeInTheDocument()
+            expect(screen.getByText(/正在前往用户中心/)).toBeInTheDocument()
             view.unmount()
         }
     })

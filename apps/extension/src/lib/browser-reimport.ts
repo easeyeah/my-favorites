@@ -2,6 +2,7 @@
 import {
     BROWSER_REIMPORT_BATCH_SIZE,
     canonicalizeUrl,
+    sameServiceOrigin,
     type BrowserReimportCounts,
     type BrowserReimportPreflight,
     type BrowserReimportScope,
@@ -55,7 +56,7 @@ export function reimportError(error: unknown): BrowserReimportError {
         : new BrowserReimportError('request_failed', '请求未完成，请检查连接后刷新任务状态。')
 }
 export function sameReimportIdentity(a: ReimportIdentity, b: ReimportIdentity): boolean {
-    return a.serverUrl === b.serverUrl && (a.token ?? '') === (b.token ?? '')
+    return sameServiceOrigin(a.serverUrl, b.serverUrl) && (a.token ?? '') === (b.token ?? '')
 }
 export function isActiveReimportTask(task: BrowserReimportTask | null): boolean {
     return task?.state === 'uploading' || task?.state === 'committing'

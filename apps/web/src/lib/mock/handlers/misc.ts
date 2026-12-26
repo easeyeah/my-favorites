@@ -11,7 +11,7 @@ export function handleMisc(method: string, path: string, seg: string[], ctx: Moc
             // 书签库默认视图不含私密，两处范围不同——文案各自明示，不硬编码任何数值
             total: db.bookmarks.filter(b => !(b as DemoBookmark).materialized).length,
             dead: db.bookmarks.filter(b => b.status === 'dead').length,
-            suspect: db.bookmarks.filter(b => b.status === 'suspect').length,
+            suspect: 0,
             // G parity：真实端 stats.folders = listFolders().length（含系统收纳盒），演示态此前漏计
             folders: db.folders.length,
             navSites: db.sites.filter(x => x.published === 1).length,
@@ -22,7 +22,7 @@ export function handleMisc(method: string, path: string, seg: string[], ctx: Moc
     if (method === 'GET' && path === '/health-report') {
         const r: HealthReport = {
             dead: db.bookmarks.filter(b => b.status === 'dead').length,
-            suspect: db.bookmarks.filter(b => b.status === 'suspect').length,
+            suspect: 0,
             duplicates: dupSuggestions().length,
             stale: 12,
             oldestBookmark: d(2400),
@@ -41,10 +41,18 @@ export function handleMisc(method: string, path: string, seg: string[], ctx: Moc
             return { favicon_url: null }
         }
         if (db.privacy.some(p => host.endsWith(p.replace(/^\*/, '.')))) return { favicon_url: null }
-        const bm = db.bookmarks.find(b => b.url_canonical === url)
-        if (bm?.favicon_url) return { favicon_url: bm.favicon_url }
-        const icon = demoFavicon(host)
-        if (bm) bm.favicon_url = icon
+        const sameHost = db.bookmarks.filter(b => {
+            try {
+                return new URL(b.url_canonical).hostname === host
+            } catch {
+                return false
+            }
+        })
+        const cached = sameHost.find(b => b.favicon_url && /^data:image\//i.test(b.favicon_url))?.favicon_url
+        const icon = cached ?? demoFavicon(host)
+        for (const row of sameHost) {
+            if (!row.favicon_url || !/^data:image\//i.test(row.favicon_url)) row.favicon_url = icon
+        }
         return { favicon_url: icon }
     }
 

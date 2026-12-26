@@ -2,6 +2,7 @@ import { Archive, BookMarked, Eye, EyeOff, FolderInput, Loader2, Plus, Search, S
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Btn } from '@/components/shared'
+import { LinkCheckHoverTip } from '@/components/link-check-meter'
 import { cn } from '@/lib/utils'
 import type { FolderTreeNode } from '@/lib/api'
 import type { LibraryStatusFilter } from '@/lib/library-view'
@@ -22,19 +23,10 @@ export function LibraryHeader({
     libraryOrganizable,
     aiEnabled,
     activeTaskId,
-    reviewActive,
-    libraryReviewActive,
-    confirmDirect,
-    confirmLibraryDirect,
     processing,
-    organizableId,
     organizableCount,
-    onOpenPreview,
-    onStartPreview,
     onOpenTask,
     onStartOrganize,
-    onOpenLibraryPreview,
-    onStartLibraryPreview,
     onStartLibraryOrganize,
     onAdd,
 }: {
@@ -46,127 +38,64 @@ export function LibraryHeader({
     libraryOrganizable: boolean
     aiEnabled: boolean
     activeTaskId: string | null
-    reviewActive: boolean
-    libraryReviewActive: boolean
-    confirmDirect: boolean
-    confirmLibraryDirect: boolean
     processing: boolean
-    organizableId: string | null
     organizableCount: number
-    onOpenPreview: () => void
-    onStartPreview: () => void
     onOpenTask: () => void
     onStartOrganize: () => void
-    onOpenLibraryPreview: () => void
-    onStartLibraryPreview: () => void
     onStartLibraryOrganize: () => void
     onAdd: () => void
 }) {
     return (
-        <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <div>
-                <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
+        <header className="mb-5">
+            <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
+                <h2 className="flex min-w-0 items-center gap-2 text-lg font-bold tracking-tight">
                     <BookMarked className="size-4" /> 书签
                 </h2>
-                <p className="text-muted-foreground mt-1 text-[13px]">
-                    {viewLabel}
-                    {countLabel}
-                    {refreshError && (
-                        <button
-                            className="ml-2 text-[11px] text-amber-600 underline-offset-2 hover:underline dark:text-amber-400"
-                            title={refreshError}
-                            onClick={onRetryRefresh}
+                <div className="ml-auto flex items-center gap-2">
+                    {hasOrganizable && aiEnabled && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={activeTaskId ? onOpenTask : onStartOrganize}
+                            disabled={!activeTaskId && (organizableCount === 0 || processing)}
+                            title="直接整理此目录：立即生效，可停止；整理记录里可整次撤销，版本历史可撤销单个批次"
+                            data-organize-start={activeTaskId ? 'active' : 'idle'}
                         >
-                            更新失败，正在重试 · 手动重试
-                        </button>
+                            {activeTaskId ? <Loader2 className="animate-spin" /> : <Sparkles className="size-3.5" />}
+                            {activeTaskId ? '查看整理进度' : '整理此目录'}
+                        </Button>
                     )}
-                </p>
+                    {libraryOrganizable && aiEnabled && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={activeTaskId ? onOpenTask : onStartLibraryOrganize}
+                            disabled={processing && !activeTaskId}
+                            title="按内容重新归类全部书签：立即生效，可停止；整理记录里可整次撤销"
+                            data-reclassify-all={activeTaskId ? 'active' : 'idle'}
+                        >
+                            {activeTaskId ? <Loader2 className="animate-spin" /> : <Sparkles className="size-3.5" />}
+                            {activeTaskId ? '查看整理进度' : '重新归类全部书签'}
+                        </Button>
+                    )}
+                    <Btn primary onClick={onAdd}>
+                        <Plus /> 添加书签
+                    </Btn>
+                </div>
             </div>
-            <div className="flex items-center gap-2">
-                {hasOrganizable && !activeTaskId && reviewActive && (
-                    <Button variant="outline" size="sm" onClick={onOpenPreview} data-preview-open>
-                        <Eye className="size-3.5" /> 查看预览
-                    </Button>
-                )}
-                {hasOrganizable && aiEnabled && !activeTaskId && !reviewActive && (
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={onStartPreview}
-                        disabled={organizableCount === 0 || processing}
-                        data-preview-start={organizableId ?? undefined}
-                        title="预览整理（只出方案）：先看整理后的目录树，再决定应用或放弃——这期间不移动任何书签；应用后在整理记录里可整次撤销，版本历史可撤销单个批次"
+            <p className="text-muted-foreground mt-1 text-[13px]">
+                {viewLabel}
+                {countLabel}
+                {refreshError && (
+                    <button
+                        className="ml-2 text-[11px] text-amber-600 underline-offset-2 hover:underline dark:text-amber-400"
+                        title={refreshError}
+                        onClick={onRetryRefresh}
                     >
-                        <Eye className="size-3.5" /> 预览整理
-                    </Button>
+                        更新失败，正在重试 · 手动重试
+                    </button>
                 )}
-                {hasOrganizable && aiEnabled && (
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={activeTaskId ? onOpenTask : onStartOrganize}
-                        disabled={!activeTaskId && (organizableCount === 0 || processing)}
-                        title={confirmDirect ? '再点一次确认：已有预览尚未评估，直接整理会按方案改动书签（仍可撤销）' : '直接整理此目录：立即生效，可停止；整理记录里可整次撤销，版本历史可撤销单个批次'}
-                        data-organize-start={activeTaskId ? 'active' : 'idle'}
-                    >
-                        {activeTaskId ? (
-                            <Loader2 className="animate-spin" />
-                        ) : confirmDirect ? (
-                            <Sparkles className="text-amber-500 size-3.5" />
-                        ) : (
-                            <Sparkles className="size-3.5" />
-                        )}
-                        {activeTaskId ? '查看整理进度' : confirmDirect ? '已有预览，仍要整理？' : '整理此目录'}
-                    </Button>
-                )}
-                {libraryOrganizable && !activeTaskId && libraryReviewActive && (
-                    <Button variant="outline" size="sm" onClick={onOpenLibraryPreview} data-preview-library-open>
-                        <Eye className="size-3.5" /> 查看预览
-                    </Button>
-                )}
-                {libraryOrganizable && aiEnabled && !activeTaskId && !libraryReviewActive && (
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={onStartLibraryPreview}
-                        disabled={processing}
-                        data-preview-library-header
-                        title="预览重新归类全部书签：先看方案，这期间不移动书签"
-                    >
-                        <Eye className="size-3.5" /> 预览整理
-                    </Button>
-                )}
-                {libraryOrganizable && aiEnabled && (
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={activeTaskId ? onOpenTask : onStartLibraryOrganize}
-                        disabled={processing && !activeTaskId}
-                        title={
-                            confirmLibraryDirect
-                                ? '再点一次确认：已有预览尚未评估，直接重新归类会按方案改动书签（仍可撤销）'
-                                : '按内容重新归类全部书签：立即生效，可停止；整理记录里可整次撤销'
-                        }
-                        data-reclassify-all={activeTaskId ? 'active' : 'idle'}
-                    >
-                        {activeTaskId ? (
-                            <Loader2 className="animate-spin" />
-                        ) : confirmLibraryDirect ? (
-                            <Sparkles className="text-amber-500 size-3.5" />
-                        ) : (
-                            <Sparkles className="size-3.5" />
-                        )}
-                        {activeTaskId
-                            ? '查看整理进度'
-                            : confirmLibraryDirect
-                              ? '已有预览，仍要整理？'
-                              : '重新归类全部书签'}
-                    </Button>
-                )}
-                <Btn primary onClick={onAdd}>
-                    <Plus /> 添加书签
-                </Btn>
-            </div>
+            </p>
         </header>
     )
 }
@@ -189,6 +118,7 @@ export function LibrarySearchToolbar({
     onBatchArchive,
     onBatchDelete,
     onStatusChange,
+    linkCheckActive = false,
     onPurgeArchived,
     onProcessInbox,
     privateVisible,
@@ -211,6 +141,7 @@ export function LibrarySearchToolbar({
     onBatchArchive: () => void
     onBatchDelete: () => void
     onStatusChange: (status: LibraryStatusFilter) => void
+    linkCheckActive?: boolean
     onPurgeArchived: () => void
     onProcessInbox: () => void
     /** D136：显示私密开关（X-MF-Private 协议此前无 UI，只能手工置 localStorage） */
@@ -260,7 +191,7 @@ export function LibrarySearchToolbar({
                         className="text-muted-foreground hover:bg-card hover:text-foreground flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px]"
                         onClick={onBatchMove}
                     >
-                        <FolderInput className="size-3.5" /> 移动到…
+                        <FolderInput className="size-3.5" /> 移动
                     </button>
                     {onBatchReclassify && (
                         <button
@@ -304,20 +235,32 @@ export function LibrarySearchToolbar({
             ) : (
                 <>
                     <div className="bg-muted/60 flex items-center gap-0.5 rounded-full p-1">
-                        {LIBRARY_STATUS_CHIPS.map(([value, label]) => (
-                            <button
-                                key={value}
-                                onClick={() => onStatusChange(statusFilter === value ? 'all' : value)}
-                                className={cn(
-                                    'rounded-full px-3 py-1 text-xs transition-all',
-                                    statusFilter === value
-                                        ? 'bg-card text-foreground shadow-xs font-medium'
-                                        : 'text-muted-foreground hover:text-foreground',
-                                )}
-                            >
-                                {label}
-                            </button>
-                        ))}
+                        {LIBRARY_STATUS_CHIPS.map(([value, label]) => {
+                            const chip = (
+                                <button
+                                    key={value}
+                                    onClick={() => onStatusChange(statusFilter === value ? 'all' : value)}
+                                    className={cn(
+                                        'rounded-full px-3 py-1 text-xs transition-all',
+                                        statusFilter === value
+                                            ? 'bg-card text-foreground shadow-xs font-medium'
+                                            : 'text-muted-foreground hover:text-foreground',
+                                    )}
+                                >
+                                    {label}
+                                    {value === 'dead' && linkCheckActive && (
+                                        <Loader2 aria-hidden className="ml-1 inline size-3 animate-spin" />
+                                    )}
+                                </button>
+                            )
+                            return value === 'dead' && linkCheckActive ? (
+                                <LinkCheckHoverTip key={value} text="正在检测失效链接">
+                                    {chip}
+                                </LinkCheckHoverTip>
+                            ) : (
+                                chip
+                            )
+                        })}
                     </div>
                     {statusFilter === 'archived' && itemsCount > 0 && (
                         <button

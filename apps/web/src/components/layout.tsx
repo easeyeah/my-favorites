@@ -1,6 +1,7 @@
-import { deploymentLabel, reportedDeployment, type DeploymentKind } from '@mf/shared'
+import { PRODUCT_NAME, deploymentLabel, reportedDeployment, type DeploymentKind } from '@mf/shared'
 import { useCloudSubscription } from '@/lib/use-cloud-subscription'
 import { BrowserBadge, useBrowserConnection } from './browser-connection'
+import { LinkCheckBanner } from './link-check-banner'
 /**
  * 应用外壳：小而美的个人工具，不是「页面里套个 app」。
  * 顶部一条轻导航（品牌 + 横向页签 + 状态），下面是居中窄栏、随页面自然滚动——
@@ -8,10 +9,11 @@ import { BrowserBadge, useBrowserConnection } from './browser-connection'
  * 路由用 location.hash：#tab?key=value，刷新/前进后退均可恢复。
  */
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { MonitorPlay, BookMarked, Globe, House, LibraryBig, Search, Settings, Sparkles } from 'lucide-react'
+import { MonitorPlay, BookMarked, Globe, House, LibraryBig, Search, Settings, Sparkles, UserRoundCog } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { syncNotifyStyle, Toaster } from '@/components/shared'
 import { CommandPalette } from '@/components/command-palette'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { isMock, MOCK_KEY } from '@/lib/mock'
 import { startEventStream, stopEventStream, useServerChanges } from '@/lib/events'
 import { loadModules, saveModules, type ModuleId, type ModuleState } from '@/lib/modules'
@@ -31,23 +33,25 @@ import {
     type HealthInfo,
 } from '@/lib/api'
 
-export const TAB_KEYS = ['overview', 'bookmarks', 'materials', 'nav', 'settings', 'capabilities'] as const
+export const TAB_KEYS = ['overview', 'bookmarks', 'materials', 'nav', 'settings', 'capabilities', 'account'] as const
 export type TabKey = (typeof TAB_KEYS)[number]
 
 export interface Route {
     tab: TabKey
-    sub?: string // 二级页：如 #settings/account · #capabilities/ai
+    sub?: string // 二级页：如 #account/sessions · #capabilities/ai
+    detail?: string // 三级：如 #account/payments/ord_…
     params: URLSearchParams
 }
 
 function readRoute(): Route {
     const raw = location.hash.replace(/^#/, '')
     const [path, query = ''] = raw.split('?')
-    const [name, sub] = (path ?? '').split('/')
-    const tab = name as TabKey
+    const parts = (path ?? '').split('/').filter(Boolean)
+    const tab = parts[0] as TabKey
     return {
         tab: TAB_KEYS.includes(tab) ? tab : 'overview',
-        sub,
+        sub: parts[1],
+        detail: parts[2],
         params: new URLSearchParams(query),
     }
 }
@@ -250,10 +254,10 @@ export function Shell({
                 key={key}
                 onClick={() => go(key)}
                 className={cn(
-                    'flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors',
+                    'flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-all',
                     active
-                        ? 'bg-primary font-medium text-primary-foreground'
-                        : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                        ? 'bg-primary font-medium text-primary-foreground shadow-sm'
+                        : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
                 )}
             >
                 <Icon className="size-3.5 shrink-0" />
@@ -276,22 +280,23 @@ export function Shell({
             >
                 <div className="min-h-screen">
                     {/* 顶部轻导航：logo 在上，导航在下 */}
-                    <header className="bg-background/85 sticky top-0 z-40 border-b border-border/60 backdrop-blur">
-                        <div className="mx-auto w-full max-w-[920px] px-5 pt-3">
+                    <header className="bg-background/90 sticky top-0 z-40 border-b border-border/60 shadow-sm backdrop-blur">
+                        <div className="mx-auto w-full max-w-[920px] px-3 pt-3 min-[360px]:px-5">
                             <div className="flex h-12 items-center justify-between">
                                 <div className="flex shrink-0 items-center">
-                                    <button className="flex shrink-0 items-center gap-2" onClick={() => go('overview')}>
-                                        {/* 品牌图形标（assets/brand/，D37）：三卡片阶梯，mark-color 透明底 */}
-                                        <img src="/brand/mark-color.svg" alt="" className="size-8 shrink-0" />
-                                        <span className="text-[14px] font-bold tracking-tight">my-favorites</span>
+                                    <button className="group flex shrink-0 items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-muted/70" onClick={() => go('overview')}>
+                                        {/* 品牌图形标：纸舟，mark-color 透明底 */}
+                                        <span className="bg-primary/10 inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors group-hover:bg-primary/15">
+                                            <img src="/brand/mark-color.svg" alt="" className="size-6 shrink-0" />
+                                        </span>
+                                        <span className="text-[14px] font-bold tracking-tight">{PRODUCT_NAME}</span>
                                     </button>
                                     {deployment && (
-                                        <button type="button" onClick={() => go('settings', undefined, 'account')}
-                                            aria-label={'当前服务：' + serviceLabel}
+                                        <span role="group" aria-label={'当前服务：' + serviceLabel}
                                             title={cfg.serverUrl}
-                                            className="text-muted-foreground ml-2 shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] hover:text-foreground">
+                                            className="text-muted-foreground ml-2 shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px]">
                                             {serviceLabel}{plan && <span className="hidden sm:inline"> · {plan.plan === 'pro' ? 'Pro' : 'Free'}</span>}
-                                        </button>
+                                        </span>
                                     )}
                                     {mock && (
                                         <span className="text-muted-foreground ml-2 rounded-full bg-muted px-1.5 py-px text-[10px]">
@@ -299,18 +304,33 @@ export function Shell({
                                         </span>
                                     )}
                                 </div>
-                                <div className="flex items-center gap-2">
+                                <div className="flex min-w-0 items-center gap-1 sm:gap-2">
                                     {!connected && healthChecked && <span className="text-xs text-red-600">服务离线</span>}
                                     {cfg.token && !mock && <BrowserBadge state={browserState}/>}
-                                    {currentUser?.username && <button title="账号与安全" onClick={()=>go('settings',{},'account')} className="hidden max-w-32 truncate text-xs text-muted-foreground sm:block">{currentUser.username}</button>}
+                                    <a
+                                        href="#account"
+                                        title="用户中心"
+                                        aria-label={currentUser?.username ? '用户中心 · ' + currentUser.username : '用户中心'}
+                                        aria-current={route.tab === 'account' && !route.sub ? 'page' : undefined}
+                                        className={cn(
+                                            'inline-flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring sm:px-2',
+                                            route.tab === 'account' ? 'bg-muted font-medium text-primary' : 'text-muted-foreground',
+                                        )}
+                                    >
+                                        {currentUser?.username && <span className="max-w-12 truncate sm:max-w-32">{currentUser.username}</span>}
+                                        <UserRoundCog aria-hidden="true" className="size-4 shrink-0" />
+                                    </a>
                                 </div>
                             </div>
                             {/* V2 复审：页签独立横向滚动，「设置」常驻不被挤出——窄屏不再需要横滚整条导航找设置；
                                 窄屏保留全局搜索图标 */}
                             <nav className="mt-3 flex items-center gap-1 pb-4">
-                                <div className="scroll-slim -mx-1 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1">
-                                    {visibleNav.map(({ key, label, icon: Icon }) => navBtn(key, label, Icon))}
-                                </div>
+                                <ScrollArea horizontal className="-mx-1 min-w-0 flex-1 px-1">
+                                    <div className="flex w-max items-center gap-0.5">
+                                        {visibleNav.map(({ key, label, icon: Icon }) => navBtn(key, label, Icon))}
+                                    </div>
+                                </ScrollArea>
+                                <LinkCheckBanner cfg={cfg} connected={connected} />
                                 <button
                                     onClick={() => setPaletteOpen(true)}
                                     title="全局搜索（Ctrl/⌘+K）"

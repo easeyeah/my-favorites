@@ -18,10 +18,11 @@ export async function discoverTopics(ctx: PlanContext): Promise<void> {
     const known: string[] = []
     let analyzed = 0
     // D97 原型候选缩圈（一次性装配；无嵌入条目自然跳过，不阻塞主链路）
+    const publicFolders = new Set(ctx.vision.folders.map(f => f.id))
     let protoEntries: PrototypeEntry[] | null = null
     const protoHintsFor = (bookmarkId: string): string[] => {
         if (protoEntries === null) {
-            protoEntries = store.getFolderPrototypes().filter(p => !isExcludedPrototype(p.name))
+            protoEntries = store.getFolderPrototypes().filter(p => publicFolders.has(p.folderId) && !isExcludedPrototype(p.name))
         }
         const emb = store.getBookmarkEmbedding(bookmarkId)
         if (!emb) return []
@@ -56,7 +57,16 @@ export async function discoverTopics(ctx: PlanContext): Promise<void> {
         })
         if (!rows.length) continue
         // D121 主题结论缓存：同指纹（缓存版本+标题+URL+模型+规则）直接复用——重跑/继续/重新生成不再对已判条目重复计费
-        const fps = rows.map(({ bm }) => topicFingerprintOf(bm.title, bm.url_canonical, modelTag, rulesHash))
+        const fps = rows.map(({ bm }) =>
+            topicFingerprintOf(
+                bm.title,
+                bm.url_canonical,
+                modelTag,
+                rulesHash,
+                ctx.preferExistingDirs ? 'prefer_existing' : 'fresh',
+                ctx.treeFingerprint,
+            ),
+        )
         const cached = store.getTopicVerdictCache(fps, modelTag)
         const missRows: Array<{ it: OrganizeTaskItemRow; bm: BookmarkRow; fp: string }> = []
         rows.forEach(({ it, bm }, i) => {
@@ -295,8 +305,8 @@ export async function orchestrateTaxonomy(ctx: PlanContext): Promise<void> {
             for (const v of verdicts.values()) {
                 if (v.use === 'unsure') continue
                 const merged = result.applied.resolve(v.topic)
-                const cat = result.applied.categoryOf.get(merged) ?? '未归类'
-                v.topic = cat
+                const cat = result.applied.categoryOf.get(merged) ?? merged
+                v.topic = cat === '未归类' ? merged : cat
                 // 不足 MIN_NEW_FOLDER_ITEMS_FRESH 的主题不建子目录：条目直接落大类
                 v.subtopic = result.applied.leafTopics.has(merged) && merged !== cat ? merged : ''
             }

@@ -1,6 +1,6 @@
 import { likeContainsPattern, LIKE_ESCAPE_CHAR } from '@mf/shared'
 import { newId, now } from '../connection'
-import { type BookmarkRow, INVALID_SUSPECT_COND, INVALID_DEAD_COND, INVALID_BASE_WHERE } from './rows'
+import { type BookmarkRow, INVALID_DEAD_COND, INVALID_BASE_WHERE } from './rows'
 import type { Store } from '../store'
 
 /** D135：列表过滤口径单点——listBookmarks 与 countBookmarksPage 共用，分页 total 与 items 永远同口径 */
@@ -27,7 +27,6 @@ function buildBookmarkFilter(filter?: BookmarkListFilter): {
     where: string
     args: (string | number)[]
     joined: boolean
-    wantInvalid: boolean
 } {
     const conds: string[] = []
     const args: (string | number)[] = []
@@ -44,21 +43,19 @@ function buildBookmarkFilter(filter?: BookmarkListFilter): {
         conds.push(`folder_id IN (${ids.map(() => '?').join(',')})`)
         args.push(...ids)
     }
-    // 疑似失效：未被确认失效、抓取被 403 反爬拦截（保守规则仅标注，见功能文档 D 系列）
+    // D248：「失效」页只列确认失效。status=suspect 保留给旧客户端，迁移后为空。
     const wantSuspect = filter?.status === 'suspect'
-    // D108：「失效」页合并视图（确认失效在前、疑似在后）——一条查询一次取，列表才能真正翻页
-    // （此前 web 各取 200 条硬拼、无翻页：597 条疑似只能看到 200 条）
     const wantInvalid = filter?.status === 'invalid'
     const joined = wantSuspect || wantInvalid
     if (wantInvalid) {
-        conds.push(`(${INVALID_DEAD_COND} OR ${INVALID_SUSPECT_COND})`)
+        conds.push(INVALID_DEAD_COND)
     } else if (wantSuspect) {
-        conds.push(INVALID_SUSPECT_COND)
+        conds.push("b.status = 'suspect'")
     } else if (filter?.status) {
         conds.push('status = ?')
         args.push(filter.status)
     }
-    // 站点类型 / 有快照筛选（原型 11；与 suspect 探测路径不同 SQL 形态，互斥使用）
+    // 站点类型 / 有快照筛选（原型 11；与失效列表的 JOIN 形态互斥使用）
     if (!joined && filter?.siteType) {
         conds.push('site_type = ?')
         args.push(filter.siteType)
@@ -82,7 +79,7 @@ function buildBookmarkFilter(filter?: BookmarkListFilter): {
             args.push(like, esc, like, esc, like, esc)
         }
     }
-    return { where: conds.length ? `WHERE ${conds.join(' AND ')}` : '', args, joined, wantInvalid }
+    return { where: conds.length ? `WHERE ${conds.join(' AND ')}` : '', args, joined }
 }
 
 export const bookmarksMethods = {
@@ -325,7 +322,7 @@ export const bookmarksMethods = {
     },
 
     /**
-     * D246：「失效 / 疑似」按目录取数时与检测同为子树。普通列表仍是直属。
+     * D246：「失效」按目录取数时与检测同为子树。普通列表仍是直属。
      * 收口在列表与计数入口，避免路由各自展开。
      */
     invalidListFilter(this: Store, filter?: BookmarkListFilter): BookmarkListFilter | undefined {
@@ -336,7 +333,7 @@ export const bookmarksMethods = {
     },
 
     listBookmarks(this: Store, filter?: BookmarkListFilter): BookmarkRow[] {
-        const { where, args, joined, wantInvalid } = buildBookmarkFilter(this.invalidListFilter(filter))
+        const { where, args, joined } = buildBookmarkFilter(this.invalidListFilter(filter))
         const limit = filter?.limit ?? 1000
         // 追加 id 保证分页稳定排序（同 added_at 时不错位）；A3-5：软归档书签不出现在常规列表
         const offset = filter?.offset ?? 0
@@ -352,7 +349,7 @@ export const bookmarksMethods = {
         const rankOrder = ordered ? 'ranks.pos IS NULL, ranks.pos, ' : ''
         const pinOrder = filter?.recent ? '' : joined ? 'b.pinned DESC, ' : 'pinned DESC, '
         const sql = joined
-            ? `SELECT b.* FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${rankJoin} ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE} ORDER BY ${rankOrder}${wantInvalid ? "(b.status = 'dead') DESC, " : ''}${pinOrder}b.added_at DESC, b.id${page}`
+            ? `SELECT b.* FROM bookmarks b ${rankJoin} ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE} ORDER BY ${rankOrder}${pinOrder}b.added_at DESC, b.id${page}`
             : `SELECT b.* FROM bookmarks b ${rankJoin} ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL ORDER BY ${rankOrder}${pinOrder}added_at DESC, id${page}`
         return this.db.prepare(prefix + sql).all(...args) as unknown as BookmarkRow[]
     },
@@ -361,7 +358,7 @@ export const bookmarksMethods = {
     countBookmarksPage(this: Store, filter?: BookmarkListFilter): number {
         const { where, args, joined } = buildBookmarkFilter(this.invalidListFilter(filter))
         const sql = joined
-            ? `SELECT COUNT(*) AS n FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE}`
+            ? `SELECT COUNT(*) AS n FROM bookmarks b ${where ? where + ' AND' : 'WHERE'} ${INVALID_BASE_WHERE}`
             : `SELECT COUNT(*) AS n FROM bookmarks ${where ? where + ' AND' : 'WHERE'} archived_into IS NULL AND materialized_at IS NULL`
         const row = this.db.prepare(sql).get(...args) as { n: number }
         return Number(row.n)
@@ -465,6 +462,7 @@ export const bookmarksMethods = {
                 const marks = doomedFolders.map(() => '?').join(',')
                 this.db.prepare(`DELETE FROM folders WHERE id IN (${marks})`).run(...doomedFolders.map(f => f.id))
             }
+            this.clearBrowserOrder()
             this.db.exec('RELEASE mf_reset')
             return report
         } catch (err) {
@@ -500,12 +498,12 @@ export const bookmarksMethods = {
         const folderCond = ids ? ` AND b.folder_id IN (${ids.map(() => '?').join(',')})` : ''
         const row = this.db
             .prepare(
-                `SELECT SUM(${INVALID_DEAD_COND}) AS dead, SUM(${INVALID_SUSPECT_COND}) AS suspect
-         FROM bookmarks b LEFT JOIN content_cache cc ON cc.bookmark_id = b.id
+                `SELECT SUM(${INVALID_DEAD_COND}) AS dead
+         FROM bookmarks b
          WHERE ${INVALID_BASE_WHERE}${folderCond}`,
             )
-            .get(...(ids ?? [])) as { dead: number | null; suspect: number | null }
-        return { dead: row.dead ?? 0, suspect: row.suspect ?? 0 }
+            .get(...(ids ?? [])) as { dead: number | null }
+        return { dead: row.dead ?? 0, suspect: 0 }
     },
 
     /** D246：当前范围内是否已有书签被检测过（含隐私拦截写下的 last_checked_at） */
@@ -548,10 +546,10 @@ export const bookmarksMethods = {
     countBookmarks(this: Store): { total: number; dead: number; suspect: number } {
         const row = this.db
             .prepare(
-                "SELECT COUNT(*) as total, SUM(status='dead') as dead, SUM(status='suspect') as suspect FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL",
+                "SELECT COUNT(*) as total, SUM(status='dead') as dead FROM bookmarks WHERE archived_into IS NULL AND materialized_at IS NULL",
             )
-            .get() as { total: number; dead: number | null; suspect: number | null }
-        return { total: row.total, dead: row.dead ?? 0, suspect: row.suspect ?? 0 }
+            .get() as { total: number; dead: number | null }
+        return { total: row.total, dead: row.dead ?? 0, suspect: 0 }
     },
 
     /** D73 迁移回灌：目录按导出原样直插（保留原 id；已存在跳过）。
@@ -844,5 +842,72 @@ export const bookmarksMethods = {
             )
             .all(limit) as Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null }>
         return { basis: 'recent', items: rows.map(r => ({ ...r, clicks: 0 })) }
+    },
+
+    getSiteFavicon(this: Store, host: string) {
+        return this.db
+            .prepare(
+                `SELECT host, favicon_url, fail_reason, fetched_at, next_attempt_at
+                 FROM site_favicon WHERE host = ?`,
+            )
+            .get(host.toLowerCase()) as
+            | {
+                  host: string
+                  favicon_url: string | null
+                  fail_reason: string | null
+                  fetched_at: string | null
+                  next_attempt_at: string | null
+              }
+            | undefined
+    },
+
+    upsertSiteFavicon(
+        this: Store,
+        input: {
+            host: string
+            faviconUrl?: string | null
+            failReason?: string | null
+            nextAttemptAt?: string | null
+        },
+    ): void {
+        const ts = now()
+        this.db
+            .prepare(
+                `INSERT INTO site_favicon (host, favicon_url, fail_reason, fetched_at, next_attempt_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(host) DO UPDATE SET
+                   favicon_url = excluded.favicon_url,
+                   fail_reason = excluded.fail_reason,
+                   fetched_at = excluded.fetched_at,
+                   next_attempt_at = excluded.next_attempt_at`,
+            )
+            .run(
+                input.host.toLowerCase(),
+                input.faviconUrl ?? null,
+                input.failReason ?? null,
+                ts,
+                input.nextAttemptAt ?? null,
+            )
+    },
+
+    listFaviconBookmarks(this: Store) {
+        return this.db
+            .prepare(
+                `SELECT id, url_canonical, url_raw, favicon_url, is_private
+                 FROM bookmarks
+                 WHERE archived_into IS NULL AND materialized_at IS NULL`,
+            )
+            .all() as Array<{
+            id: string
+            url_canonical: string
+            url_raw: string
+            favicon_url: string | null
+            is_private: number
+        }>
+    },
+
+    /** 图标回填不递增修订、不写变更日志，避免装饰更新触发同步风暴 */
+    setBookmarkFavicon(this: Store, id: string, faviconUrl: string): void {
+        this.db.prepare('UPDATE bookmarks SET favicon_url = ? WHERE id = ?').run(faviconUrl, id)
     },
 }

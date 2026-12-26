@@ -69,7 +69,7 @@ function Welcome() {
                     <div className="text-4xl">
                         <Icon name="bookmark" size={38} />
                     </div>
-                    <h2 className="mt-3 text-xl font-bold leading-8">欢迎使用 my-favorites</h2>
+                    <h2 className="mt-3 text-xl font-bold leading-8">欢迎使用藏舟</h2>
                     <p className="mt-2 text-sm leading-7 text-neutral-500">
                         {connected === true
                             ? '已连接服务，正在打开管理台完成首次导入。'

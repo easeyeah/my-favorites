@@ -2,17 +2,14 @@
  * D92 目录整理任务 · ?mock 演示桩
  *
  * 与服务端同契约（创建受理 / 快照 / 任务明细 / 目录与资料分类变化 / 停止 / 继续 / 撤销 / 门铃，
- * 以及整理预览的待评估态：预览树 / 节点明细 / 抽检 / 就绪度 / 评估 / 应用 / 放弃），
+ * 以及所选重新归类的待确认态：建议清单 / 改去向 / 应用 / 放弃），
  * 用定时器模拟「规划 → 分批提交 → 汇总」的真实推进：每个批次真正移动书签、建目录、转资料，
  * 不是只播一段永远成功的动画。停止只在批次边界生效（已提交的保留）；撤销恢复书签、资料保留；
- * 预览任务规划后停在 review（零变更），应用 = 按评估结论快进既有提交。
+ * 所选重新归类规划后停在 review（零变更），应用 = 按建议快进既有提交。
  *
  * 不反向依赖 mock.ts（避免循环引用）——数据与 ID 生成经 env 注入。
  */
 import type {
-    OrganizePreviewItem,
-    OrganizePreviewNode,
-    OrganizePreviewTree,
     OrganizeTask,
     OrganizeTaskCategory,
     OrganizeTaskFolder,
@@ -101,6 +98,11 @@ interface MockTask extends OrganizeTask {
     verdictWrong: number
     rejectedKeys: Set<string>
     renames: Map<string, string>
+    events: Array<{ seq: number; phase: string; message: string; bookmark_id: string | null; created_at: string }>
+}
+
+const pushEvent = (t: MockTask, phase: string, message: string, at: string): void => {
+    t.events.push({ seq: t.events.length + 1, phase, message, bookmark_id: null, created_at: at })
 }
 
 const PAGE = 10
@@ -683,235 +685,6 @@ function reviewContext(
     return { rejected, below, merged, inflow, applicable, pool, counts }
 }
 
-function previewRow(
-    t: MockTask,
-    db: MockTaskDb,
-    it: MockItem,
-    action: OrganizePreviewItem['action'],
-    toPath: string | null,
-    ctx: ReturnType<typeof reviewContext>,
-): OrganizePreviewItem {
-    const b = db.bookmarks.find(x => x.id === it.bookmark_id)
-    const e = effective(t, it, db, ctx)
-    return {
-        itemId: it.id,
-        bookmarkId: it.bookmark_id,
-        title: b?.title ?? it.title ?? '',
-        host: hostOfUrl(b?.url_canonical ?? ''),
-        favicon_url: null,
-        action,
-        fromPath: b ? pathOf(db, b.folder_id, '') : null,
-        toPath,
-        reason: e.reason ?? it.plan?.reason ?? it.reason,
-        verdict: it.verdict ?? null,
-        stale: mockStale(t, it, db),
-    }
-}
-
-function mockPreviewTree(t: MockTask, env: MockTaskEnv): OrganizePreviewTree & { task: OrganizeTask } {
-    const db = env.db()
-    const ctx = reviewContext(t, db)
-    const counts = new Map<string, number>()
-    for (const b of db.bookmarks) {
-        if (b.materialized || b.status === 'archived') continue
-        counts.set(b.folder_id, (counts.get(b.folder_id) ?? 0) + 1)
-    }
-    const nodeName = (key: string): string => t.renames.get(key) ?? t.nodes.find(n => n.key === key)?.name ?? key
-    const inflowFolder = new Map<string, number>()
-    for (const [key, c] of ctx.inflow) {
-        const resolved = t.nodes.find(n => n.key === key)?.reuseId ?? ctx.merged.get(key)
-        if (resolved) inflowFolder.set(resolved, (inflowFolder.get(resolved) ?? 0) + c)
-    }
-    const outFolder = new Map<string, number>()
-    for (const it of t.items) {
-        if (it.decision !== 'remaining') continue
-        if (!it.plan || (it.plan.decision !== 'move' && it.plan.decision !== 'convert')) continue
-        if (!effective(t, it, db, ctx).execute) continue
-        const b = db.bookmarks.find(x => x.id === it.bookmark_id)
-        if (b) outFolder.set(b.folder_id, (outFolder.get(b.folder_id) ?? 0) + 1)
-    }
-    const entities = new Map<string, OrganizePreviewNode>()
-    const folderNode = (id: string): OrganizePreviewNode => {
-        const hit = entities.get(`f:${id}`)
-        if (hit) return hit
-        const row = db.folders.find(f => f.id === id)
-        const pIn = inflowFolder.get(id) ?? 0
-        const pOut = outFolder.get(id) ?? 0
-        const node: OrganizePreviewNode = {
-            key: `f:${id}`,
-            kind: 'folder',
-            name: row?.name ?? '',
-            path: pathOf(db, id, ''),
-            outside: t.scope === 'folder' && id !== t.folder_id && !t.sourceIds.includes(id),
-            rejected: false,
-            belowThreshold: false,
-            now: counts.get(id) ?? 0,
-            after: (counts.get(id) ?? 0) - pOut + pIn,
-            plannedIn: pIn,
-            plannedOut: pOut,
-            children: [],
-            ...(t.nodes.find(n => n.reuseId === id) ? { planKey: t.nodes.find(n => n.reuseId === id)!.key } : {}),
-        }
-        entities.set(`f:${id}`, node)
-        return node
-    }
-    const newNode = (key: string): OrganizePreviewNode => {
-        const hit = entities.get(`n:${key}`)
-        if (hit) return hit
-        const n = t.nodes.find(x => x.key === key)!
-        const pIn = ctx.inflow.get(key) ?? 0
-        const rejected = ctx.rejected.has(key)
-        const below = ctx.below.has(key)
-        const node: OrganizePreviewNode = {
-            key: `n:${key}`,
-            kind: 'new',
-            name: nodeName(key),
-            path: newMockPath(t, db, key),
-            outside: outsideOf(t, n),
-            rejected,
-            belowThreshold: below,
-            now: 0,
-            after: rejected || below ? 0 : pIn,
-            plannedIn: pIn,
-            plannedOut: 0,
-            children: [],
-        }
-        entities.set(`n:${key}`, node)
-        return node
-    }
-    // 现有目录树：目录范围 = 来源子树；整库 = 全部普通目录（收纳盒与「私人收藏」不参与）
-    const inTree = new Set<string>()
-    if (t.scope === 'folder') {
-        inTree.add(t.folder_id)
-        let grew = true
-        while (grew) {
-            grew = false
-            for (const f of db.folders) {
-                if (f.parent_id && inTree.has(f.parent_id) && !inTree.has(f.id)) {
-                    inTree.add(f.id)
-                    grew = true
-                }
-            }
-        }
-    } else {
-        const excluded = new Set<string>()
-        for (const f of db.folders)
-            if (f.is_system_inbox === 1 || f.name === '私人收藏') {
-                excluded.add(f.id)
-                let grew = true
-                while (grew) {
-                    grew = false
-                    for (const g of db.folders) {
-                        if (g.parent_id && (excluded.has(g.parent_id) || g.parent_id === f.id) && !excluded.has(g.id)) {
-                            excluded.add(g.id)
-                            grew = true
-                        }
-                    }
-                }
-            }
-        for (const f of db.folders) if (!excluded.has(f.id)) inTree.add(f.id)
-    }
-    const assemble = (folderId: string): OrganizePreviewNode => {
-        const node = folderNode(folderId)
-        const childFolders = db.folders.filter(f => f.parent_id === folderId && inTree.has(f.id)).map(f => `f:${f.id}`)
-        const childNews = t.nodes
-            .filter(n => {
-                if (!n.parentKey) {
-                    // 一级新建：目录范围 inside 挂来源根；整库 under 挂指定现有目录（由 reuseId 挂接）
-                    return t.scope === 'folder' && n.placement !== 'top' && !n.reuseId && !ctx.merged.has(n.key)
-                }
-                const parent = t.nodes.find(x => x.key === n.parentKey)
-                return parent?.reuseId === folderId && !ctx.merged.has(n.key)
-            })
-            .map(n => `n:${n.key}`)
-        node.children = [...childFolders.map(assemble), ...childNews.map(newNode)]
-        return node
-    }
-    const tree: OrganizePreviewNode[] =
-        t.scope === 'folder'
-            ? [assemble(t.folder_id)]
-            : db.folders.filter(f => !f.parent_id && inTree.has(f.id)).map(f => assemble(f.id))
-    // 整库范围：一级新建全部挂顶级（演示桩的规划不产生 under）；「目录外」组（目录范围）
-    const outside: OrganizePreviewNode[] = []
-    for (const n of t.nodes) {
-        if (n.parentKey || n.reuseId || ctx.merged.has(n.key)) continue
-        if (t.scope === 'library' || t.scope === 'selection') {
-            tree.push(newNode(n.key))
-            continue
-        }
-        if (n.placement === 'top') outside.push(newNode(n.key))
-    }
-    // 复用节点未在树上的（目录范围落在来源之外）：进「目录外」组
-    if (t.scope === 'folder') {
-        for (const n of t.nodes) {
-            if (!n.reuseId || n.parentKey || t.sourceIds.includes(n.reuseId) || entities.get(`f:${n.reuseId}`)) continue
-            outside.push(folderNode(n.reuseId))
-        }
-    }
-    const converts = new Map<string, number>()
-    for (const it of t.items) {
-        if (it.decision !== 'remaining' || it.plan?.decision !== 'convert') continue
-        if (!effective(t, it, db, ctx).execute || !it.plan.category) continue
-        converts.set(it.plan.category, (converts.get(it.plan.category) ?? 0) + 1)
-    }
-    const convertTotal = [...converts.values()].reduce((a, b) => a + b, 0)
-    const materials: OrganizePreviewNode = {
-        key: 'materials',
-        kind: 'materials',
-        name: '资料库',
-        path: '资料',
-        outside: false,
-        rejected: false,
-        belowThreshold: false,
-        now: 0,
-        after: convertTotal,
-        plannedIn: convertTotal,
-        plannedOut: 0,
-        children: [...converts.entries()].map(([p, c]) => ({
-            key: `c:${p}`,
-            kind: 'category' as const,
-            name: p.split('/').pop() ?? p,
-            path: p.split('/').join(' / '),
-            outside: false,
-            rejected: false,
-            belowThreshold: false,
-            now: 0,
-            after: c,
-            plannedIn: c,
-            plannedOut: 0,
-            children: [],
-        })),
-    }
-    let newFolders = 0
-    let reusedFolders = 0
-    for (const n of t.nodes) {
-        if (n.reuseId) {
-            if (!ctx.rejected.has(n.key)) reusedFolders += 1
-            continue
-        }
-        if (ctx.merged.has(n.key)) {
-            reusedFolders += 1
-            continue
-        }
-        if (!ctx.rejected.has(n.key) && !ctx.below.has(n.key)) newFolders += 1
-    }
-    return {
-        task: view(t),
-        summary: {
-            move: ctx.counts.move,
-            convert: ctx.counts.convert,
-            keep: ctx.counts.keep,
-            newFolders,
-            reusedFolders,
-        },
-        verdict: { ok: t.verdictOk, wrong: t.verdictWrong, pool: ctx.pool },
-        skipConverts: t.skipConvert,
-        tree,
-        outside,
-        materials,
-    }
-}
-
 function newMockPath(t: MockTask, db: MockTaskDb, key: string): string {
     const n = t.nodes.find(x => x.key === key)
     if (!n) return key
@@ -925,38 +698,6 @@ function recountVerdicts(t: MockTask): void {
     t.verdictOk = t.items.filter(x => x.verdict === 1).length
     t.verdictWrong = t.items.filter(x => x.verdict === 0).length
     touch(t)
-}
-
-/** 抽检确定性：固定种子 + 条目 id 的 FNV 散列做全序（与服务端同算法） */
-function mockSampleKey(seed: number, itemId: string): number {
-    let h = (0x811c9dc5 ^ seed) >>> 0
-    for (let i = 0; i < itemId.length; i++) {
-        h ^= itemId.charCodeAt(i)
-        h = Math.imul(h, 0x01000193) >>> 0
-    }
-    return h >>> 0
-}
-
-function mockSample(t: MockTask, env: MockTaskEnv, limit: number): { items: OrganizePreviewItem[]; pool: number } {
-    const db = env.db()
-    const ctx = reviewContext(t, db)
-    const pool: Array<{ it: MockItem; k: number }> = []
-    for (const it of t.items) {
-        if (it.decision !== 'remaining' || it.verdict !== null) continue
-        if (!it.plan || (it.plan.decision !== 'move' && it.plan.decision !== 'convert')) continue
-        if (!effective(t, it, db, ctx).execute) continue
-        if (mockStale(t, it, db)) continue
-        pool.push({ it, k: mockSampleKey(t.sampleSeed, it.id) })
-    }
-    pool.sort((a, b) => a.k - b.k || (a.it.id < b.it.id ? -1 : 1))
-    const items = pool
-        .slice(0, Math.max(1, limit))
-        .map(({ it }) =>
-            it.plan!.decision === 'convert'
-                ? previewRow(t, db, it, 'convert', `资料 / ${(it.plan!.category ?? '').split('/').join(' / ')}`, ctx)
-                : previewRow(t, db, it, 'out', newMockPath(t, db, it.plan!.key ?? ''), ctx),
-        )
-    return { items, pool: pool.length }
 }
 
 // ---------- 路由 ----------
@@ -1164,8 +905,8 @@ export function mockOrganizeTask(
         }
         const keptNodes = nodes.filter(n => alive.has(n.key))
         const existingCats = new Set(db.materials.map(m => m.category).filter(Boolean) as string[])
-        // 整理预览：同范围已有待评估预览被新预览取代（§3.9，与服务端同口径）
-        const preview = body.preview === true
+        // 所选重新归类一律先规划再确认；目录 / 整库规划完成后直接提交
+        const preview = selection
         if (preview) {
             for (const pt of tasks.values()) {
                 if (pt.status === 'review' && pt.scope === scope && pt.folder_id === (root?.id ?? '')) {
@@ -1192,7 +933,9 @@ export function mockOrganizeTask(
             excluded_inbox: excludedInbox,
             status: 'running',
             phase: 'plan',
-            phase_note: `${unrooted ? '正在归纳内容主题' : '正在归纳内容主题'} · 0 / ${items.length}`,
+            phase_note: '正在读取完整目录树',
+            vision: { folderCount: db.folders.length, listedTitles: items.length, truncatedFolders: 0 },
+            structure: { emptyPending: [] },
             mode: 'ai',
             total: items.length + protectedCount,
             checked: 0,
@@ -1242,7 +985,9 @@ export function mockOrganizeTask(
             verdictWrong: 0,
             rejectedKeys: new Set<string>(),
             renames: new Map<string, string>(),
+            events: [],
         }
+        pushEvent(task, 'observe', `已读取 ${db.folders.length} 个目录、${items.length} 条可整理标题`, ts)
         tasks.set(task.id, task)
         // 规划阶段：逐批「归纳」（演示态只推进计数，结论已在上面落定）→ 提交阶段；
         // 预览任务规划完成停在待评估（零变更，§6.6 与服务端同分流）
@@ -1251,19 +996,11 @@ export function mockOrganizeTask(
             if (x.status === 'stopping') return finish(x, env)
             planned = Math.min(x.items.length, planned + 6)
             x.planned = planned
-            x.phase_note = `${library ? '正在归纳全库内容主题' : '正在归纳内容主题'} · ${planned} / ${x.items.length}`
+                x.phase_note = `${library ? '正在归纳全库内容主题' : '正在归纳内容主题'} · ${planned} / ${x.items.length}`
+                pushEvent(x, 'plan', x.phase_note, env.now())
             touch(x)
             if (planned < x.items.length) schedule(x, planStep, 420)
-            else if (
-                x.preview &&
-                (x.scope === 'selection' ||
-                    x.items.some(
-                        it =>
-                            it.decision === 'remaining' &&
-                            it.plan &&
-                            (it.plan.decision === 'move' || it.plan.decision === 'convert'),
-                    ))
-            ) {
+            else if (x.preview && x.scope === 'selection') {
                 x.status = 'review'
                 x.phase = 'done'
                 x.phase_note = null
@@ -1293,6 +1030,13 @@ export function mockOrganizeTask(
     if (!t) return undefined
 
     if (method === 'GET' && seg.length === 3) return { task: view(t) }
+    if (method === 'GET' && seg[3] === 'events') {
+        const after = Math.max(0, Number(ctx.query.get('after')) || 0)
+        return { events: t.events.filter(e => e.seq > after), total: t.events.length }
+    }
+    if (method === 'POST' && seg[3] === 'empty-folders' && seg[4] === 'confirm') {
+        return { deleted: 0, task: view(t) }
+    }
 
     if (method === 'GET' && seg[3] === 'reclassify') {
         if (t.scope !== 'selection') return { error: 'reclassify_scope_required', hint: '只有重新归类任务提供逐条建议' }
@@ -1371,197 +1115,10 @@ export function mockOrganizeTask(
         return { task: view(t) }
     }
 
-    // ---------- 整理预览（待评估；节点 key 走 query 参数，与服务端同口径） ----------
-    if (method === 'GET' && seg[3] === 'preview' && seg.length === 4) {
-        if (t.status !== 'review' || !t.preview) return { error: 'task_not_in_review' }
-        return mockPreviewTree(t, env)
-    }
-    if (method === 'GET' && seg[3] === 'preview' && seg[4] === 'items') {
-        if (t.status !== 'review') return { error: 'task_not_in_review' }
-        const node = ctx.query.get('node') ?? ''
-        const view = (ctx.query.get('view') ?? 'in') as 'in' | 'keep' | 'out'
-        const db = env.db()
-        const rc = reviewContext(t, db)
-        let rows: OrganizePreviewItem[] = []
-        if (node === 'materials' || node.startsWith('c:')) {
-            const category = node.startsWith('c:') ? node.slice(2) : null
-            const converts = t.items.filter(
-                (it): it is MockItem & { plan: Plan & { decision: 'convert' } } =>
-                    it.decision === 'remaining' &&
-                    it.plan?.decision === 'convert' &&
-                    (category === null || it.plan.category === category),
-            )
-            rows = converts
-                .filter(it => effective(t, it, db, rc).execute)
-                .map(it =>
-                    previewRow(t, db, it, 'convert', `资料 / ${(it.plan.category ?? '').split('/').join(' / ')}`, rc),
-                )
-        } else if (node.startsWith('n:')) {
-            const key = node.slice(2)
-            if (!t.nodes.some(n => n.key === key)) return { error: 'preview_node_not_found' }
-            const dropped = rc.rejected.has(key) || rc.below.has(key)
-            if (view === 'in' && !dropped) {
-                const moves = t.items.filter(
-                    (it): it is MockItem & { plan: Plan & { decision: 'move'; key: string } } =>
-                        it.decision === 'remaining' && it.plan?.decision === 'move' && it.plan.key === key,
-                )
-                rows = moves
-                    .filter(it => effective(t, it, db, rc).execute)
-                    .map(it => previewRow(t, db, it, 'in', newMockPath(t, db, key), rc))
-            } else if (view === 'keep' && dropped) {
-                const moves = t.items.filter(
-                    (it): it is MockItem & { plan: Plan & { decision: 'move'; key: string } } =>
-                        it.decision === 'remaining' && it.plan?.decision === 'move' && it.plan.key === key,
-                )
-                rows = moves.map(it => previewRow(t, db, it, 'keep', null, rc))
-            }
-        } else if (node.startsWith('f:')) {
-            const folderId = node.slice(2)
-            const keysHere = new Set(
-                t.nodes.filter(n => n.reuseId === folderId || rc.merged.get(n.key) === folderId).map(n => n.key),
-            )
-            const currentIn = (bid: string): boolean => db.bookmarks.find(x => x.id === bid)?.folder_id === folderId
-            if (view === 'in') {
-                const moves = t.items.filter(
-                    (it): it is MockItem & { plan: Plan & { decision: 'move'; key: string } } =>
-                        it.decision === 'remaining' &&
-                        it.plan?.decision === 'move' &&
-                        it.plan.key !== null &&
-                        keysHere.has(it.plan.key),
-                )
-                rows = moves
-                    .filter(it => effective(t, it, db, rc).execute)
-                    .map(it => previewRow(t, db, it, 'in', pathOf(db, folderId, ''), rc))
-            } else if (view === 'out') {
-                const actions = t.items.filter(it => {
-                    if (it.decision !== 'remaining' || !it.plan) return false
-                    if (!effective(t, it, db, rc).execute) return false
-                    if (!currentIn(it.bookmark_id)) return false
-                    if (it.plan.decision === 'convert') return true
-                    if (it.plan.decision !== 'move') return false
-                    const resolved =
-                        t.nodes.find(n => n.key === it.plan?.key)?.reuseId ?? rc.merged.get(it.plan.key ?? '')
-                    return resolved !== folderId
-                })
-                rows = actions.map(it =>
-                    it.plan!.decision === 'convert'
-                        ? previewRow(
-                              t,
-                              db,
-                              it,
-                              'convert',
-                              `资料 / ${(it.plan!.category ?? '').split('/').join(' / ')}`,
-                              rc,
-                          )
-                        : previewRow(t, db, it, 'out', newMockPath(t, db, it.plan!.key ?? ''), rc),
-                )
-            } else {
-                const outIds = new Set(
-                    t.items
-                        .filter(
-                            it =>
-                                it.decision === 'remaining' &&
-                                it.plan &&
-                                effective(t, it, db, rc).execute &&
-                                currentIn(it.bookmark_id),
-                        )
-                        .map(it => it.bookmark_id),
-                )
-                rows = db.bookmarks
-                    .filter(
-                        b =>
-                            b.folder_id === folderId && !b.materialized && b.status !== 'archived' && !outIds.has(b.id),
-                    )
-                    .map(b => {
-                        const it = t.items.find(x => x.bookmark_id === b.id)
-                        return it
-                            ? previewRow(t, db, it, 'keep', null, rc)
-                            : {
-                                  itemId: null,
-                                  bookmarkId: b.id,
-                                  title: b.title,
-                                  host: hostOfUrl(b.url_canonical),
-                                  favicon_url: null,
-                                  action: 'keep' as const,
-                                  fromPath: null,
-                                  toPath: null,
-                                  reason: null,
-                                  verdict: null,
-                                  stale: null,
-                              }
-                    })
-            }
-        } else {
-            return { error: 'preview_node_not_found' }
-        }
-        return { items: rows.slice(offset, offset + limit), total: rows.length }
-    }
-    if (method === 'GET' && seg[3] === 'preview' && seg[4] === 'sample') {
-        if (t.status !== 'review') return { error: 'task_not_in_review' }
-        return mockSample(t, env, limit)
-    }
-    if (method === 'GET' && seg[3] === 'readiness') {
-        if (t.status !== 'review') return { error: 'task_not_in_review' }
-        const db = env.db()
-        const ctx = reviewContext(t, db)
-        const byReason = new Map<string, number>()
-        for (const it of t.items) {
-            const s = mockStale(t, it, db)
-            if (s) byReason.set(s, (byReason.get(s) ?? 0) + 1)
-        }
-        return {
-            applicable: ctx.applicable,
-            stale: [...byReason.entries()]
-                .map(([reason, count]) => ({ reason, count }))
-                .sort((a, b) => b.count - a.count),
-            rootMissing: t.scope === 'folder' && !db.folders.some(f => f.id === t.folder_id),
-        }
-    }
-    if (method === 'PUT' && seg[3] === 'items' && seg[5] === 'verdict') {
-        if (t.status !== 'review') return { error: 'task_not_in_review' }
-        const it = t.items.find(x => x.id === seg[4])
-        if (!it) return { error: 'item_not_found' }
-        if (it.plan?.decision !== 'move' && it.plan?.decision !== 'convert') return { error: 'not_action_item' }
-        const raw = (ctx.body as { verdict?: string | null } | undefined)?.verdict ?? null
-        it.verdict = raw === 'ok' ? 1 : raw === 'wrong' ? 0 : null
-        recountVerdicts(t)
-        return { task: view(t) }
-    }
-    if (method === 'PATCH' && seg[3] === 'preview' && seg[4] === 'node') {
-        if (t.status !== 'review') return { error: 'task_not_in_review' }
-        const rawKey = ctx.query.get('node') ?? ''
-        // D115：与服务端 patchPreviewNode 同口径——预览树 key（n: 前缀）与计划 key 都接受
-        const key = rawKey.startsWith('n:') ? rawKey.slice(2) : rawKey
-        const node = t.nodes.find(n => n.key === key)
-        if (!node) return { error: 'preview_node_not_found' }
-        const body = (ctx.body ?? {}) as { name?: string; rejected?: boolean }
-        if (body.name !== undefined) {
-            if (node.reuseId) return { error: 'rename_only_new' }
-            const name = String(body.name).replace(/[/\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 64)
-            if (!name) return { error: 'invalid_name' }
-            t.renames.set(key, name)
-            node.name = name
-        }
-        if (body.rejected !== undefined) {
-            const seed = new Set(t.rejectedKeys)
-            if (body.rejected) seed.add(key)
-            else seed.delete(key)
-            t.rejectedKeys = seed
-        }
-        touch(t)
-        return { task: view(t) }
-    }
-    if (method === 'PATCH' && seg[3] === 'review') {
-        if (t.status !== 'review') return { error: 'task_not_in_review' }
-        t.skipConvert = (ctx.body as { skipConverts?: boolean } | undefined)?.skipConverts === true
-        touch(t)
-        return { task: view(t) }
-    }
     if (method === 'POST' && seg[3] === 'apply') {
-        if (t.status !== 'review' || !t.preview) return { error: 'task_not_in_review' }
+        if (t.status !== 'review' || !t.preview || t.scope !== 'selection') return { error: 'task_not_in_review' }
         if ([...tasks.values()].some(ACTIVE)) return { error: 'organize_task_active' }
         const db = env.db()
-        if (t.scope === 'folder' && !db.folders.some(f => f.id === t.folder_id)) return { error: 'root_folder_missing' }
         // 应用前改写：被否决条目的方案清掉（提交阶段按 keep 收尾），可应用的照方案快进既有提交
         const ctx = reviewContext(t, db)
         let applicable = 0
@@ -1589,7 +1146,7 @@ export function mockOrganizeTask(
         return { task: view(t) }
     }
     if (method === 'POST' && seg[3] === 'discard') {
-        if (t.status !== 'review') return { error: 'task_not_in_review' }
+        if (t.status !== 'review' || t.scope !== 'selection') return { error: 'task_not_in_review' }
         t.status = 'discarded'
         t.error = 'preview_discarded'
         t.finished_at = env.now()

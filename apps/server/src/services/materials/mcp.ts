@@ -18,13 +18,23 @@
  *  - folders_list / bookmarks_recent / library_status  目录、最近书签、同步状态（D237）
  *  - bookmarks_list / folders_create|update|move / bookmarks_update|move
  *    / bookmarks_remove / folders_remove  原生收藏夹工具面（D240；删除只出待确认清单）
+ *  - deletes_pending / deletes_confirm / deletes_dismiss  对话确认后才真正删除（D250）
+ *  - bookmarks_convert / materials_export  显式转资料与资料 Markdown 导出（D251）
  */
 import type { Context } from 'hono'
-import { canonicalizeUrl, INBOX_FOLDER_TITLE, matchCategoryFolderGlobally } from '@mf/shared'
+import { PRODUCT_NAME, PRODUCT_NAME_EN, canonicalizeUrl, INBOX_FOLDER_TITLE, matchCategoryFolderGlobally } from '@mf/shared'
 import type { Store } from '../../db/store'
+import type { MaterialFilter } from '../../db/store/rows'
 import type { Pipeline } from '../pipeline'
 import { SERVER_VERSION } from '../../version'
 import { callLibraryTool, MCP_WRITE_TOOLS } from './mcp-library'
+import { buildMaterialMarkdown } from './materials'
+import { contentEligible, recordServerEvent, trackFeatureUsed } from '../analytics'
+
+/** 单次显式转资料上限：逐条可能补抓正文，避免一次调用拖垮 MCP 请求 */
+export const MCP_CONVERT_BATCH = 10
+/** 单次资料导出上限：Markdown 走 JSON 文本返回，控制单次应答体量 */
+export const MCP_EXPORT_BATCH = 20
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-03-26', '2025-06-18', '2025-11-25'])
 const FALLBACK_PROTOCOL_VERSION = '2025-11-25'
@@ -46,7 +56,7 @@ const TOOLS: ToolDef[] = [
     {
         name: 'materials_search',
         description:
-            '检索 my-favorites 资料库（AI 自动分类的收藏内容库）。按关键词（标题/URL/摘要/全文/标签）、内容类型（article/video/image）、AI 标签或 AI 分类路径过滤。返回标题、URL、摘要、标签、分类路径、识别信号等元数据——需要全文时用 materials_get。',
+            `检索 ${PRODUCT_NAME} 资料库（AI 自动分类的收藏内容库）。按关键词（标题/URL/摘要/全文/标签）、内容类型（article/video/image）、AI 标签或 AI 分类路径过滤。返回标题、URL、摘要、标签、分类路径、识别信号等元数据——需要全文时用 materials_get。`,
         inputSchema: {
             type: 'object',
             properties: {
@@ -82,6 +92,38 @@ const TOOLS: ToolDef[] = [
             type: 'object',
             properties: {
                 limit: { type: 'number', description: '返回条数上限（默认 10，最大 50）' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'bookmarks_convert',
+        description:
+            '把指定书签显式转入资料库（D251）。跳过内容判定，正文不足会补抓；失败返回原因。私密与隐私域拒绝。单次最多 10 条。转资料后书签去留跟随账号策略。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '单条书签 id' },
+                ids: { type: 'array', items: { type: 'string' }, description: '多条书签 id，最多 10 条' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'materials_export',
+        description:
+            '导出资料为 Markdown（D251）。可按资料 id / ids，或按关键词、类型、标签、分类筛选。返回与管理台同源的 Markdown 文本。单条导出始终可用；不带 id 的批量导出遵守知识库导出模块开关。单次最多 20 条，可用 offset 继续。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '单条资料 id' },
+                ids: { type: 'array', items: { type: 'string' }, description: '多条资料 id' },
+                q: { type: 'string', description: '关键词，可空' },
+                type: { type: 'string', enum: ['article', 'video', 'image'], description: '内容类型，可空' },
+                tag: { type: 'string', description: 'AI 标签精确匹配，可空' },
+                category: { type: 'string', description: 'AI 分类路径，可空' },
+                limit: { type: 'number', description: '返回条数上限（默认 20，最大 20）' },
+                offset: { type: 'number', description: '偏移，默认 0' },
             },
             additionalProperties: false,
         },
@@ -252,7 +294,7 @@ const TOOLS: ToolDef[] = [
     {
         name: 'bookmarks_remove',
         description:
-            '建议删除书签（D240）。不会立刻删除，只生成待确认清单；用户须在管理台「能力 → MCP」确认后才执行。',
+            '建议删除书签（D240/D250）。不会立刻删除，只生成待确认清单。须向用户列出将删除的书签，得到本轮明确确认后再调用 deletes_confirm。',
         inputSchema: {
             type: 'object',
             properties: {
@@ -265,12 +307,42 @@ const TOOLS: ToolDef[] = [
     {
         name: 'folders_remove',
         description:
-            '建议删除目录及其内容（D240）。不会立刻删除，只生成待确认清单；用户须在管理台确认。系统收纳盒不可删。',
+            '建议删除目录及其内容（D240/D250）。不会立刻删除，只生成待确认清单。须向用户列出该目录及其中书签，得到本轮明确确认后再调用 deletes_confirm。系统收纳盒不可删。',
         inputSchema: {
             type: 'object',
             properties: {
                 id: { type: 'string', description: '目录 id' },
                 folder: { type: 'string', description: '目录名（唯一解析）' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'deletes_pending',
+        description: '列出当前待确认的 MCP 删除建议（D250）。确认或取消前可先核对这些条目。',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    },
+    {
+        name: 'deletes_confirm',
+        description:
+            '确认并执行待确认删除（D250）。仅在用户于当前对话明确确认后调用。未得到确认时禁止调用。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '待确认删除项 id（bookmarks_remove / folders_remove 返回）' },
+                ids: { type: 'array', items: { type: 'string' }, description: '多条待确认删除项 id' },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: 'deletes_dismiss',
+        description: '取消待确认删除（D250）。清单去掉，书签和目录保持不变。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: '待确认删除项 id' },
+                ids: { type: 'array', items: { type: 'string' }, description: '多条待确认删除项 id' },
             },
             additionalProperties: false,
         },
@@ -365,6 +437,14 @@ async function callTool(
     if (name === 'materials_recent') {
         const rows = store.listMaterials({ limit: num(args.limit, 10, 50) })
         return { ok: true, payload: { counts: store.countMaterials(), materials: rows.map(slimRow) } }
+    }
+
+    if (name === 'bookmarks_convert') {
+        return convertBookmarks(store, pipeline, args)
+    }
+
+    if (name === 'materials_export') {
+        return exportMaterials(store, args)
     }
 
     // ---------- D143：书签库读写（AI 一等消费者从资料扩展到书签面） ----------
@@ -550,6 +630,128 @@ async function callTool(
     return { ok: false, message: `unknown tool: ${name}` }
 }
 
+function bookmarkIdsOf(args: Record<string, unknown>): string[] {
+    const ids: string[] = []
+    if (Array.isArray(args.ids)) {
+        for (const v of args.ids) if (typeof v === 'string' && v.trim()) ids.push(v.trim())
+    }
+    if (typeof args.id === 'string' && args.id.trim()) ids.push(args.id.trim())
+    return [...new Set(ids)]
+}
+
+async function convertBookmarks(
+    store: Store,
+    pipeline: Pipeline,
+    args: Record<string, unknown>,
+): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; message: string }> {
+    const ids = bookmarkIdsOf(args)
+    if (ids.length === 0) return { ok: false, message: 'bookmark_id_required' }
+    if (ids.length > MCP_CONVERT_BATCH) {
+        return { ok: false, message: `convert_batch_too_large: 单次最多 ${MCP_CONVERT_BATCH} 条` }
+    }
+    const items: Array<Record<string, unknown>> = []
+    let converted = 0
+    let already = 0
+    let failed = 0
+    for (const bookmarkId of ids) {
+        const result = await pipeline.convertExplicit(bookmarkId)
+        if (result.status === 'failed') {
+            failed += 1
+            items.push({ bookmark_id: bookmarkId, status: 'failed', reason: result.reason })
+            continue
+        }
+        const material = store.getActiveMaterialByBookmark(bookmarkId)
+        if (result.status === 'created') {
+            converted += 1
+            if (contentEligible(store, bookmarkId)) {
+                trackFeatureUsed(store, 'material_convert', 'manual')
+                recordServerEvent(
+                    store,
+                    'material_lifecycle',
+                    { action: 'convert', surface: 'api' },
+                    { requireContentPolicy: true },
+                )
+            }
+        } else {
+            already += 1
+        }
+        items.push({
+            bookmark_id: bookmarkId,
+            status: result.status,
+            type: result.type,
+            bookmark: result.bookmark,
+            material_id: material?.id ?? null,
+        })
+    }
+    return { ok: true, payload: { converted, already, failed, items } }
+}
+
+function exportFilename(title: string, id: string): string {
+    const cleaned = title.replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60)
+    return `${cleaned || `material-${id}`}.md`
+}
+
+function exportMaterials(
+    store: Store,
+    args: Record<string, unknown>,
+): { ok: true; payload: Record<string, unknown> } | { ok: false; message: string } {
+    const ids = bookmarkIdsOf(args)
+    const batch = ids.length > 0
+    if (!batch) {
+        const mods = (store.getPref('modules') as { kbexport?: boolean } | null) ?? null
+        if (mods?.kbexport === false) return { ok: false, message: 'module_disabled: kbexport' }
+    }
+    const limit =
+        typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.min(Math.max(Math.trunc(args.limit), 1), MCP_EXPORT_BATCH)
+            : MCP_EXPORT_BATCH
+    const offset =
+        typeof args.offset === 'number' && Number.isFinite(args.offset) ? Math.max(Math.trunc(args.offset), 0) : 0
+
+    let rows: Array<Record<string, unknown>> = []
+    let total = 0
+    if (ids.length > 0) {
+        if (ids.length > MCP_EXPORT_BATCH) {
+            return { ok: false, message: `export_batch_too_large: 单次最多 ${MCP_EXPORT_BATCH} 条` }
+        }
+        for (const id of ids) {
+            const m = store.getMaterial(id)
+            if (!m || m.is_private === 1) continue
+            rows.push(m)
+        }
+        total = rows.length
+    } else {
+        const filter: MaterialFilter = {
+            q: typeof args.q === 'string' && args.q.trim() ? args.q.trim() : undefined,
+            type:
+                typeof args.type === 'string' && ['article', 'video', 'image'].includes(args.type)
+                    ? args.type
+                    : undefined,
+            tag: typeof args.tag === 'string' && args.tag.trim() ? args.tag.trim() : undefined,
+            category: typeof args.category === 'string' && args.category.trim() ? args.category.trim() : undefined,
+            includePrivate: false,
+        }
+        total = store.countFilteredMaterials(filter)
+        rows = store.listMaterialsForExport(filter, limit, offset)
+    }
+    if (rows.length === 0) return { ok: false, message: 'nothing_to_export: 没有符合条件的资料可导出' }
+    const items = rows.map(m => ({
+        id: String(m.id),
+        title: String(m.title ?? ''),
+        filename: exportFilename(String(m.title ?? ''), String(m.id)),
+    }))
+    return {
+        ok: true,
+        payload: {
+            count: rows.length,
+            total,
+            offset: ids.length > 0 ? 0 : offset,
+            markdown: rows.map(m => buildMaterialMarkdown(m)).join('\n---\n'),
+            items,
+        },
+    }
+}
+
 function rpcResult(id: JsonRpcRequest['id'], result: Record<string, unknown>): Record<string, unknown> {
     return { jsonrpc: '2.0', id, result }
 }
@@ -578,9 +780,9 @@ export async function handleMcpRequest(store: Store, pipeline: Pipeline, c: Cont
             rpcResult(id, {
                 protocolVersion,
                 capabilities: { tools: { listChanged: false } },
-                serverInfo: { name: 'my-favorites', version: SERVER_VERSION },
+                serverInfo: { name: PRODUCT_NAME_EN, version: SERVER_VERSION },
                 instructions:
-                    'my-favorites 个人书签与资料库：先用 library_status 看同步是否开启、folders_list 看目录、bookmarks_list 看目录内书签；检索用 bookmarks_search/bookmarks_recent/bookmarks_get，收藏用 bookmarks_add；改、移、建目录用 bookmarks_update/bookmarks_move/folders_create/folders_update/folders_move；删除用 bookmarks_remove/folders_remove，须用户在管理台确认。内容型收藏在资料库，先 materials_search/materials_recent 定位，再 materials_get 读取全文。',
+                    `${PRODUCT_NAME} 个人书签与资料库：先用 library_status 看同步是否开启、folders_list 看目录、bookmarks_list 看目录内书签；检索用 bookmarks_search/bookmarks_recent/bookmarks_get，收藏用 bookmarks_add；改、移、建目录用 bookmarks_update/bookmarks_move/folders_create/folders_update/folders_move；把内容页转入资料库用 bookmarks_convert；删除先用 bookmarks_remove/folders_remove 生成待确认清单，向用户列出将删除的内容，得到本轮明确确认后再调用 deletes_confirm，用户拒绝则 deletes_dismiss。未得到用户本轮明确确认，禁止调用 deletes_confirm。内容型收藏在资料库，先 materials_search/materials_recent 定位，再 materials_get 读取全文；导出 Markdown 用 materials_export。`,
             }),
         )
     }

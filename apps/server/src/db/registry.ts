@@ -22,6 +22,29 @@ export const TOKEN_DEAD_RETENTION_DAYS = 30
 /** D237：专用 MCP 令牌标签。此类令牌不过期，且只能访问 /mcp。 */
 export const MCP_TOKEN_LABEL = 'mcp'
 
+/** 登录会话最长有效期，与历史 30 天口径一致。 */
+export const TOKEN_TTL_HOURS = 24 * 30
+
+/**
+ * 签发后几乎立刻不再使用的登录会话保护窗。
+ * 真实实例里遗弃会话的最后使用距签发不超过 3 秒；60 秒覆盖慢启动首屏。
+ */
+export const SESSION_ABANDONED_ACTIVE_MS = 60_000
+
+/** 遗弃会话宽限：新登录先完成首屏，过后再判定是否已被客户端丢弃。 */
+export const SESSION_ABANDONED_GRACE_MS = 15 * 60_000
+
+/** 登录会话闲置失效。过夜和周末短途保持登录；插件同步会刷新最近使用。 */
+export const SESSION_IDLE_DAYS = 7
+
+const CLIENT_ID_RE = /^[A-Za-z0-9._:-]{8,80}$/
+
+export function normalizeClientId(value: unknown): string | undefined {
+    if (typeof value !== 'string') return
+    const id = value.trim()
+    return CLIENT_ID_RE.test(id) ? id : undefined
+}
+
 export type UserRole = 'admin' | 'user'
 
 export interface UserRow {
@@ -217,26 +240,57 @@ export class Registry {
     // ---------- 令牌（DEV-05 语义不变，新增 user 归属） ----------
     /**
      * 签发令牌：原值只在返回时出现一次，库中仅存 SHA-256 摘要与随机非密 ID。
-     * ttlHours 默认 30 天；null = 不过期。
+     * ttlHours 默认 30 天；null = 不过期。带 clientId 时替换同一客户端的旧登录会话。
      */
-    createToken(userId: string, label: string, ttlHours: number | null = 24 * 30): { token: string; tokenId: string } {
+    createToken(
+        userId: string,
+        label: string,
+        ttlHours: number | null = TOKEN_TTL_HOURS,
+        clientId?: string | null,
+    ): { token: string; tokenId: string } {
         const token = randomBytes(32).toString('base64url')
         const tokenId = newId()
         const expiresAt = ttlHours !== null ? new Date(Date.now() + ttlHours * 3600_000).toISOString() : null
+        const boundClient = label === MCP_TOKEN_LABEL ? null : (normalizeClientId(clientId) ?? null)
+        if (boundClient) this.replaceClientSessions(userId, boundClient)
         this.db
             .prepare(
-                'INSERT INTO tokens (token, token_id, token_hash, label, user_id, created_at, expires_at) VALUES (?,?,?,?,?,?,?)',
+                'INSERT INTO tokens (token, token_id, token_hash, label, user_id, created_at, expires_at, client_id) VALUES (?,?,?,?,?,?,?,?)',
             )
-            .run(tokenId, tokenId, hashToken(token), label, userId, now(), expiresAt)
+            .run(tokenId, tokenId, hashToken(token), label, userId, now(), expiresAt, boundClient)
         return { token, tokenId }
     }
 
-    /** 校验令牌：摘要匹配 + 未撤销 + 未过期；命中时更新 last_used_at；返回归属用户 */
+    /** 同一客户端再次登录时收回旧登录会话，不影响其他设备和 MCP 令牌。 */
+    replaceClientSessions(userId: string, clientId: string): number {
+        return Number(
+            this.db
+                .prepare(
+                    `UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL
+                     AND IFNULL(label, '') != ?`,
+                )
+                .run(now(), userId, clientId, MCP_TOKEN_LABEL).changes,
+        )
+    }
+
+    /** 把尚未绑定的当前令牌记到这个客户端，便于下次登录替换。 */
+    bindClientId(tokenId: string, clientId: unknown): void {
+        const id = normalizeClientId(clientId)
+        if (!id) return
+        this.db
+            .prepare(
+                `UPDATE tokens SET client_id = ? WHERE token_id = ? AND client_id IS NULL AND revoked_at IS NULL
+                 AND IFNULL(label, '') != ?`,
+            )
+            .run(id, tokenId, MCP_TOKEN_LABEL)
+    }
+
+    /** 校验令牌：摘要匹配 + 未撤销 + 未过期 + 未闲置/遗弃；命中时更新 last_used_at；返回归属用户 */
     resolveToken(token: string): { tokenId: string; label: string | null; userId: string } | undefined {
         const digest = hashToken(token)
         const row = this.db
             .prepare(
-                `SELECT t.token_id, t.label, t.user_id, t.expires_at, t.revoked_at, u.disabled_at
+                `SELECT t.token_id, t.label, t.user_id, t.expires_at, t.revoked_at, t.created_at, t.last_used_at, u.disabled_at
          FROM tokens t LEFT JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
             )
             .get(digest) as
@@ -246,13 +300,58 @@ export class Registry {
                   user_id: string | null
                   expires_at: string | null
                   revoked_at: string | null
+                  created_at: string
+                  last_used_at: string | null
                   disabled_at: string | null
               }
             | undefined
         if (!row || row.revoked_at || row.disabled_at) return undefined
         if (row.expires_at && row.expires_at <= now()) return undefined
+        if (this.loginSessionIdle(row)) {
+            this.revokeTokenById(row.token_id)
+            return undefined
+        }
         this.db.prepare('UPDATE tokens SET last_used_at = ? WHERE token_id = ?').run(now(), row.token_id)
         return { tokenId: row.token_id, label: row.label, userId: row.user_id ?? SELF_USER_ID }
+    }
+
+    private loginSessionIdle(row: {
+        label: string | null
+        created_at: string
+        last_used_at: string | null
+        expires_at: string | null
+    }): boolean {
+        if (row.label === MCP_TOKEN_LABEL || row.expires_at === null) return false
+        const used = Date.parse(row.last_used_at ?? row.created_at)
+        return Number.isFinite(used) && Date.now() - used >= SESSION_IDLE_DAYS * 86400_000
+    }
+
+    /** 撤销已遗弃或闲置的登录会话；MCP 与仍在使用的会话保留。 */
+    sweepStaleLoginSessions(nowTs = Date.now()): number {
+        const rows = this.db
+            .prepare(
+                `SELECT token_id, label, created_at, last_used_at, expires_at FROM tokens
+                 WHERE revoked_at IS NULL AND IFNULL(label, '') != ?`,
+            )
+            .all(MCP_TOKEN_LABEL) as Array<{
+            token_id: string
+            label: string | null
+            created_at: string
+            last_used_at: string | null
+            expires_at: string | null
+        }>
+        let revoked = 0
+        for (const row of rows) {
+            if (!row.expires_at || row.expires_at <= new Date(nowTs).toISOString()) continue
+            const created = Date.parse(row.created_at)
+            const used = Date.parse(row.last_used_at ?? row.created_at)
+            if (!Number.isFinite(created) || !Number.isFinite(used)) continue
+            const abandoned =
+                nowTs - created >= SESSION_ABANDONED_GRACE_MS && used - created <= SESSION_ABANDONED_ACTIVE_MS
+            const idle = nowTs - used >= SESSION_IDLE_DAYS * 86400_000
+            if ((abandoned || idle) && this.revokeTokenById(row.token_id)) revoked++
+        }
+        return revoked
     }
 
     /** 兼容旧中间件签名：仅判有效与否 */
@@ -262,13 +361,30 @@ export class Registry {
 
     /** 一次性票据兑换时按原会话 ID 复验，避免拉取整份登录历史。 */
     activeSession(userId: string, tokenId: string): boolean {
-        return !!this.db.prepare(`SELECT 1 FROM tokens t JOIN users u ON u.id=t.user_id
-            WHERE t.user_id=? AND t.token_id=? AND t.revoked_at IS NULL AND u.disabled_at IS NULL
-            AND (t.expires_at IS NULL OR t.expires_at>?)`).get(userId, tokenId, now())
+        const row = this.db.prepare(`SELECT t.label, t.created_at, t.last_used_at, t.expires_at, t.revoked_at, u.disabled_at
+            FROM tokens t JOIN users u ON u.id=t.user_id
+            WHERE t.user_id=? AND t.token_id=?`).get(userId, tokenId) as
+            | {
+                  label: string | null
+                  created_at: string
+                  last_used_at: string | null
+                  expires_at: string | null
+                  revoked_at: string | null
+                  disabled_at: string | null
+              }
+            | undefined
+        if (!row || row.revoked_at || row.disabled_at) return false
+        if (row.expires_at && row.expires_at <= now()) return false
+        if (this.loginSessionIdle(row)) {
+            this.revokeTokenById(tokenId)
+            return false
+        }
+        return true
     }
 
     /** 令牌列表；userId 给定时只看该用户（云端「我的令牌」） */
     listTokens(userId?: string): TokenRow[] {
+        this.sweepStaleLoginSessions()
         const rows = userId
             ? this.db
                   .prepare(

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserReimportPreflight, BrowserReimportTask } from '@mf/shared'
 import {
@@ -442,47 +442,19 @@ describe('D151 串行暂存、取消与状态恢复', () => {
 })
 
 /** 静态调用方契约网，不冒充真浏览器验证；父会话负责 GUI/E2E。 */
-describe('D151 imports 原生 dialog/入口契约', () => {
-    const html = readFileSync(new URL('../../entrypoints/imports/index.html', import.meta.url), 'utf8')
-    const main = readFileSync(new URL('../../entrypoints/imports/main.ts', import.meta.url), 'utf8')
-    it('只有两个中性 SVG 动作，删除旧 realign/reset 和共享范围入口', () => {
-        const row = html.match(/<div[^>]+id="reimport-row"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? ''
-        expect(row.match(/<button\b/g)).toHaveLength(2)
-        expect(row.match(/<svg\b/g)).toHaveLength(2)
-        expect(row).toContain('补入缺失书签…')
-        expect(row).toContain('从浏览器重新导入…')
-        expect(row).not.toMatch(/class="[^"]*(danger|primary)|<select/)
-        expect(html).not.toMatch(/id="(?:realign-run|resetimport-run|reimport-scope)"/)
-        expect(main).not.toMatch(/\/bookmarks\/(?:realign|reset-library)|ensureSyncOff/)
-    })
-    it('原生模态、可见 h1 命名、独立 scope label、安全按钮 autofocus、内部进度和 live region', () => {
-        expect(html.match(/<dialog\b/g)).toHaveLength(2)
-        for (const [id, title, scope, cancel] of [
-            ['missing-dialog', 'missing-title', 'missing-scope', 'missing-cancel'],
-            ['browser-reimport-dialog', 'browser-reimport-title', 'browser-reimport-scope', 'browser-reimport-cancel'],
-        ]) {
-            const block = html.match(new RegExp(`<dialog id="${id}"[^>]*>[\\s\\S]*?</dialog>`))?.[0] ?? ''
-            expect(block).toContain(`aria-labelledby="${title}"`)
-            expect(block).toContain(`<h1 id="${title}"`)
-            expect(block).toContain(`<label for="${scope}">来源范围</label>`)
-            expect(block).toMatch(new RegExp(`<button[^>]+id="${cancel}"[^>]+autofocus`))
-            expect(block).toContain('<progress ')
-            expect(block).toContain('role="status"')
-            expect(block).not.toMatch(/role="dialog"|aria-modal|tabindex="[1-9]/)
-        }
-        expect(main.match(/\.showModal\(\)/g)).toHaveLength(2)
-        expect(main).toContain("reimportDialog.setAttribute('closedby', locked ? 'none' : 'closerequest')")
-        expect(main).toContain("reimportDialog.addEventListener('cancel'")
-        const css = readFileSync(new URL('../../entrypoints/imports/panel.css', import.meta.url), 'utf8')
-        expect(css).toMatch(/dialog:modal\s*\{[^}]*overscroll-behavior:\s*contain/)
-        expect(css).toMatch(/dialog::backdrop\s*\{[^}]*overflow:\s*hidden;[^}]*overscroll-behavior:\s*contain/)
-        expect(html).not.toMatch(/<[^>]+\son\w+=/i)
-        expect(html).toContain('来源范围不限制整库清空。')
-    })
-    it('DOM 引用真实存在且 ID 唯一，避免交付带空按钮/丢失进度区', () => {
-        const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]!)
-        expect(new Set(ids).size).toBe(ids.length)
-        for (const match of main.matchAll(/(?:\$|document\.getElementById)\('([^']+)'\)/g))
-            expect(ids, `missing DOM id: ${match[1]}`).toContain(match[1])
+describe('D151 管理台对话框与后台执行契约', () => {
+    const background = readFileSync(new URL('../../entrypoints/background.ts', import.meta.url), 'utf8')
+    const job = readFileSync(new URL('./browser-import-job.ts', import.meta.url), 'utf8')
+    const dialogs = readFileSync(new URL('../../../web/src/components/settings/browser-import-dialogs.tsx', import.meta.url), 'utf8')
+    it('不再打开插件导入窗口，后台只回条数和任务状态', () => {
+        expect(background).not.toContain('imports.html')
+        expect(existsSync(new URL('../../entrypoints/imports/index.html', import.meta.url))).toBe(false)
+        expect(background).toContain("action === 'missing-preview'")
+        expect(background).toContain("action === 'reimport-start'")
+        expect(job).toContain('readBrowserImportSource')
+        expect(job).not.toMatch(/return \{[^}]*\bitems\b/)
+        expect(dialogs).toContain('来源范围不限制整库清空。')
+        expect(dialogs).toContain('补入缺失书签')
+        expect(dialogs).toContain('从浏览器重新导入')
     })
 })

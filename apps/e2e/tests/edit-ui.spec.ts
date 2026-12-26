@@ -62,7 +62,7 @@ test('行右键菜单 + 编辑保存（D52）', async () => {
     const menu = page.getByRole('menu')
     await expect(menu).toBeVisible()
     const labels = await menu.getByRole('menuitem').allTextContents()
-    for (const want of ['打开原页', '编辑', '移动到…', '置顶', '归档', '复制链接', '删除…']) {
+    for (const want of ['打开原页', '编辑', '移动', '置顶', '归档', '复制链接', '删除…']) {
         expect(labels.join('')).toContain(want)
     }
 

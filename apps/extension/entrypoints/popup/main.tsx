@@ -320,7 +320,7 @@ function Popup({cfg}:{cfg:ExtensionConfig}) {
         }}>
             <OnboardingHint />
             <header className="flex items-center gap-2.5">
-                <h1 className="sr-only">my-favorites</h1>
+                <h1 className="sr-only">藏舟</h1>
                 <span className="site-mark">
                     <img src={tabInfo?.favIconUrl && iconOk ? tabInfo.favIconUrl : '/brand/mark-color.svg'}
                         onError={() => setIconOk(false)} alt="" className="size-6 rounded-md object-contain" />

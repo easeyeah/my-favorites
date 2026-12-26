@@ -3,7 +3,17 @@ export interface AdminConfig {
     token: string
 }
 
-import type { AuthCapabilities, DeploymentKind, EntitlementView as SharedEntitlementView, PreLoginCapabilities } from '@mf/shared'
+import type {
+    AuthCapabilities,
+    BillingCatalog as SharedBillingCatalog,
+    BillingOrderView as SharedBillingOrderView,
+    PaymentRecordListView as SharedPaymentRecordListView,
+    PaymentRecordView as SharedPaymentRecordView,
+    DeploymentKind,
+    EntitlementView as SharedEntitlementView,
+    PreLoginCapabilities,
+    SensitiveBuiltinRules,
+} from '@mf/shared'
 
 export interface HealthInfo {
     ok: boolean
@@ -32,6 +42,10 @@ export interface AuthIdentity {
 }
 
 export type EntitlementView = SharedEntitlementView
+export type BillingCatalog = SharedBillingCatalog
+export type BillingOrderView = SharedBillingOrderView
+export type PaymentRecordView = SharedPaymentRecordView
+export type PaymentRecordListView = SharedPaymentRecordListView
 
 export interface SystemUser {
     id: string
@@ -174,7 +188,14 @@ export interface DupSuggestion {
     keep: string
     title: string
     dupes: string[]
-    items: Array<{ id: string; title: string; url: string; added_at: string; isKeep: boolean }>
+    items: Array<{
+        id: string
+        title: string
+        url: string
+        added_at: string
+        isKeep: boolean
+        favicon_url?: string | null
+    }>
 }
 
 export interface DupView {
@@ -266,6 +287,8 @@ export interface SensitiveWordRow {
     pattern: string
     created_at: string
 }
+
+export type { SensitiveBuiltinRules }
 
 export type SensitiveAuditTier = 'hit' | 'high' | 'medium' | 'low'
 
@@ -388,46 +411,26 @@ export interface OrganizeTask {
     review_wrong?: number
     skip_convert?: boolean
     proposed?: { move: number; convert: number; keep: number; skip: number; fail: number }
+    vision?: { folderCount: number; listedTitles: number; truncatedFolders: number } | null
+    structure?: {
+        reuse?: Array<{ folderId: string; path: string[] }>
+        merge?: Array<{ fromId: string; toId: string; reason: string }>
+        lift?: Array<{ folderId: string; toParentId: string | null; reason: string }>
+        rename?: Array<{ folderId: string; name: string; reason: string }>
+        empty?: Array<{ folderId: string; path: string[] }>
+        emptyPending?: Array<{ folderId: string; path: string[] }>
+        result?: { reused: number; merged: number; lifted: number; renamed: number }
+        correction?: { merged: number; lifted: number }
+    } | null
+    tree_fingerprint?: string | null
 }
 
-export interface OrganizePreviewNode {
-    key: string
-    kind: 'folder' | 'new' | 'materials' | 'category'
-    name: string
-    path: string
-    outside: boolean
-    rejected: boolean
-    belowThreshold: boolean
-    now: number
-    after: number
-    plannedIn: number
-    plannedOut: number
-    children: OrganizePreviewNode[]
-    planKey?: string
-}
-
-export interface OrganizePreviewTree {
-    task: OrganizeTask
-    summary: { move: number; convert: number; keep: number; newFolders: number; reusedFolders: number }
-    verdict: { ok: number; wrong: number; pool: number }
-    skipConverts: boolean
-    tree: OrganizePreviewNode[]
-    outside: OrganizePreviewNode[]
-    materials: OrganizePreviewNode
-}
-
-export interface OrganizePreviewItem {
-    itemId: string | null
-    bookmarkId: string
-    title: string
-    host: string
-    favicon_url: string | null
-    action: 'in' | 'keep' | 'out' | 'convert'
-    fromPath: string | null
-    toPath: string | null
-    reason: string | null
-    verdict: number | null
-    stale: string | null
+export interface OrganizeTaskEvent {
+    seq: number
+    phase: string
+    message: string
+    bookmark_id: string | null
+    created_at: string
 }
 
 export interface OrganizeReclassifyItem {
@@ -441,12 +444,6 @@ export interface OrganizeReclassifyItem {
     reason: string | null
     verdict: number | null
     stale: string | null
-}
-
-export interface OrganizeReadiness {
-    applicable: number
-    stale: Array<{ reason: string; count: number }>
-    rootMissing: boolean
 }
 
 export type OrganizeItemDecision = 'remaining' | 'moved' | 'converted' | 'keep' | 'skip' | 'fail'

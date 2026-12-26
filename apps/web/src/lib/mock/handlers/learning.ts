@@ -1,22 +1,24 @@
 import { h, db, type MockCtx } from '../db'
 
-export function handleLearning(method: string, path: string, seg: string[], ctx: MockCtx, rawPath: string): unknown {
+export function handleLearning(method: string, path: string, seg: string[], ctx: MockCtx): unknown {
     // D129 用户私有分类学习（演示态固定记忆，不随真实模型变化）
     if (method === 'GET' && path === '/learning/status') {
         return {
             enabled: db.learningEnabled,
-            activeModel: 3,
-            featureModel: 'bookmark_embedding',
+            activeModel: db.learningModelVersion,
+            featureModel: db.learningModelVersion ? 'bookmark_embedding' : null,
             sampleCount: db.learningSignals.length,
-            modelSampleCount: 68,
-            metrics: { directPrecision: 0.962, coverage: 0.31 },
-            lastTrainedAt: h(1),
+            modelSampleCount: db.learningModelVersion ? 30 : 0,
+            metrics: null,
+            lastTrainedAt: db.learningModelVersion ? h(1) : null,
             lastError: null,
         }
     }
 
     if (method === 'GET' && path === '/learning/signals') {
-        return { items: db.learningSignals, total: db.learningSignals.length }
+        const limit = Math.min(200, Math.max(1, Number(ctx.query.get('limit')) || 50))
+        const offset = Math.max(0, Number(ctx.query.get('offset')) || 0)
+        return { items: db.learningSignals.slice(offset, offset + limit), total: db.learningSignals.length }
     }
 
     if (method === 'DELETE' && seg[0] === 'learning' && seg[1] === 'signals' && seg[2]) {
@@ -28,11 +30,15 @@ export function handleLearning(method: string, path: string, seg: string[], ctx:
 
     if (method === 'POST' && path === '/learning/retrain') return { jobId: 'learning-demo', status: 'queued' }
 
-    if (method === 'POST' && path === '/learning/rollback') return { ok: true, activeModel: 2 }
+    if (method === 'POST' && path === '/learning/rollback') {
+        db.learningModelVersion = db.learningModelVersion ? Math.max(1, db.learningModelVersion - 1) : null
+        return { ok: true, activeModel: db.learningModelVersion }
+    }
 
     if (method === 'POST' && path === '/learning/reset') {
         db.learningSignals = []
         db.learningCandidates = []
+        db.learningModelVersion = null
         return { ok: true }
     }
 

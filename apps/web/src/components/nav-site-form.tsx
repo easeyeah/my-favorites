@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { SectionTitle } from '@/components/settings/section-title'
+import { SettingsGroup, SettingsRow } from '@/components/settings/settings-row'
 import { Btn, NumberedPagination, Switch, toast } from '@/components/shared'
 import type { FolderTreeNode, NavScopePreview } from '@/lib/api'
 import type { NavConfigForm, NavScopeForm } from '@/lib/nav-config'
@@ -96,6 +97,8 @@ interface NavSiteFormProps {
     previewBusy: boolean
     /** 本次保存会走发布但范围里没有可公开的内容：按钮旁的一行提示（按模式给文案） */
     noScopeHint: string | null
+    /** 还没有站点时，发布按钮左侧的短状态 */
+    unpublishedHint: string | null
 }
 
 export function NavSiteForm(props: NavSiteFormProps) {
@@ -122,6 +125,7 @@ export function NavSiteForm(props: NavSiteFormProps) {
         onPreview,
         previewBusy,
         noScopeHint,
+        unpublishedHint,
     } = props
     const [cardDraft, setCardDraft] = useState({ title: '', url: '' })
     // 「选择目录」弹窗：exclude = 挑不公开的目录（全部目录模式）；include = 挑公开的目录（指定目录模式）
@@ -160,7 +164,7 @@ export function NavSiteForm(props: NavSiteFormProps) {
             {section === 'content' && (
                 <div className="space-y-4">
                     <Field label="站点标题">
-                        <Input aria-label="站点标题" value={title} onChange={e => onTitle(e.target.value)} className="max-w-sm" />
+                        <Input aria-label="站点标题" value={title} onChange={e => onTitle(e.target.value)} className="h-8 max-w-sm" />
                     </Field>
                     <Field label="公开范围" hint="私密 / 归档 / 已转资料 / 收纳盒永不公开">
                         <div className="space-y-4">
@@ -231,7 +235,8 @@ export function NavSiteForm(props: NavSiteFormProps) {
             {section === 'appearance' && (
                 <div className="space-y-4">
                     <div>
-                        <p className="text-muted-foreground mb-1.5 text-xs">模板<span className="ml-2">{navTemplates.find(t => t.id === template)?.note}</span></p>
+                        <p className="text-sm leading-5">模板</p>
+                        <p className="settings-help mb-1.5">{navTemplates.find(t => t.id === template)?.note}</p>
                         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                             {navTemplates.map(t => (
                                 <button
@@ -240,8 +245,8 @@ export function NavSiteForm(props: NavSiteFormProps) {
                                     title={t.note}
                                     aria-pressed={template === t.id}
                                     className={cn(
-                                        'overflow-hidden rounded-xl bg-background text-left',
-                                        template === t.id && 'ring-2 ring-primary',
+                                        'overflow-hidden rounded-xl border bg-background text-left',
+                                        template === t.id ? 'border-primary' : 'border-border',
                                     )}
                                 >
                                     <TemplateThumb id={t.id} />
@@ -253,29 +258,31 @@ export function NavSiteForm(props: NavSiteFormProps) {
                             ))}
                         </div>
                     </div>
-                    <Row label="主题色">
-                        {THEME_COLORS.map(c => (
-                            <button
-                                key={c}
-                                onClick={() => patch('themeColor', c)}
-                                aria-label={`主题色 ${c}`}
-                                aria-pressed={config.themeColor === c}
-                                className={cn(
-                                    'size-6 rounded-lg border-2 transition-colors',
-                                    config.themeColor === c ? 'border-primary' : 'border-transparent',
-                                )}
-                                style={{ background: c }}
+                    <SettingsGroup>
+                        <SettingsRow label="主题色">
+                            {THEME_COLORS.map(c => (
+                                <button
+                                    key={c}
+                                    onClick={() => patch('themeColor', c)}
+                                    aria-label={`主题色 ${c}`}
+                                    aria-pressed={config.themeColor === c}
+                                    className={cn(
+                                        'size-6 rounded-lg border-2 transition-colors',
+                                        config.themeColor === c ? 'border-primary' : 'border-transparent',
+                                    )}
+                                    style={{ background: c }}
+                                />
+                            ))}
+                        </SettingsRow>
+                        <SettingsRow label="明暗">
+                            <Segmented
+                                label="明暗"
+                                value={config.themeMode}
+                                options={THEME_MODES}
+                                onChange={v => patch('themeMode', v)}
                             />
-                        ))}
-                    </Row>
-                    <Row label="明暗">
-                        <Segmented
-                            label="明暗"
-                            value={config.themeMode}
-                            options={THEME_MODES}
-                            onChange={v => patch('themeMode', v)}
-                        />
-                    </Row>
+                        </SettingsRow>
+                    </SettingsGroup>
                 </div>
             )}
 
@@ -291,7 +298,7 @@ export function NavSiteForm(props: NavSiteFormProps) {
                         onChange={e => onPassword(e.target.value)}
                         placeholder={hasPassword ? '输入新密码可更换' : '可选，给分享链接加一层口令'}
                         autoComplete="new-password"
-                        className="max-w-sm"
+                        className="h-8 max-w-sm"
                     />
                 </Field>
             )}
@@ -299,7 +306,7 @@ export function NavSiteForm(props: NavSiteFormProps) {
             {section === 'advanced' && (
                 <div className="space-y-5">
                     <Group title="排序">
-                        <Row label="组排序" hint="目录之间怎么排">
+                        <SettingsRow label="组排序" hint="目录之间怎么排">
                             <Select
                                 value={config.groupSort}
                                 onValueChange={v => patch('groupSort', v as NavConfigForm['groupSort'])}
@@ -315,8 +322,8 @@ export function NavSiteForm(props: NavSiteFormProps) {
                                     ))}
                                 </SelectContent>
                             </Select>
-                        </Row>
-                        <Row label="组内排序" hint="目录里的书签怎么排">
+                        </SettingsRow>
+                        <SettingsRow label="组内排序" hint="目录里的书签怎么排">
                             <Select
                                 value={config.itemSort}
                                 onValueChange={v => patch('itemSort', v as NavConfigForm['itemSort'])}
@@ -332,10 +339,10 @@ export function NavSiteForm(props: NavSiteFormProps) {
                                     ))}
                                 </SelectContent>
                             </Select>
-                        </Row>
+                        </SettingsRow>
                     </Group>
                     <Group title="搜索">
-                        <Row label="外搜引擎" hint="站内搜不到时跳转">
+                        <SettingsRow label="外搜引擎" hint="站内搜不到时跳转">
                             <Select
                                 value={config.searchEngine}
                                 onValueChange={v => patch('searchEngine', v as NavConfigForm['searchEngine'])}
@@ -351,51 +358,51 @@ export function NavSiteForm(props: NavSiteFormProps) {
                                     ))}
                                 </SelectContent>
                             </Select>
-                        </Row>
-                        <Row label="语义搜索" hint="需已配置 Embedding 模型；访客的搜索词会发送到该模型">
+                        </SettingsRow>
+                        <SettingsRow label="语义搜索" hint="需已配置 Embedding 模型；访客的搜索词会发送到该模型">
                             <Switch
                                 checked={config.semanticSearch}
                                 onChange={v => patch('semanticSearch', v)}
                                 label="语义搜索"
                             />
-                        </Row>
+                        </SettingsRow>
                     </Group>
                     <Group title="显示细节">
-                        <Row label="顶部「常用」大卡行" hint="点击最多的 8 个置顶">
+                        <SettingsRow label="顶部「常用」大卡行" hint="点击最多的 8 个置顶">
                             <Switch
                                 checked={config.showTopCards}
                                 onChange={v => patch('showTopCards', v)}
                                 label="顶部常用大卡行"
                             />
-                        </Row>
-                        <Row label="书签摘要" hint="清单、个人主页与星轨桌面不显示摘要">
+                        </SettingsRow>
+                        <SettingsRow label="书签摘要" hint="清单、个人主页与星轨桌面不显示摘要">
                             <Switch
                                 checked={config.showSummary}
                                 onChange={v => patch('showSummary', v)}
                                 label="书签摘要"
                             />
-                        </Row>
-                        <Row label="失效快照标识" hint="失效书签标注「有快照」">
+                        </SettingsRow>
+                        <SettingsRow label="失效快照标识" hint="失效书签标注「有快照」">
                             <Switch
                                 checked={config.snapshotBadge}
                                 onChange={v => patch('snapshotBadge', v)}
                                 label="失效快照标识"
                             />
-                        </Row>
-                        <Row label="页脚水印" hint="「由 my-favorites 生成」">
+                        </SettingsRow>
+                        <SettingsRow label="页脚水印" hint="「由 藏舟 生成」">
                             <Switch
                                 checked={config.watermark}
                                 onChange={v => patch('watermark', v)}
                                 label="页脚水印"
                             />
-                        </Row>
-                        <Row label="主页日期时钟" hint="仅个人主页模板">
+                        </SettingsRow>
+                        <SettingsRow label="主页日期时钟" hint="仅个人主页模板">
                             <Switch
                                 checked={config.showClock}
                                 onChange={v => patch('showClock', v)}
                                 label="主页日期时钟"
                             />
-                        </Row>
+                        </SettingsRow>
                     </Group>
                     <Group title="自定义卡片" hint="置顶「常用」组，可放任意链接">
                         {config.customCards.length > 0 && (
@@ -432,20 +439,20 @@ export function NavSiteForm(props: NavSiteFormProps) {
                         )}
                         <div className="flex flex-wrap gap-1.5">
                             <Input
-                                className="h-7 w-36 text-xs"
+                                className="h-8 w-36 text-sm"
                                 placeholder="名称"
                                 aria-label="自定义卡片名称"
                                 value={cardDraft.title}
                                 onChange={e => setCardDraft(d => ({ ...d, title: e.target.value }))}
                             />
                             <Input
-                                className="h-7 min-w-40 flex-1 text-xs"
+                                className="h-8 min-w-40 flex-1 text-sm"
                                 placeholder="https://…（可深链）"
                                 aria-label="自定义卡片链接"
                                 value={cardDraft.url}
                                 onChange={e => setCardDraft(d => ({ ...d, url: e.target.value }))}
                             />
-                            <Btn size="xs" className="h-7" onClick={addCard}>
+                            <Btn size="sm" onClick={addCard}>
                                 ＋ 添加
                             </Btn>
                         </div>
@@ -456,6 +463,7 @@ export function NavSiteForm(props: NavSiteFormProps) {
             {section === 'projection' && <NavProjectionPanel />}
 
             <div className="flex flex-wrap items-center justify-end gap-3 pt-3">
+                {unpublishedHint && <span className="text-muted-foreground mr-auto text-xs">{unpublishedHint}</span>}
                 {noScopeHint && <span className="text-muted-foreground text-xs">{noScopeHint}</span>}
                 <Btn
                     onClick={onPreview}
@@ -476,11 +484,9 @@ export function NavSiteForm(props: NavSiteFormProps) {
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
     return (
         <div>
-            <p className="text-muted-foreground mb-1.5 text-xs">
-                {label}
-                {hint && <span className="ml-2">{hint}</span>}
-            </p>
-            {children}
+            <p className="text-sm leading-5">{label}</p>
+            {hint && <p className="settings-help mt-0.5">{hint}</p>}
+            <div className="mt-1.5">{children}</div>
         </div>
     )
 }
@@ -539,10 +545,8 @@ function ScopeRow({
 }) {
     return (
         <div>
-            <p className="text-[13px]">
-                {label}
-                <span className="text-muted-foreground ml-2 text-xs">{hint}</span>
-            </p>
+            <p className="text-sm leading-5">{label}</p>
+            <p className="settings-help mt-0.5">{hint}</p>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {lockedNote && (
                     <span className="text-muted-foreground bg-muted inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs">
@@ -606,26 +610,13 @@ function ScopeSummary({ preview }: { preview: NavScopePreview | 'loading' | 'err
     )
 }
 
-/** 行：标签（+ 一行说明）在左、控件在右（窄屏自动换行） */
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-    return (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2 first:pt-0 last:pb-0">
-            <span className="text-[13px]">
-                {label}
-                {hint && <span className="text-muted-foreground ml-2 text-xs">{hint}</span>}
-            </span>
-            <div className="flex flex-wrap items-center gap-2">{children}</div>
-        </div>
-    )
-}
-
 /** 高级区里的一组（组内行之间有分割线） */
 function Group({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
     return (
         <div>
             <SectionTitle>{title}</SectionTitle>
             {hint && <p className="settings-help mb-2">{hint}</p>}
-            <div className="divide-border/60 divide-y">{children}</div>
+            <SettingsGroup>{children}</SettingsGroup>
         </div>
     )
 }

@@ -1,5 +1,5 @@
 import { driveSync } from './sync-driver'
-/** 扩展浏览器功能测试：SW 存活、newtab 导航渲染、popup UI、书签入库
+/** 扩展浏览器功能测试：SW 存活、popup UI、书签入库
  *  浏览器：本机 Microsoft Edge（首发目标浏览器，无需下载 chromium） */
 import { expect, test } from '@playwright/test'
 import { BASE, EXTENSION_PATH, seedViaApi, startServer, stopServer, withStrayBlock } from './fixtures'
@@ -46,95 +46,6 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
     await context.close()
     stopServer()
-})
-
-test('起始页：原生式极简（D40）——统一检索 + 最常访问', async () => {
-    const page = await context.newPage()
-    await page.goto(`${BASE}/newtab.html`)
-    // D40 = 原生式极简：品牌头 + 搜索框；不再渲染全量书签分组
-    await expect(page.locator('h1', { hasText: 'my-favorites' })).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByPlaceholder(/搜索书签、资料与目录/)).toBeVisible()
-    await expect(page.locator('footer', { hasText: 'my-favorites' })).toBeVisible()
-    await expect(page.getByText('📁')).toHaveCount(0)
-    // 任务书 F：库内走 /search/unified；字面量百分号不能命中整库；无结果不外发
-    const input = page.getByPlaceholder(/搜索书签、资料与目录/)
-    const mdnRes = page.waitForResponse(r => r.url().includes('/search/unified?') && r.url().includes('MDN'))
-    await input.fill('MDN')
-    await mdnRes
-    await expect(page.getByTestId('ntp-search-results').getByText('MDN 文档', { exact: true })).toBeVisible({
-        timeout: 10_000,
-    })
-    const emptyRes = page.waitForResponse(r => r.url().includes('/search/unified?') && r.url().includes('%25'))
-    await input.fill('%')
-    const emptyBody = (await (await emptyRes).json()) as { results: unknown[] }
-    expect(emptyBody.results).toEqual([])
-    await expect(page.getByTestId('ntp-search-results').getByText(/无结果/)).toBeVisible()
-    // 库内无结果期间不得出现外部搜索导航
-    const leaked = [] as string[]
-    page.on('request', req => {
-        const u = req.url()
-        if (/baidu\.com|bing\.com|google\./.test(u)) leaked.push(u)
-    })
-    await input.press('Enter')
-    await page.waitForTimeout(400)
-    expect(leaked).toEqual([])
-    await input.fill('')
-    // 自定义面板可开（常用区数量 + 外部搜索引擎 + 小组件显隐）
-    await page.getByTitle('自定义').click()
-    await expect(page.getByText('自定义新标签页')).toBeVisible()
-    await expect(page.getByText('常用区数量')).toBeVisible()
-    await page.close()
-})
-
-test('起始页：键盘直达与切换账号清结果（任务书 F）', async () => {
-    const page = await context.newPage()
-    await page.goto(`${BASE}/newtab.html`)
-    const input = page.getByPlaceholder(/搜索书签、资料与目录/)
-    await expect(input).toBeFocused()
-    const res = page.waitForResponse(r => r.url().includes('/search/unified?'))
-    await input.fill('MDN')
-    await res
-    await expect(page.getByTestId('ntp-search-results')).toBeVisible()
-    await input.press('ArrowDown')
-    await input.press('Escape')
-    await expect(input).toHaveValue('')
-    await expect(page.getByTestId('ntp-search-results')).toHaveCount(0)
-    // 清令牌模拟退出：结果世代作废，常用区走重试路径
-    const other = await context.newPage()
-    await other.goto(BASE + '/healthz')
-    await input.fill('旧身份')
-    await other.evaluate(() => localStorage.setItem('mf-admin-token', 'temporary'))
-    await expect(input).toHaveValue('')
-    await other.evaluate(() => localStorage.removeItem('mf-admin-token'))
-    await other.close()
-    await page.close()
-})
-
-test('起始页：小组件（D41）——只有显示/隐藏，黄历离线渲染', async () => {
-    const page = await context.newPage()
-    await page.goto(`${BASE}/newtab.html`)
-    await expect(page.locator('h1', { hasText: 'my-favorites' })).toBeVisible({ timeout: 10_000 })
-    // 出厂全关（保 D40「安静」承诺）：页面上不存在任何组件字层
-    await expect(page.getByTestId('widget-almanac')).toHaveCount(0)
-    await expect(page.getByTestId('widget-weather')).toHaveCount(0)
-    await expect(page.getByTestId('widget-ip')).toHaveCount(0)
-    // 自定义面板：小组件行仅开关 chips，无任何设置项
-    await page.getByTitle('自定义').click()
-    await expect(page.getByText('小组件')).toBeVisible()
-    // 开启黄历（lunar-typescript 本地算，零网络、确定性）——内联进时钟区，无卡片盒子
-    await page.getByRole('button', { name: /黄历/ }).click()
-    const almanac = page.getByTestId('widget-almanac')
-    await expect(almanac).toBeVisible()
-    await expect(almanac).toContainText(/月/)
-    await expect(almanac).toContainText('宜')
-    // 刷新后保持开启（storage 持久化）
-    await page.reload()
-    await expect(page.getByTestId('widget-almanac')).toBeVisible()
-    // 关闭：内联字层消失，回到 D40 极简
-    await page.getByTitle('自定义').click()
-    await page.getByRole('button', { name: /黄历/ }).click()
-    await expect(page.getByTestId('widget-almanac')).toHaveCount(0)
-    await page.close()
 })
 
 test('扩展 popup：单面化——页面信息 + 底部唯一主按钮，无页签（2026-11-20 用户拍板，替代 ptabs 标签制）', async () => {

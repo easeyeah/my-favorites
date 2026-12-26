@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@mf/shared'
 import { browser } from 'wxt/browser'
 import { getConfig } from './api'
 
@@ -36,6 +37,17 @@ export async function markOnboardingComplete(): Promise<void> {
     await syncOnboardingHint()
 }
 
+/** 首次导入完成前先别对齐：否则默认同步会抢先把浏览器树写入空库，首页导入入口消失。 */
+export async function shouldDeferDefaultSync(): Promise<boolean> {
+    if (await isOnboardingComplete()) return false
+    try {
+        const { previewFirstImport } = await import('./first-import')
+        return (await previewFirstImport()).count > 0
+    } catch {
+        return false
+    }
+}
+
 export async function openWelcomePage(): Promise<void> {
     const url = welcomePageUrl()
     const tabs = await browser.tabs.query({})
@@ -50,7 +62,7 @@ export async function openWelcomePage(): Promise<void> {
 export async function syncOnboardingHint(): Promise<void> {
     const complete = await isOnboardingComplete()
     await browser.action.setTitle({
-        title: complete ? 'my-favorites' : 'my-favorites · 请完成初始化',
+        title: complete ? PRODUCT_NAME : `${PRODUCT_NAME} · 请完成初始化`,
     })
 }
 

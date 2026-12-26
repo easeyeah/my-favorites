@@ -27,7 +27,7 @@ export const PRIVATE_FOLDER_NAME = '私人收藏'
  * host 任意位置包含即命中：这些词素在正规站点名里几乎不出现在词中，
  * 子串匹配误伤概率可忽略（xxx 三连字符正常域名不会出现）。
  */
-const HOST_CONTAINS_TOKENS = [
+export const HOST_CONTAINS_TOKENS = [
     'porn',
     'hentai',
     'xxx',
@@ -69,14 +69,30 @@ const HOST_CONTAINS_TOKENS = [
  * （essex、javascript），限定前缀后假阳性大幅收窄。
  * jav 额外排除 java 前缀——javascript/javadev 类开发者域名不是敏感站。
  */
-const LABEL_PREFIX_TOKENS = ['sex', 'jav', 'nude', 'porn']
+export const LABEL_PREFIX_TOKENS = ['sex', 'jav', 'nude', 'porn'] as const
 const LABEL_PREFIX_EXCLUDE: Record<string, string> = { jav: 'java' }
 
 /** 成人专用顶级域（注册即表明用途，直接按后缀命中） */
-const SENSITIVE_TLDS = ['.xxx', '.porn', '.adult', '.sex']
+export const SENSITIVE_TLDS = ['.xxx', '.porn', '.adult', '.sex'] as const
+
+/** 设置页可读的内置规则分组。数组直接复用判定引擎数据，避免展示清单和实际规则漂移。 */
+export const SENSITIVE_BUILTIN_RULES = {
+    hostContains: HOST_CONTAINS_TOKENS,
+    labelPrefixes: LABEL_PREFIX_TOKENS,
+    sensitiveTlds: SENSITIVE_TLDS,
+} as const
+
+export type SensitiveBuiltinRules = {
+    hostContains: readonly string[]
+    labelPrefixes: readonly string[]
+    sensitiveTlds: readonly string[]
+}
 
 /** 内置词表条数（设置页只读展示用；不含用户词素） */
-export const SENSITIVE_BUILTIN_COUNT = HOST_CONTAINS_TOKENS.length + LABEL_PREFIX_TOKENS.length + SENSITIVE_TLDS.length
+export const SENSITIVE_BUILTIN_COUNT =
+    SENSITIVE_BUILTIN_RULES.hostContains.length +
+    SENSITIVE_BUILTIN_RULES.labelPrefixes.length +
+    SENSITIVE_BUILTIN_RULES.sensitiveTlds.length
 
 export interface SensitiveWordOptions {
     /** 用户词表（`normalizeSensitiveWord` 归一化后的片段；host 或标题任意位置包含即命中） */

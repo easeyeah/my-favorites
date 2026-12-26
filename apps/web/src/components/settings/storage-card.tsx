@@ -39,7 +39,7 @@ export function StorageCard() {
                         {limit === null ? '不限' : limit !== undefined ? storageSize(limit) : '暂不可用'}
                     </dd></div>
                 </dl>
-                <a className="mt-2 inline-block text-xs text-primary hover:underline" href="#settings/account">查看订阅与余额</a>
+                <a className="mt-2 inline-block text-xs text-primary hover:underline" href="#account/services">查看云服务</a>
             </section>
         )
     }
@@ -136,7 +136,7 @@ export function StorageCard() {
                         <li key={s.label}>
                             <button
                                 type="button"
-                                className="data-row flex w-full items-center gap-2.5 px-2 py-1.5 text-left"
+                                className="data-row list-row w-full gap-2.5 text-left"
                                 onMouseEnter={() => setActive(i)}
                                 onMouseLeave={() => setActive(null)}
                                 onClick={() => setActive(a => (a === i ? null : i))}

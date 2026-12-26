@@ -1,4 +1,4 @@
-import { deploymentLabel, reportedDeployment, type DeploymentKind } from '@mf/shared'
+import { canonicalServiceOrigin, deploymentLabel, reportedDeployment, sameServiceOrigin, tokenForServiceOrigin, type DeploymentKind } from '@mf/shared'
 import { getConfig, saveConfig, type ExtensionConfig } from './api'
 import { isBrowserWritePaused } from './browser-write-pause'
 import { clearExtensionAnalyticsQueue } from './analytics'
@@ -12,7 +12,7 @@ export function serviceOrigin(input: string) {
     const raw = input.trim()
     if (!/^https?:\/\/[^\s/?#@\\]+\/?$/i.test(raw) || !URL.canParse(raw))
         throw new Error('请输入完整的 http:// 或 https:// 服务地址，不含账号、路径或参数。')
-    return new URL(raw).origin
+    return canonicalServiceOrigin(new URL(raw).origin)
 }
 // 正式发行可设置同一个官方云入口。自部署开发构建保留手填地址。
 export function officialCloudOrigin(): string {
@@ -26,13 +26,12 @@ export function officialCloudOrigin(): string {
 }
 
 export async function probeService(input: string, expectedDeployment?: DeploymentKind) {
-    const origin = serviceOrigin(input)
-    const url = new URL(origin)
-    const candidates = [origin]
-    if (url.hostname === 'localhost') {
-        url.hostname = '127.0.0.1'
-        candidates.push(url.origin)
-    }
+    const raw = input.trim()
+    if (!/^https?:\/\/[^\s/?#@\\]+\/?$/i.test(raw) || !URL.canParse(raw))
+        throw new Error('请输入完整的 http:// 或 https:// 服务地址，不含账号、路径或参数。')
+    const requested = new URL(raw).origin
+    const origin = canonicalServiceOrigin(requested)
+    const candidates = requested === origin ? [origin] : [requested, origin]
     for (const address of candidates) {
         let deployment: DeploymentKind | undefined
         try {
@@ -52,9 +51,10 @@ export async function probeService(input: string, expectedDeployment?: Deploymen
         if (expectedDeployment && (deployment ?? 'selfhosted') !== expectedDeployment) {
             throw new Error(`此地址识别为${deploymentLabel(deployment)}，请核对地址或切换连接方式。`)
         }
+        const url = canonicalServiceOrigin(address)
         return {
-            url: address,
-            label: new URL(address).host,
+            url,
+            label: new URL(url).host,
             mode: deployment === 'cloud' ? ('cloud' as const) : ('self' as const),
             deployment: deployment ?? 'selfhosted' as const,
         }
@@ -76,7 +76,7 @@ export async function discoverLocalSelfhosted(): Promise<string> {
 async function unchanged(expected: ExtensionConfig) {
     if (await isBrowserWritePaused()) throw new Error('重导期间不能更改连接，请先在数据管理中处理重导任务。')
     const current = await getConfig()
-    if (expected.serverUrl !== current.serverUrl || expected.token !== current.token)
+    if (!sameServiceOrigin(expected.serverUrl, current.serverUrl) || expected.token !== current.token)
         throw new Error('账号已变化，请重新打开插件。')
     return current
 }
@@ -84,12 +84,12 @@ export async function selectService(expected: ExtensionConfig, input: string, ex
     const service = await probeService(input, expectedDeployment)
     const cfg = await unchanged(expected)
     const previous = cfg.servers ?? []
-    const servers = previous.some(s => s.url === service.url)
-        ? previous.map(s => s.url === service.url ? { ...service, label: s.label } : s)
+    const servers = previous.some(s => sameServiceOrigin(s.url, service.url))
+        ? previous.map(s => sameServiceOrigin(s.url, service.url) ? { ...service, label: s.label } : s)
         : [...previous, service]
     const tokens = { ...cfg.serverTokens }
     if (cfg.token) tokens[cfg.serverUrl] = cfg.token
-    if (cfg.serverUrl !== service.url) await clearExtensionAnalyticsQueue()
+    if (!sameServiceOrigin(cfg.serverUrl, service.url)) await clearExtensionAnalyticsQueue()
     clearCapabilityCache()
     await saveConfig({
         servers,
@@ -99,19 +99,19 @@ export async function selectService(expected: ExtensionConfig, input: string, ex
         serverMode: service.mode,
         deployment: service.deployment,
         serverTokens: tokens,
-        ...(cfg.serverUrl === service.url
+        ...(sameServiceOrigin(cfg.serverUrl, service.url)
             ? {}
-            : { token: tokens[service.url] ?? '', accountName: '', favoritesSync: false }),
+            : { token: tokenForServiceOrigin(tokens, service.url), accountName: '', favoritesSync: false }),
     })
 }
 export async function disconnectService(expected: ExtensionConfig, remove?: string, resumeAccount = '') {
     const cfg = await unchanged(expected)
     const address = remove ?? cfg.serverUrl
     const tokens = { ...cfg.serverTokens }
-    const current = address === cfg.serverUrl
-    const token = current ? cfg.token : tokens[address]
-    delete tokens[address]
-    const servers = remove ? (cfg.servers?.filter(s => s.url !== address) ?? []) : (cfg.servers ?? [])
+    const current = sameServiceOrigin(address, cfg.serverUrl)
+    const token = current ? cfg.token : tokenForServiceOrigin(tokens, address)
+    for (const key of Object.keys(tokens)) if (sameServiceOrigin(key, address)) delete tokens[key]
+    const servers = remove ? (cfg.servers?.filter(s => !sameServiceOrigin(s.url, address)) ?? []) : (cfg.servers ?? [])
     await saveConfig({
         servers,
         serverTokens: tokens,

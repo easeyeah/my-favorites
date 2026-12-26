@@ -25,6 +25,7 @@ const REASON_LABEL: Record<string, string> = {
     topic_match: '主题匹配',
     domain_rule: '域名规则',
     content_page: '有实质正文的内容页',
+    home_entry: '网站首页是入口，保留书签',
     already_placed: '已在合适位置',
     insufficient_evidence: '证据不足，保留原位',
     rule_unmatched: '规则未命中',
@@ -112,12 +113,13 @@ export function taskHeadline(t: OrganizeTask | null): { tone: TaskTone; text: st
         return { tone: 'busy', text: '正在撤销这次整理…' }
     }
     if (t.status === 'review') {
-        return { tone: 'busy', text: '方案已生成，待你评估——这期间没有移动任何书签' }
+        return { tone: 'busy', text: '建议已生成，待你确认——这期间没有移动任何书签' }
     }
     if (t.status === 'discarded') {
-        if (t.error === 'preview_superseded') return { tone: 'ok', text: '这份预览被新预览取代，已放弃（零变更）' }
-        if (t.error === 'preview_expired') return { tone: 'ok', text: '这份预览超过保留期已过期（零变更）' }
-        return { tone: 'ok', text: '预览已放弃：零变更，方案不再保留' }
+        if (t.error === 'preview_superseded') return { tone: 'ok', text: '这份建议被新建议取代，已取消（零变更）' }
+        if (t.error === 'preview_expired') return { tone: 'ok', text: '这份建议超过保留期已过期（零变更）' }
+        if (t.error === 'preview_removed') return { tone: 'ok', text: '整理预览已取消，方案不再保留' }
+        return { tone: 'ok', text: '已取消：零变更，方案不再保留' }
     }
     if (t.status === 'queued') return { tone: 'busy', text: '已受理，即将开始' }
     if (t.status === 'stopping') return { tone: 'busy', text: '正在停止，等待当前批次收尾' }
@@ -140,23 +142,6 @@ export function undoSummary(t: OrganizeTask | null): string | null {
     const folders = t.undo_folders > 0 ? `，回收 ${t.undo_folders} 个空目录` : ''
     const rest = t.undo_status === 'partial' && t.undo_kept === 0 ? '；仍有未撤销的批次' : ''
     return `${restored}${kept}${cats}${folders}${rest}。资料与正文均保留，不会被删除`
-}
-
-/** 认可率评满 20 条才显示百分比：低于 20 条时区间半宽超过 ±15 个百分点，百分比没有参考价值（§4.2） */
-const SPOT_CHECK_MIN_FOR_RATE = 20
-
-/**
- * 抽检认可率（Wilson 95% 区间）：叫「抽检认可率」不叫「准确率」——它是用户对自己抽到的那些建议的判断。
- * 不足 20 条返回 null（界面只显示计数）。
- */
-export function approvalRate(ok: number, wrong: number): { pct: number; half: number } | null {
-    const n = ok + wrong
-    if (n < SPOT_CHECK_MIN_FOR_RATE) return null
-    const p = ok / n
-    const z = 1.96
-    const center = (p + (z * z) / (2 * n)) / (1 + (z * z) / n)
-    const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / (1 + (z * z) / n)
-    return { pct: Math.round(center * 100), half: Math.max(1, Math.round(half * 100)) }
 }
 
 /** 秒表：从开始（或创建）到结束（或现在） */

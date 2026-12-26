@@ -30,14 +30,38 @@
     .settings-panel .settings-section-title {
         @apply text-sm leading-5 font-semibold;
     }
+    .home-section + .home-section {
+        @apply mt-8;
+    }
+    .home-section-title {
+        @apply mb-2 text-sm font-semibold;
+    }
     .settings-disclosure > summary {
-        @apply w-fit cursor-pointer rounded-sm text-sm font-medium marker:text-muted-foreground hover:text-primary focus-visible:outline-2 focus-visible:outline-ring;
+        @apply flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm text-sm font-medium hover:text-primary focus-visible:outline-2 focus-visible:outline-ring;
+    }
+    .settings-disclosure > summary::-webkit-details-marker,
+    .settings-disclosure > summary::marker {
+        display: none;
+        content: none;
     }
     .settings-help {
-        @apply text-[13px] leading-5 text-muted-foreground;
+        @apply text-[13px] leading-5 font-normal text-muted-foreground;
+    }
+    .settings-row {
+        @apply flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2.5 first:pt-0 last:pb-0;
+    }
+    .settings-row:has(.settings-control-wide) {
+        @apply max-sm:flex-col max-sm:items-stretch;
+    }
+    .settings-control-wide {
+        @apply w-full;
     }
     .settings-stack {
         @apply space-y-6;
+    }
+    /* 动作、状态和说明块用浅底分区；表单行与数据列表仍靠标题和分割线。 */
+    .settings-block {
+        @apply rounded-xl bg-muted/50 p-4;
     }
     .list-title {
         @apply text-sm leading-6 font-medium;
@@ -48,18 +72,55 @@
     .data-row {
         @apply rounded-lg;
     }
+    /* 管理台行式数据列表：与设置行同高。弹窗内密集选择列表不套这层。悬停反馈仍由 .data-row 提供。 */
+    .list-row {
+        @apply flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-2.5;
+    }
     .data-row,
     tbody > tr,
     [role='rowgroup'] > [role='row'] {
         @apply hover:font-medium focus-within:font-medium;
     }
+    /* 会话/审计展开详情保持常规字重；折叠行标题仍走 data-row 悬停加粗。 */
+    details.data-row > :not(summary) {
+        font-weight: 400;
+    }
     .library-row {
         @apply transition-colors hover:bg-muted/60 focus-within:bg-muted/60;
+    }
+    .row-actions-more {
+        @apply flex shrink-0 items-center gap-0.5;
+    }
+    @media (hover: hover) and (pointer: fine) {
+        .library-row .row-actions-more {
+            opacity: 0;
+            pointer-events: none;
+        }
+        .library-row:hover .row-actions-more,
+        .library-row:focus-within .row-actions-more,
+        .library-row .row-actions-more[data-busy='true'] {
+            opacity: 1;
+            pointer-events: auto;
+        }
     }
     .data-row:focus-visible,
     .data-row:has(:focus-visible) {
         @apply outline-2 -outline-offset-2 outline-ring;
     }
+}
+
+/* 支付详情描述行：悬停只把文字加黑，字号和字重保持不变。
+ * 放在 layer 外，才能盖过 dt 上的 text-muted-foreground。 */
+.data-row.detail-field-row,
+.data-row.detail-field-row:hover,
+.data-row.detail-field-row:focus-within {
+    font-weight: 400;
+}
+.data-row.detail-field-row:hover,
+.data-row.detail-field-row:focus-within,
+.data-row.detail-field-row:hover dt,
+.data-row.detail-field-row:focus-within dt {
+    color: var(--foreground);
 }
 
 @layer base {
@@ -134,6 +195,25 @@
     --color-border: var(--border);
     --color-input: var(--input);
     --color-ring: var(--ring);
+}
+
+/* 整页仍走窗口自然滚动。始终露出滚动条槽，避免内容变长后页面被挤窄。 */
+html {
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+}
+html::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+html::-webkit-scrollbar-track {
+    background: transparent;
+}
+html::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--border);
 }
 
 body {

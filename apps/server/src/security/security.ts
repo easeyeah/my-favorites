@@ -185,6 +185,7 @@ export function mountSecurity(
             // 开放开发模式只豁免「未携带凭据」的本机请求；坏令牌/停用令牌绝不能降级成 owner。
             if (token && !resolved) return c.json({ error: 'unauthorized' }, 401)
             if (resolved) {
+                registry.bindClientId(resolved.tokenId, c.req.header('x-mf-device'))
                 const denied = mcpTokenScopeDenied(c.req.path, resolved.label)
                 if (denied) return c.json(denied, 403)
                 return runAsUser(resolved.userId, () => next())
@@ -233,6 +234,7 @@ async function requireToken(
     if (!resolved) {
         return c.json({ error: 'unauthorized' }, 401)
     }
+    registry.bindClientId(resolved.tokenId, c.req.header('x-mf-device'))
     const denied = mcpTokenScopeDenied(c.req.path, resolved.label)
     if (denied) return c.json(denied, 403)
     await runAsUser(resolved.userId, () => next())
@@ -270,6 +272,7 @@ export async function loginWithDbHash(
     password: string,
     label: string,
     clientKey: string,
+    clientId?: string,
 ): Promise<{ token: string; tokenId: string } | { error: string; status: number }> {
     if (loginRateLimited(clientKey)) {
         return { error: 'rate_limited', status: 429 }
@@ -280,7 +283,7 @@ export async function loginWithDbHash(
         return { error: 'invalid_password', status: 401 }
     }
     clearLoginFailures(clientKey)
-    const created = registry.createToken(SELF_USER_ID, label)
+    const created = registry.createToken(SELF_USER_ID, label, undefined, clientId)
     return { token: created.token, tokenId: created.tokenId }
 }
 

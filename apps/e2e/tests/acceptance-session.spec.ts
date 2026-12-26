@@ -125,10 +125,9 @@ test.describe('A. Web 管理台统一登录/登出闭环', () => {
         await p.waitForTimeout(1800)
         const m = (await p.textContent('body')).match(/([\d,]+)\s*条书签/)
         expect(m?.[1]?.replace(/,/g, '')).toBe('0') // 新用户数据隔离：0 条
-        // 改密码（账号与安全）
-        await p.evaluate(() => {
-            location.hash = '#settings/account'
-        })
+        // 改密码（用户中心）
+        await p.getByRole('link', { name: /^用户中心 · / }).click()
+        await p.getByRole('link', { name: '修改密码', exact: true }).click()
         await p.waitForTimeout(700)
         const pw = p.locator('input[type="password"]')
         await pw.nth(0).fill('accept-pass-1')

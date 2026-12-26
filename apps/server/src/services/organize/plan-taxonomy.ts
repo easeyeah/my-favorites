@@ -45,9 +45,9 @@ export function readFixedTaxonomy(store: Pick<Store, 'getPref'>): Array<{ name: 
 
 /**
  * 大类编排的确定性后处理（模型输出不可信）：
- *  - 每个主题恰好归一个大类；漏答/无效 → 未归类
- *  - 大类数超过目标 → 按承接条数保留前 N，其余并入未归类
- *  - 大类承接 < TAXONOMY_MIN_CATEGORY_ITEMS → 并入名称最接近的大类（歧义则未归类）
+ *  - 每个主题恰好归一个大类；漏答/无效 → 保留原主题名
+ *  - 大类数超过目标 → 按承接条数保留前 N，其余并入最接近的大类
+ *  - 大类承接 < TAXONOMY_MIN_CATEGORY_ITEMS → 并入名称最接近的大类（歧义则保留原主题）
  *  - 主题承接 < MIN_NEW_FOLDER_ITEMS_FRESH → 不建子目录，条目直接落大类
  * 返回 null = 输出不可用（调用方回退原始主题，不失败）。
  */
@@ -130,17 +130,36 @@ export function applyTaxonomy(
         (catTopics.get(cat) ?? []).reduce((sum, t) => sum + (agg.get(t)?.count ?? 0), 0)
     let cats = [...catTopics.keys()]
 
-    // 超过目标数量：按承接条数保留前 N，其余并入未归类
+    const closestCat = (from: string, pool: string[]): string | null => {
+        const tokens = nameTokens(from)
+        let best: string | null = null
+        let bestScore = 0
+        let tie = false
+        for (const other of pool) {
+            if (other === from || other === '未归类') continue
+            const score = [...tokens].filter(t => nameTokens(other).has(t)).length
+            if (score > bestScore) {
+                best = other
+                bestScore = score
+                tie = false
+            } else if (score === bestScore && score > 0) tie = true
+        }
+        return best && !tie ? best : null
+    }
+
+    // 超过目标数量：按承接条数保留前 N，其余并入最接近的大类；无处可并则保留原主题，不进未归类
     if (cats.length > targetCount) {
         cats.sort((a, b) => catCount(b) - catCount(a))
+        const keep = cats.slice(0, targetCount)
         for (const cat of cats.slice(targetCount)) {
+            const dest = closestCat(cat, keep)
             for (const t of catTopics.get(cat) ?? []) {
                 assigned.delete(t)
-                assign('未归类', t)
+                assign(dest ?? t, t)
             }
             catTopics.delete(cat)
         }
-        cats = cats.slice(0, targetCount)
+        cats = keep
     }
 
     // 承接过少的大类 → 并入名称最接近的大类（歧义不猜）
@@ -160,10 +179,10 @@ export function applyTaxonomy(
                 tie = false
             } else if (score === bestScore && score > 0) tie = true
         }
-        const dest = best && !tie ? best : '未归类'
+        const dest = best && !tie ? best : null
         for (const t of catTopics.get(cat) ?? []) {
             assigned.delete(t)
-            assign(dest, t)
+            assign(dest ?? t, t)
         }
         catTopics.delete(cat)
         cats = cats.filter(c => c !== cat)
@@ -204,8 +223,8 @@ export function applyTaxonomy(
         }
         if (best && !tie) assign(best, topic)
     }
-    // 仍然无法归属 → 未归类
-    for (const t of agg.keys()) if (!assigned.has(t)) assign('未归类', t)
+    // D252：无法归属的主题保留原名，不新建「未归类」
+    for (const t of agg.keys()) if (!assigned.has(t)) assign(t, t)
     cats = [...catTopics.keys()]
 
     // 组装新树：大类 → 子目录（主题）。不足门槛的主题折进大类；未归类不设子目录。

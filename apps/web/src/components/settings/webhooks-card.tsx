@@ -130,7 +130,7 @@ export function WebhooksCard() {
             >
                 事件通知
             </SectionTitle>
-            <p className="text-muted-foreground text-[13px] leading-relaxed">
+            <p className="settings-help">
                 收藏动作发生时，向这些地址推送事件通知。隐私域名永不外发；内网地址默认拦截。
             </p>
 
@@ -179,9 +179,9 @@ export function WebhooksCard() {
                     </DialogHeader>
                     <div className="space-y-3">
                         <div className="space-y-1.5">
-                            <label className="text-muted-foreground block text-xs">接收地址</label>
+                            <label className="text-sm">接收地址</label>
                             <Input
-                                className="font-mono text-xs"
+                                className="h-8 font-mono text-xs"
                                 aria-invalid={!!urlErr}
                                 value={url}
                                 onChange={e => {
@@ -194,7 +194,7 @@ export function WebhooksCard() {
                             {urlErr && <p className="text-destructive text-[11px]">{urlErr}</p>}
                         </div>
                         <div className="space-y-1.5">
-                            <label className="text-muted-foreground block text-xs">订阅事件</label>
+                            <label className="text-sm">订阅事件</label>
                             <div className="flex flex-wrap items-center gap-1.5">
                                 {WEBHOOK_EVENTS.map(ev => (
                                     <button

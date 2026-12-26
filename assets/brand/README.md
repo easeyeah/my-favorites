@@ -1,41 +1,39 @@
-# my-favorites · Brand Kit v0.1（草案）
+# 藏舟 Favark · Brand Kit
 
-本地网页资料库：收藏 → 存档 → 交给 AI。极简 · 本地优先 · 开发者工具气质。
+对外品牌见 D196。图形标与官网纸舟同源。管理台界面仍用 D39 靛蓝主色，不把官网宣纸/朱砂视觉搬进控制台。
 
 ## 文件清单
 
 ```
-my-favorites-brand/
-├── index.html              # 品牌规范一页稿，本地双击即可打开
-├── assets/
-│   └── lockup.png          # 横排主标（图标 + my-favorites，含文字，位图）
+assets/brand/
+├── index.html              # 品牌规范一页稿
 └── svg/
-    ├── mark-color.svg      # 彩色图形标（透明底，独立使用）
+    ├── mark-color.svg      # 彩色纸舟（透明底，独立使用）
     ├── mark-black.svg      # 单色黑（打印 / 灰度）
-    ├── mark-white.svg     # 反白（黑底 / 深色模式）
-    ├── icon-white.svg     # 白底圆角方块 app 图标（默认）
-    └── icon-indigo.svg    # 靛蓝底圆角方块 app 图标（深色场景）
+    ├── mark-white.svg      # 反白（黑底 / 深色模式）
+    ├── icon-white.svg      # 白底圆角方块 app 图标（默认）
+    ├── icon-indigo.svg     # 靛蓝底圆角方块 app 图标（深色场景）
+    └── icon-extension-transparent.svg  # 扩展工具栏透明底图标
 ```
 
-## 色板（近似值，正式开发时用取色器校准）
+## 色板
 
 | 角色 | 色值 |
 |---|---|
-| 主色 · 深靛蓝 | `#4338CA` |
-| 辅助 · 中靛蓝 | `#4F46E5` |
-| 浅 · 灰蓝卡片 | `#C7D2FE` |
-| 文字 · 深灰 | `#1F2937` |
-| 底色 · 浅灰 | `#F4F6F9` |
+| 纸舟 · 深 | `#243DA8` |
+| 纸舟 · 中 | `#5677FA` |
+| 纸舟 · 浅 | `#879FFF` |
+| 界面主色 · 中靛蓝 | `#4F46E5` |
+| 界面主色 · hover | `#4338CA` |
 
 ## 使用规则
 
 - 安全边距：图标四周留出不少于图形高度 1/4 的空白。
-- 最小使用：图标不小于 16 px；横排主标不小于 96 px 高。
-- 卡片保持左下→右上的阶梯关系，不调换顺序。
-- 禁止：拉伸变形、换主色、加渐变 / 阴影 / 描边、在杂乱背景上直接放白底版。
+- 最小使用：图标不小于 16 px。
+- 禁止：拉伸变形、换主色、加渐变 / 阴影 / 描边、在杂乱背景上直接放反白版。
 
 ## 说明
 
-- SVG 图形 2026-11-19 起为**干净矢量重绘**（初版位图描摹有锯齿且色值偏暗，已弃用）：造型、阶梯与折角关系与原位图一致，色值校准至上方色板；`svg/` 目录为唯一权威母版，管理台/扩展引用的副本以 `apps/web/public/brand/` 与 `apps/extension/public/icon/` 为准。
-- 横排主标 `lockup.png` 含文字，文字部分未矢量化；正式使用时建议用设计工具排字，或直接引用位图。
-- 本规范为草案，色值与圆角在进入界面开发后可再校准。
+- 纸舟母版与 `my-favorites-website/assets/img/mark.svg` 同源。
+- `svg/` 为权威母版。管理台引用 `apps/web/public/brand/`，扩展引用 `apps/extension/public/brand/` 与 `apps/extension/public/icon/`。
+- 仓库名、包名 `my-favorites` / `@mf/*` 仍是工程代号。

@@ -1,4 +1,8 @@
-import { getConfig, saveConfig, trackEvent, type ExtensionConfig } from './api'
+import { canonicalServiceOrigin, sameServiceOrigin, tokenForServiceOrigin } from '@mf/shared'
+import { extensionClientHeaders, getConfig, saveConfig, trackEvent, type ExtensionConfig } from './api'
+import { getDeviceId } from './device'
+import { rememberFavoritesSyncPref } from './favorites-sync-default'
+import { shouldDeferDefaultSync } from './onboarding'
 import { isBrowserWritePaused } from './browser-write-pause'
 import { tokenDigest } from './token-digest'
 import { trackExtensionEvent } from './analytics'
@@ -18,8 +22,12 @@ async function exchange(origin: string, secret: string, step: 'preview' | 'confi
         credentials: 'omit',
         redirect: 'error',
         signal: AbortSignal.timeout(FETCH_MS),
-        headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
-        body: JSON.stringify({ secret, step }),
+        headers: {
+            'content-type': 'application/json',
+            ...(await extensionClientHeaders()),
+            ...(token ? { authorization: 'Bearer ' + token } : {}),
+        },
+        body: JSON.stringify({ secret, step, clientId: await getDeviceId({ register: false }) }),
     })
     const result = (await response.json()) as { token?: string; username: string; userId: string; hint?: string; reused?: boolean }
     if (!response.ok || !result.username) throw new Error(result.hint || RETRY)
@@ -29,17 +37,18 @@ async function exchange(origin: string, secret: string, step: 'preview' | 'confi
 async function check(cfg: ExtensionConfig, origin: string) {
     const current = await getConfig()
     if (
-        current.serverUrl !== cfg.serverUrl ||
+        !sameServiceOrigin(current.serverUrl, cfg.serverUrl) ||
         current.resumeAccount !== cfg.resumeAccount ||
         current.token !== cfg.token ||
-        current.serverTokens?.[origin] !== cfg.serverTokens?.[origin] ||
+        tokenForServiceOrigin(current.serverTokens, origin) !== tokenForServiceOrigin(cfg.serverTokens, origin) ||
         (await isBrowserWritePaused())
     )
         throw new Error('插件连接已变化或正在重导，请稍后重新连接。')
     return current
 }
 
-export const accountDigest = (origin: string, userId: string) => tokenDigest(JSON.stringify([origin, userId]))
+export const accountDigest = (origin: string, userId: string) =>
+    tokenDigest(JSON.stringify([canonicalServiceOrigin(origin), userId]))
 
 export async function connectAccount(
     cfg: ExtensionConfig,
@@ -48,21 +57,25 @@ export async function connectAccount(
     tabId: number,
     resume?: string,
 ) {
-    if (cfg.token && cfg.serverUrl !== origin) throw new Error('插件已连接其他服务，请先断开原连接。')
-    const token = cfg.token || cfg.serverTokens?.[origin]
+    if (cfg.token && !sameServiceOrigin(cfg.serverUrl, origin)) throw new Error('插件已连接其他服务，请先断开原连接。')
+    const token = cfg.token || tokenForServiceOrigin(cfg.serverTokens, origin)
     await check(cfg, origin)
     const { username, userId } = await exchange(origin, secret, 'preview', token)
     if (resume && (!userId || (await accountDigest(origin, userId)) !== resume)) throw new Error('identity_mismatch')
     await check(cfg, origin)
     const tab = await chrome.tabs.get(tabId)
-    if (tab.url !== origin + '/' + PAIR_HASH || !tab.active) throw new Error(RETRY)
+    if (!tab.url || !tab.active) throw new Error(RETRY)
+    const tabUrl = new URL(tab.url)
+    if (tabUrl.pathname !== '/' || tabUrl.search || tabUrl.hash !== PAIR_HASH || !sameServiceOrigin(tabUrl.origin, origin))
+        throw new Error(RETRY)
     const result = await exchange(origin, secret, 'confirm', token)
     const current = await check(cfg, origin)
     const next = result.reused ? token : result.token
     if (!next || username !== result.username) throw new Error(RETRY)
     if (!current.token) {
         const servers = current.servers ?? []
-        const known = servers.find(s => s.url === origin)
+        const serviceUrl = canonicalServiceOrigin(origin)
+        const known = servers.find(s => sameServiceOrigin(s.url, serviceUrl))
         let deployment = known?.deployment
         if (!deployment) {
             try {
@@ -78,23 +91,32 @@ export async function connectAccount(
         }
         deployment = deployment ?? 'selfhosted'
         const mode = deployment === 'cloud' ? ('cloud' as const) : ('self' as const)
-        if (!known) servers.push({ url: origin, label: new URL(origin).host, mode, deployment })
+        if (!known) servers.push({ url: serviceUrl, label: new URL(serviceUrl).host, mode, deployment })
         else {
             known.mode = mode
             known.deployment = deployment
         }
         await saveConfig({
-            serverUrl: origin,
-            activeServer: origin,
+            serverUrl: serviceUrl,
+            activeServer: serviceUrl,
             servers,
             serverMode: mode,
             deployment,
             accountName: username,
             resumeAccount: '',
             token: next,
-            serverTokens: { ...current.serverTokens, [origin]: next },
-            favoritesSync: false,
+            serverTokens: { ...current.serverTokens, [serviceUrl]: next },
         })
+        const nextCfg = await getConfig()
+        if (nextCfg.favoritesSyncPref !== false) {
+            await rememberFavoritesSyncPref(true)
+            if (!(await shouldDeferDefaultSync())) {
+                const { setFavoritesSync } = await import('./sync')
+                await setFavoritesSync(true, { wait: false }).catch(err =>
+                    console.warn('连接后未能开启默认同步', String(err).slice(0, 200)),
+                )
+            }
+        }
         void trackExtensionEvent(
             {
                 serverUrl: origin,

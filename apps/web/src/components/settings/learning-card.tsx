@@ -1,234 +1,249 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Sparkles, Trash2 } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { EmptyHint, Switch, toast } from '@/components/shared'
+import { Fragment, useCallback, useEffect, useState } from 'react'
+import { History } from 'lucide-react'
 import { useShell } from '@/components/layout'
-import { ApiError, apiCall } from '@/lib/api'
+import { NumberedPagination, Switch, toast } from '@/components/shared'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { apiCall } from '@/lib/api'
+import { LearningHistory } from './learning-history'
+import { SectionTitle } from './section-title'
+import { SettingsRow } from './settings-row'
 
-// ---------- 整理偏好（原型 12：偏好记忆可见性——查看 / 删除已记忆规则） ----------
+interface LearningStatus {
+    enabled?: boolean
+    activeModel: number | null
+    sampleCount: number
+    modelSampleCount: number
+    metrics: { directPrecision?: number | null } | null
+    lastTrainedAt: string | null
+    lastError: string | null
+}
+
+interface FolderSuggestion {
+    id: string
+    label: string
+    count: number
+}
+
+const SUGGESTIONS_PAGE_SIZE = 10
 
 export function LearningCard() {
     const { cfg } = useShell()
-    const [enabled, setEnabled] = useState(true)
-    const [status, setStatus] = useState<{
-        enabled?: boolean
-        activeModel: number | null
-        sampleCount: number
-        modelSampleCount: number
-        metrics: Record<string, unknown> | null
-        lastTrainedAt: string | null
-        lastError: string | null
-    } | null>(null)
-    const [signals, setSignals] = useState<
-        Array<{
-            id: string
-            title: string
-            from_name: string | null
-            to_name: string | null
-            kind: string
-            created_at: string
-        }>
-    >([])
-    const [candidates, setCandidates] = useState<Array<{ id: string; label: string; count: number; cohesion: number }>>(
-        [],
-    )
+    const [status, setStatus] = useState<LearningStatus | null>(null)
+    const [suggestions, setSuggestions] = useState<FolderSuggestion[]>([])
+    const [page, setPage] = useState(1)
+    const [loadError, setLoadError] = useState(false)
+    const [busy, setBusy] = useState(false)
     const [confirmReset, setConfirmReset] = useState(false)
 
-    const reload = useCallback(() => {
-        void Promise.all([
-            apiCall<typeof status>(cfg, '/learning/status'),
-            apiCall<{ items: typeof signals }>(cfg, '/learning/signals'),
-            apiCall<{ items: typeof candidates }>(cfg, '/learning/candidates'),
-        ])
-            .then(([s, r, c]) => {
-                setStatus(s)
-                setEnabled(s?.enabled !== false)
-                setSignals(r.items)
-                setCandidates(c.items)
-            })
-            .catch(() => undefined)
+    const reload = useCallback(async (signal?: AbortSignal) => {
+        try {
+            const [nextStatus, response] = await Promise.all([
+                apiCall<LearningStatus>(cfg, '/learning/status', { signal }),
+                apiCall<{ items: FolderSuggestion[] }>(cfg, '/learning/candidates', { signal }),
+            ])
+            if (signal?.aborted) return
+            setStatus(nextStatus)
+            setSuggestions(response.items)
+            setPage(current => Math.min(current, Math.max(1, Math.ceil(response.items.length / SUGGESTIONS_PAGE_SIZE))))
+            setLoadError(false)
+        } catch {
+            if (!signal?.aborted) setLoadError(true)
+        }
     }, [cfg])
 
     useEffect(() => {
-        reload()
+        const controller = new AbortController()
+        void reload(controller.signal)
+        return () => controller.abort()
     }, [reload])
 
-    const saveEnabled = async (value: boolean) => {
-        setEnabled(value)
+    const runAction = async (action: () => Promise<void>, errorLabel: string) => {
+        setBusy(true)
         try {
-            await apiCall(cfg, '/settings/prefs', { method: 'PATCH', body: JSON.stringify({ learningEnabled: value }) })
-            await reload()
-        } catch (e) {
-            setEnabled(!value)
-            toast.err(`保存失败：${e instanceof ApiError ? e.message : String(e)}`)
+            await action()
+        } catch (error) {
+            toast.err(`${errorLabel}：${error instanceof Error ? error.message : String(error)}`)
+        } finally {
+            setBusy(false)
         }
     }
 
-    const retrain = async () => {
-        try {
-            await apiCall(cfg, '/learning/retrain', { method: 'POST' })
-            toast.ok('私有分类模型已排队重训')
-        } catch (e) {
-            toast.err(`重训失败：${e instanceof ApiError ? e.message : String(e)}`)
-        }
-    }
+    const saveEnabled = (value: boolean) => runAction(async () => {
+        await apiCall(cfg, '/settings/prefs', { method: 'PATCH', body: JSON.stringify({ learningEnabled: value }) })
+        setStatus(current => current && { ...current, enabled: value })
+    }, '保存失败')
 
-    const rollback = async () => {
-        try {
-            await apiCall(cfg, '/learning/rollback', { method: 'POST' })
-            toast.ok('已回退到上一模型版本')
-            reload()
-        } catch (e) {
-            toast.err(`回退失败：${e instanceof ApiError ? e.message : String(e)}`)
-        }
-    }
+    const retrain = () => runAction(async () => {
+        await apiCall(cfg, '/learning/retrain', { method: 'POST' })
+        toast.ok('已安排重新学习')
+    }, '无法重新学习')
 
-    const reset = async () => {
-        try {
-            await apiCall(cfg, '/learning/reset', { method: 'POST' })
-            setConfirmReset(false)
-            toast.ok('已清空私有学习数据')
-            reload()
-        } catch (e) {
-            toast.err(`清空失败：${e instanceof ApiError ? e.message : String(e)}`)
-        }
-    }
+    const rollback = () => runAction(async () => {
+        await apiCall(cfg, '/learning/rollback', { method: 'POST' })
+        toast.ok('已回退到上一版分类模型')
+        await reload()
+    }, '回退失败')
 
-    const deleteSignal = async (id: string) => {
-        try {
-            await apiCall(cfg, `/learning/signals/${encodeURIComponent(id)}`, { method: 'DELETE' })
-            reload()
-        } catch (e) {
-            toast.err(`删除失败：${e instanceof ApiError ? e.message : String(e)}`)
-        }
-    }
+    const reset = () => runAction(async () => {
+        await apiCall(cfg, '/learning/reset', { method: 'POST' })
+        setConfirmReset(false)
+        toast.ok('已清空学习数据')
+        await reload()
+    }, '清空失败')
 
-    const resolveCandidate = async (id: string, action: 'accept' | 'dismiss') => {
-        try {
-            await apiCall(cfg, `/learning/candidates/${encodeURIComponent(id)}/${action}`, {
-                method: 'POST',
-                body: '{}',
-            })
-            toast.ok(action === 'accept' ? '已接受新分类候选' : '已忽略候选')
-            reload()
-        } catch (e) {
-            toast.err(`操作失败：${e instanceof ApiError ? e.message : String(e)}`)
-        }
-    }
+    const resolveSuggestion = (id: string, action: 'accept' | 'dismiss') => runAction(async () => {
+        await apiCall(cfg, `/learning/candidates/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: '{}' })
+        toast.ok(action === 'accept' ? '已创建目录并移入书签' : '已忽略建议')
+        await reload()
+    }, '操作失败')
 
     return (
-        <div className="text-sm">
-            <div className="mb-4 flex items-center justify-between gap-4 rounded-lg bg-muted/40 px-3 py-2.5">
-                <div>
-                    <p className="font-medium">自动学习</p>
-                    <p className="text-muted-foreground mt-0.5 text-xs">
-                        只记录真实移动与纠正；关闭不影响现有规则与 LLM。
-                    </p>
+        <div className="flex flex-col gap-5">
+            <SettingsRow label="自动学习" hint="你移动书签或确认分类时，AI 会记住你的分类习惯。">
+                <Switch
+                    checked={status !== null && status.enabled !== false}
+                    onChange={value => void saveEnabled(value)}
+                    label="自动学习"
+                    disabled={!status || busy}
+                />
+            </SettingsRow>
+
+            {status && <LearningOverview status={status} />}
+            {loadError && (
+                <div className="flex flex-wrap items-center gap-2">
+                    <p role="status" className="settings-help">暂时无法加载学习概览。</p>
+                    <Button size="xs" variant="outline" onClick={() => void reload()}>重试</Button>
                 </div>
-                <Switch checked={enabled} onChange={v => void saveEnabled(v)} label="自动学习" />
-            </div>
+            )}
+            {!status && !loadError && <p role="status" className="settings-help">正在加载学习概览…</p>}
 
-            <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {[
-                    ['模型版本', status?.activeModel ? `v${status.activeModel}` : '影子'],
-                    ['学习记录', String(status?.sampleCount ?? 0)],
-                    ['训练样本', String(status?.modelSampleCount ?? 0)],
-                    [
-                        '直出指标',
-                        status?.metrics?.directPrecision == null
-                            ? '待校准'
-                            : `${Math.round(Number(status.metrics.directPrecision) * 100)}%`,
-                    ],
-                ].map(([label, value]) => (
-                    <div key={label} className="rounded-lg bg-muted/30 px-3 py-2">
-                        <p className="text-muted-foreground text-xs">{label}</p>
-                        <p className="mt-0.5 font-semibold">{value}</p>
-                    </div>
-                ))}
-            </div>
-            {status?.lastError && <p className="text-xs text-amber-600">{status.lastError}</p>}
-
-            <div className="mb-4 flex flex-wrap gap-2">
-                <Button size="sm" variant="outline" onClick={() => void retrain()}>
-                    <Sparkles className="mr-1.5 size-3.5" />
-                    重新学习
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => void rollback()}>
-                    回退上一版
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => setConfirmReset(true)}>
-                    <Trash2 className="mr-1.5 size-3.5" />
-                    清空学习数据
-                </Button>
-            </div>
-
-            {candidates.length > 0 && (
-                <div className="mb-4">
-                    <p className="mb-2 text-xs font-semibold">新分类候选</p>
-                    <ul className="divide-border/60 divide-y">
-                        {candidates.map(c => (
-                            <li key={c.id} className="flex items-center gap-3 py-2">
-                                <div className="min-w-0 flex-1">
-                                    <p className="font-medium">{c.label}</p>
-                                    <p className="text-muted-foreground text-xs">
-                                        {c.count} 条 · 凝聚度 {c.cohesion.toFixed(2)}
-                                    </p>
-                                </div>
-                                <Button size="xs" onClick={() => void resolveCandidate(c.id, 'accept')}>
-                                    接受
-                                </Button>
-                                <Button
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() => void resolveCandidate(c.id, 'dismiss')}
-                                >
-                                    忽略
-                                </Button>
-                            </li>
+            {suggestions.length > 0 && (
+                <section aria-label="目录建议">
+                    <SectionTitle>目录建议</SectionTitle>
+                    <p className="settings-help mb-2">接受后会创建目录，并把对应的书签移进去。</p>
+                    <ul>
+                        {suggestions.slice((page - 1) * SUGGESTIONS_PAGE_SIZE, page * SUGGESTIONS_PAGE_SIZE).map((item, index) => (
+                            <Fragment key={item.id}>
+                                {index > 0 && <li aria-hidden="true" className="bg-border/60 h-px" />}
+                                <li className="data-row list-row">
+                                    <div className="min-w-0 flex-1">
+                                        <p className="break-words">{item.label}</p>
+                                        <p className="text-muted-foreground text-xs">{item.count} 条主题相近的书签</p>
+                                    </div>
+                                    <Button size="xs" variant="outline" disabled={busy} onClick={() => void resolveSuggestion(item.id, 'accept')}>
+                                        接受
+                                    </Button>
+                                    <Button size="xs" variant="ghost" disabled={busy} onClick={() => void resolveSuggestion(item.id, 'dismiss')}>
+                                        忽略
+                                    </Button>
+                                </li>
+                            </Fragment>
                         ))}
                     </ul>
-                </div>
+                    <NumberedPagination
+                        page={page}
+                        total={suggestions.length}
+                        pageSize={SUGGESTIONS_PAGE_SIZE}
+                        disabled={busy}
+                        label="目录建议分页"
+                        onPageChange={setPage}
+                    />
+                </section>
             )}
 
-            <p className="mb-1 text-xs font-semibold">最近学习记录</p>
-            {signals.length === 0 ? (
-                <EmptyHint>尚未记录真实分类纠正。</EmptyHint>
-            ) : (
-                <ul className="divide-border/60 divide-y">
-                    {signals.slice(0, 20).map(s => (
-                        <li key={s.id} className="flex items-center gap-3 py-2">
-                            <div className="min-w-0 flex-1">
-                                <p className="truncate text-sm">{s.title}</p>
-                                <p className="text-muted-foreground text-xs">
-                                    {s.from_name ?? '未分类'} → {s.to_name ?? '未归类'} · {s.kind}
-                                </p>
+            <div className="flex flex-col gap-3">
+                <Dialog>
+                    <DialogTrigger asChild>
+                        <Button size="xs" variant="ghost" className="text-muted-foreground -ml-2 self-start">
+                            <History aria-hidden="true" />
+                            查看最近学习记录
+                        </Button>
+                    </DialogTrigger>
+                    <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+                        <DialogHeader className="pr-5 text-left">
+                            <DialogTitle>最近学习记录</DialogTitle>
+                            <DialogDescription>这些是 AI 用来了解你分类习惯的操作，例如你把书签从一个目录移到另一个目录。</DialogDescription>
+                        </DialogHeader>
+                        <LearningHistory onRemove={() => void reload()} />
+                    </DialogContent>
+                </Dialog>
+
+                <section aria-label="高级管理">
+                    <SectionTitle>高级管理</SectionTitle>
+                    <div className="flex flex-col gap-3">
+                        <p className="settings-help">关闭自动学习后，已有的整理规则仍可使用。</p>
+                        {status && (
+                            <div className="settings-help">
+                                <p>{status.activeModel ? `当前分类模型 v${status.activeModel}` : '暂无启用的分类模型'}</p>
+                                {status.metrics?.directPrecision != null && (
+                                    <p>模型自动归类评估准确率 {Math.round(status.metrics.directPrecision * 100)}%</p>
+                                )}
+                                {status.lastTrainedAt && <p>最近训练 {new Date(status.lastTrainedAt).toLocaleString('zh-CN')}</p>}
+                                {status.lastError && <p>最近训练提示：{status.lastError}</p>}
                             </div>
-                            <Button size="xs" variant="ghost" onClick={() => void deleteSignal(s.id)}>
-                                <Trash2 className="size-3.5" />
-                                <span className="sr-only">删除记忆</span>
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                            <Button size="sm" variant="outline" disabled={!status || busy} onClick={() => void retrain()}>
+                                重新学习
                             </Button>
-                        </li>
-                    ))}
-                </ul>
-            )}
+                            <Button size="sm" variant="outline" disabled={!status || busy} onClick={() => void rollback()}>
+                                回退上一版
+                            </Button>
+                            <Button size="sm" variant="outline" disabled={!status || busy} onClick={() => setConfirmReset(true)}>
+                                清空学习数据
+                            </Button>
+                        </div>
+                    </div>
+                </section>
+            </div>
 
             <Dialog open={confirmReset} onOpenChange={setConfirmReset}>
                 <DialogContent>
                     <DialogHeader>
-                        <DialogTitle>清空私有学习数据？</DialogTitle>
-                        <DialogDescription>将删除学习信号、模型版本与候选。现有目录和书签不受影响。</DialogDescription>
+                        <DialogTitle>清空学习数据？</DialogTitle>
+                        <DialogDescription>这会删除分类操作的记录、分类模型和目录建议。收藏的书签和目录会保留。</DialogDescription>
                     </DialogHeader>
                     <DialogFooter>
                         <DialogClose asChild>
                             <Button variant="outline">取消</Button>
                         </DialogClose>
-                        <Button variant="destructive" onClick={() => void reset()}>
+                        <Button variant="destructive" disabled={busy} onClick={() => void reset()}>
                             清空
                         </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
         </div>
+    )
+}
+
+function LearningOverview({ status }: { status: LearningStatus }) {
+    const max = Math.max(status.sampleCount, status.modelSampleCount)
+    return (
+        <figure className="settings-block flex flex-col gap-3" aria-label="学习概览">
+            <figcaption>
+                <p className="font-semibold">学习概览</p>
+                <p className="settings-help mt-1">
+                    {max === 0 ? '还没有可供学习的分类操作。' : 'AI 会从符合条件的分类操作中生成分类记忆。'}
+                </p>
+            </figcaption>
+            {max > 0 && (
+                <ul className="flex flex-col gap-3">
+                    {[
+                        { label: '已收集的分类操作', count: status.sampleCount },
+                        { label: '当前分类记忆参考的操作', count: status.modelSampleCount },
+                    ].map(({ label, count }) => (
+                        <li key={label} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1.5">
+                            <span className="text-xs">{label}</span>
+                            <span className="font-semibold tabular-nums">{count.toLocaleString('zh-CN')} 条</span>
+                            <div aria-hidden="true" className="bg-background col-span-2 h-2 overflow-hidden rounded-full">
+                                <div className="bg-primary h-full rounded-full" style={{ width: `${(count / max) * 100}%` }} />
+                            </div>
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </figure>
     )
 }
