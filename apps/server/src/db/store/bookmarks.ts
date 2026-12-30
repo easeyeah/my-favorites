@@ -106,24 +106,28 @@ export const bookmarksMethods = {
 
     findByCanonical(this: Store, urlCanonical: string): BookmarkRow | undefined {
         return this.db.prepare('SELECT * FROM bookmarks WHERE url_canonical = ?').get(urlCanonical) as
-            BookmarkRow | undefined
+            | BookmarkRow
+            | undefined
     },
 
-    createBookmark(this: Store, input: {
-        folderId: string
-        urlRaw: string
-        urlCanonical: string
-        title: string
-        description?: string | null
-        faviconUrl?: string | null
-        addedAt?: string
-        /** D151：继承的私密标记必须与首次 INSERT/变更日志原子写入，不能先公开再补改。 */
-        isPrivate?: boolean | 0 | 1
-        /** 查重键规则版本（DEV-13；与 @mf/shared URL_KEY_RULES_VERSION 一致） */
-        urlKeyVersion?: number
-        /** 仅批量操作在同一同步调用栈内已校验整批配额时提供。 */
-        batchCapacityChecked?: true
-    }): BookmarkRow {
+    createBookmark(
+        this: Store,
+        input: {
+            folderId: string
+            urlRaw: string
+            urlCanonical: string
+            title: string
+            description?: string | null
+            faviconUrl?: string | null
+            addedAt?: string
+            /** D151：继承的私密标记必须与首次 INSERT/变更日志原子写入，不能先公开再补改。 */
+            isPrivate?: boolean | 0 | 1
+            /** 查重键规则版本（DEV-13；与 @mf/shared URL_KEY_RULES_VERSION 一致） */
+            urlKeyVersion?: number
+            /** 仅批量操作在同一同步调用栈内已校验整批配额时提供。 */
+            batchCapacityChecked?: true
+        },
+    ): BookmarkRow {
         if (!input.batchCapacityChecked) this.assertBookmarkCapacity?.(1)
         const row: BookmarkRow = {
             id: newId(),
@@ -242,7 +246,11 @@ export const bookmarksMethods = {
         return before
     },
 
-    deleteBookmark(this: Store, id: string, opts: { skipMirrorRemoveForDevice?: string } = {}): BookmarkRow | undefined {
+    deleteBookmark(
+        this: Store,
+        id: string,
+        opts: { skipMirrorRemoveForDevice?: string } = {},
+    ): BookmarkRow | undefined {
         const before = this.getBookmark(id)
         if (!before) return undefined
         // D44 受控镜像删除 / D46：有浏览器身份映射（A2-1）的书签入队 remove 操作。
@@ -293,7 +301,10 @@ export const bookmarksMethods = {
     },
 
     /** D46 首次对齐：本设备全部身份映射 + 应用侧书签是否仍存在（孤儿映射=库已删，浏览器侧待清） */
-    identitiesWithState(this: Store, deviceId: string): Array<{
+    identitiesWithState(
+        this: Store,
+        deviceId: string,
+    ): Array<{
         browser_bookmark_id: string
         app_bookmark_id: string
         app_exists: boolean
@@ -341,10 +352,12 @@ export const bookmarksMethods = {
         const page = filter?.limit === 'all' ? '' : ` LIMIT ${limit} OFFSET ${offset}`
         // D190 排序在 LIMIT 前完成。物化一次供 SQLite 建临时索引，避免逐行扫描 JSON。
         const ordered = filter?.browserOrder
-        const prefix = ordered ? `WITH ranks AS MATERIALIZED (
+        const prefix = ordered
+            ? `WITH ranks AS MATERIALIZED (
             SELECT value AS app_id, key AS pos FROM json_each(
                 (SELECT value FROM sync_meta WHERE key = 'browser_order'), '$.bookmarks')
-        ) ` : ''
+        ) `
+            : ''
         const rankJoin = ordered ? 'LEFT JOIN ranks ON ranks.app_id = b.id' : ''
         const rankOrder = ordered ? 'ranks.pos IS NULL, ranks.pos, ' : ''
         const pinOrder = filter?.recent ? '' : joined ? 'b.pinned DESC, ' : 'pinned DESC, '
@@ -416,7 +429,10 @@ export const bookmarksMethods = {
      * 资料行、转换候选、收纳盒状态；发起设备残留待执行镜像操作置 cancelled（目标 id 已失效）。
      * 保留：收纳盒/锚点系统目录、设置、版本历史、操作日志、学习信号（按书签 JOIN，孤儿行无害）。
      */
-    resetLibraryForReimport(this: Store, deviceId?: string): {
+    resetLibraryForReimport(
+        this: Store,
+        deviceId?: string,
+    ): {
         bookmarks: number
         folders: number
         materials: number
@@ -444,11 +460,18 @@ export const bookmarksMethods = {
             // D148 事故补注：重导入的 ingest 写路径与双向同步 sync-apply 写路径会并发建同名目录，
             // 各自 ensurePath 看不见对方 → 顶级目录成对重复（本库曾现 A AI×2…）。故端点层强制
             // 调用设备先关同步（sync_gate），此处不再兜底。
-            const bms = this.db
-                .prepare('SELECT id, url_canonical, title, folder_id FROM bookmarks')
-                .all() as Array<{ id: string; url_canonical: string; title: string; folder_id: string }>
+            const bms = this.db.prepare('SELECT id, url_canonical, title, folder_id FROM bookmarks').all() as Array<{
+                id: string
+                url_canonical: string
+                title: string
+                folder_id: string
+            }>
             for (const b of bms) {
-                this.recordChange('bookmark', b.id, 'delete', { url: b.url_canonical, title: b.title, folder_id: b.folder_id })
+                this.recordChange('bookmark', b.id, 'delete', {
+                    url: b.url_canonical,
+                    title: b.title,
+                    folder_id: b.folder_id,
+                })
             }
             report.bookmarks = bms.length
             this.db.exec('DELETE FROM bookmarks')
@@ -588,33 +611,36 @@ export const bookmarksMethods = {
     },
 
     /** D73 迁移回灌：书签按导出原样直插（保留原 id/时间；主键或约束冲突 = 已存在，返回 false 由调用方计 skipped） */
-    insertImportedBookmark(this: Store, b: {
-        id: string
-        folder_id: string
-        url_raw: string
-        url_canonical: string
-        title: string
-        description: string | null
-        status: string
-        favicon_url: string | null
-        cover_url: string | null
-        added_at: string
-        last_checked_at: string | null
-        pinned: number
-        is_private: number
-        created_at: string
-        /** D136：生命周期列随导出原样回灌（此前丢失 → 软归档/已转资料书签复活、修订基线归零） */
-        archived_into?: string | null
-        materialized_at?: string | null
-        materialized_from_folder_id?: string | null
-        materialized_generation?: number
-        materialized_version_id?: string | null
-        content_revision?: number
-        site_type?: string | null
-        suspect_streak?: number
-        last_fail_reason?: string | null
-        url_key_version?: number
-    }): boolean {
+    insertImportedBookmark(
+        this: Store,
+        b: {
+            id: string
+            folder_id: string
+            url_raw: string
+            url_canonical: string
+            title: string
+            description: string | null
+            status: string
+            favicon_url: string | null
+            cover_url: string | null
+            added_at: string
+            last_checked_at: string | null
+            pinned: number
+            is_private: number
+            created_at: string
+            /** D136：生命周期列随导出原样回灌（此前丢失 → 软归档/已转资料书签复活、修订基线归零） */
+            archived_into?: string | null
+            materialized_at?: string | null
+            materialized_from_folder_id?: string | null
+            materialized_generation?: number
+            materialized_version_id?: string | null
+            content_revision?: number
+            site_type?: string | null
+            suspect_streak?: number
+            last_fail_reason?: string | null
+            url_key_version?: number
+        },
+    ): boolean {
         try {
             this.db
                 .prepare(
@@ -759,7 +785,8 @@ export const bookmarksMethods = {
     // ---------- domain_cache ----------
     lookupDomain(this: Store, domain: string): string | undefined {
         const row = this.db.prepare('SELECT category FROM domain_cache WHERE domain = ?').get(domain) as
-            { category: string } | undefined
+            | { category: string }
+            | undefined
         return row?.category
     },
 
@@ -804,7 +831,8 @@ export const bookmarksMethods = {
         return out
     },
 
-    topClickedBookmarks(this: Store, 
+    topClickedBookmarks(
+        this: Store,
         limit = 8,
     ): Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }> {
         return this.db
@@ -828,7 +856,10 @@ export const bookmarksMethods = {
      * 修「磁贴为空 → 整区隐藏 → 永远无点击」的自引用死循环（真实库 bookmark_click 恒 0）。
      * basis 供前端诚实切换标签，不把最近添加冒充最常访问。可见性边界与 topClickedBookmarks 一致（DEV-02）。
      */
-    ntpTiles(this: Store, limit = 8): {
+    ntpTiles(
+        this: Store,
+        limit = 8,
+    ): {
         basis: 'clicks' | 'recent'
         items: Array<{ id: string; title: string; url_canonical: string; favicon_url: string | null; clicks: number }>
     } {
