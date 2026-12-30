@@ -51,3 +51,67 @@ it('低置信与没有配置模型分别说明原因', async () => {
     env = makeEnv(null)
     expect((await env.pipeline.suggestWithLlmFallback(url, title)).emptyReason).toBe('unconfigured')
 })
+
+it('分类取证不把导航下载入口喂给模型，正文用途仍可编号引用', async () => {
+    const productTitle = 'PhoneBridge · Your Android phone and your PC, working as one'
+    const productUrl = 'https://phonebridge.org/'
+    const html =
+        '<html><head><title>' + productTitle + '</title>' +
+        '<meta name="description" content="Notifications, texts and calls on your PC. Files and clipboard both ways.">' +
+        '</head><body><header><nav>Features Docs Download English Deutsch 日本語 简体中文</nav></header>' +
+        '<main><p>Your Android phone and your PC, working as one. Notifications, texts and calls on your PC.</p></main>' +
+        '<footer>Help Privacy</footer></body></html>'
+    const chatJson = vi.fn(async (messages: { content: string }[]) => {
+        if (messages[0]!.content.includes('映射到用户现有目录')) {
+            const folders = JSON.parse(messages[1]!.content).folders as Array<{ index: number; path: string[] }>
+            return { matches: [{ index: folders.find(f => f.path.at(-1) === '远程控制')!.index, relation: 'same', confidence: 0.92 }] }
+        }
+        const evidence = messages[1]!.content
+        expect(evidence).toContain('working as one')
+        expect(evidence).not.toMatch(/Deutsch|日本語|简体中文/)
+        expect(evidence).not.toContain('Features Docs Download')
+        const id = Number(/\[(\d+)\] 正文摘录:/.exec(evidence)?.[1])
+        return { purpose: { action: '同步', object: '手机与电脑', label: '远程控制', evidenceId: id, confidence: 0.93 } }
+    })
+    env = makeEnv({ chatJson } as unknown as LlmClient, false, { crawlFetcher: async () => ({
+        ok: true, status: 200, readBody: async () => Buffer.from(html), dispose: () => {},
+    }) })
+    const folder = env.store.createFolder('远程控制', null)
+    const result = await env.pipeline.suggestWithLlmFallback(productUrl, productTitle)
+    expect(result).toMatchObject({ folderId: folder.id, source: 'llm' })
+    expect(result.candidates[0]?.reason).toContain('页面用途「远程控制」')
+})
+
+it('产品自己的下载页若先被判成软件下载，会再判一次并改按产品能力归类', async () => {
+    const productUrl = 'https://phonebridge.org/download'
+    const productTitle = 'Download · PhoneBridge'
+    const html =
+        '<html><head><title>' + productTitle + '</title>' +
+        '<meta name="description" content="Download PhoneBridge for Android and Windows.">' +
+        '</head><body><main><p>Install PhoneBridge on your PC and phone, then pair them to read notifications.</p></main></body></html>'
+    let purposeCalls = 0
+    const chatJson = vi.fn(async (messages: { content: string }[]) => {
+        if (messages[0]!.content.includes('映射到用户现有目录')) {
+            const folders = JSON.parse(messages[1]!.content).folders as Array<{ index: number; path: string[] }>
+            return { matches: [{ index: folders.find(f => f.path.at(-1) === '远程控制')!.index, relation: 'same', confidence: 0.9 }] }
+        }
+        purposeCalls += 1
+        if (purposeCalls === 1) {
+            return { purpose: { action: '下载', object: 'PhoneBridge', label: '软件下载', evidenceId: 3, confidence: 0.9 } }
+        }
+        expect(messages[0]!.content).toContain('不要返回软件下载')
+        expect(messages[1]!.content).toContain('pair them to read notifications')
+        expect(messages[1]!.content).not.toContain('TITLE:')
+        expect(messages[1]!.content).not.toContain('页面描述:')
+        return { purpose: { action: '同步', object: '手机与电脑', label: '远程控制', evidenceId: 1, confidence: 0.92 } }
+    })
+    env = makeEnv({ chatJson } as unknown as LlmClient, false, { crawlFetcher: async () => ({
+        ok: true, status: 200, readBody: async () => Buffer.from(html), dispose: () => {},
+    }) })
+    env.store.createFolder('资源下载', null)
+    const folder = env.store.createFolder('远程控制', null)
+    const result = await env.pipeline.suggestWithLlmFallback(productUrl, productTitle)
+    expect(purposeCalls).toBe(2)
+    expect(result).toMatchObject({ folderId: folder.id, source: 'llm' })
+    expect(result.candidates.map(c => c.name)).not.toContain('资源下载')
+})

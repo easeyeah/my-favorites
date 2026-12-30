@@ -16,7 +16,7 @@ export function isPlaceholderTitle(title: string, urlRaw: string): boolean {
     return t === '' || t === urlRaw.trim()
 }
 
-/** D142：HTML → 页面 snippet 共享提取（crawlOne 取证与 suggest 内容增强共用，D102 收口）。
+/** D142：HTML → 页面 snippet 共享提取（crawlOne 取证；分类取证先经 prepareClassifyHtml 再调用本函数）。
  *  粗取口径：title + meta/og description + 剥脚本样式标签后的正文摘录（maxChars 截断）。
  *  D166 链接保留：`<a href>` 转 Markdown 链接后再剥其余标签——网盘/下载地址等 href 是
  *  资源类资料的核心内容，剥标签一律丢弃会让「下载地址搞没了」（用户实测）；实体解码

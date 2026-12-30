@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { LlmClient } from '@mf/ai/llm-client'
 import { makeEnv, type TestEnv } from '../test-env'
-import { decidePurpose } from '../../src/services/pipeline/purpose'
+import { decidePurpose, ownBrandSoftwareDownload } from '../../src/services/pipeline/purpose'
 
 let env: TestEnv
 afterEach(async () => {
@@ -79,6 +79,25 @@ it('收纳盒只接受同条目的证据，批量错引滞留，已归位动作�
     expect(result.versionId).toBeTruthy()
     expect(env.store.getBookmark(b.id)?.folder_id).toBe(inbox.id)
     expect(env.store.getInboxState(b.id)?.state).toBe('ambiguous')
+})
+
+it('软件自己的下载页不能按软件下载收录，软件园下载具体应用仍可以', () => {
+    expect(ownBrandSoftwareDownload(
+        { label: '软件下载', action: '下载', object: 'PhoneBridge' },
+        'https://phonebridge.org/download',
+    )).toBe(true)
+    expect(ownBrandSoftwareDownload(
+        { label: '软件下载', action: '下载', object: '绘图软件' },
+        'https://phonebridge.org/download',
+    )).toBe(false)
+    expect(ownBrandSoftwareDownload(
+        { label: '软件下载', action: '下载', object: 'Chrome' },
+        'https://macwk.net/chrome',
+    )).toBe(false)
+    expect(ownBrandSoftwareDownload(
+        { label: '手机电脑互联', action: '连接', object: 'PhoneBridge' },
+        'https://phonebridge.org/',
+    )).toBe(false)
 })
 
 it('动宾互换须有原文和共同动作，不把教程或歧义条目当成操作工具', () => {

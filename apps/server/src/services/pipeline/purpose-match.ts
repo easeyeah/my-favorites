@@ -21,5 +21,7 @@ export function supportsPurpose(p: { label: string; action?: string }, folder: s
     if (/^(?:发现|浏览|分享|交流|推荐|讨论|学习|介绍|和|与|、)+$/.test(action)) return false
     if (label === name) return true
     if (/社区|论坛|交流|导航|教程|资讯|评测|推荐|发现|分享/.test(label)) return false
+    // 下载目录只认用途名。产品下载页的动作常是安装，不能据此把「跨设备传输」送进资源下载。
+    if (/^(?:软件|资源|应用|文件)下载$/.test(name)) return capability[1].test(label)
     return capability[1].test(label) || capability[1].test(action)
 }

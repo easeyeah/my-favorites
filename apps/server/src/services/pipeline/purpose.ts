@@ -1,5 +1,5 @@
 import { supportsPurpose } from './purpose-match'
-import { AUTO_MOVE_CONFIDENCE, normalizeFolderName, PRIVATE_FOLDER_NAME, splitCategoryPath, stripFolderCodePrefix } from '@mf/shared'
+import { AUTO_MOVE_CONFIDENCE, canonicalizeUrl, normalizeFolderName, PRIVATE_FOLDER_NAME, splitCategoryPath, stripFolderCodePrefix } from '@mf/shared'
 
 /** D179 所有模型分类入口共用。证据必须来自这一条页面，不能引用用户目录、邻项或模型生成的解释。 */
 export const PURPOSE_LABEL_MAX = 12 // 与整理主题名上限一致
@@ -21,7 +21,7 @@ const EVIDENCE_INSTRUCTIONS = PURPOSE_TASK +
 export const BLIND_PURPOSE_SCHEMA =
     '"purpose":{"action":"核心动作","object":"操作对象","label":"通用用途类目","evidenceId":1,"confidence":0.0,"equivalent":"","parent":""}'
 export const BLIND_PURPOSE_INSTRUCTIONS = PURPOSE_TASK +
-    '从提供的标题、描述或正文中选出最能证明直接用途的一段，evidenceId 填该段的整数编号。允许跨语言理解，类目用中文，无需复述原文。没有依据时编号和置信度都填 0。' +
+    '从提供的标题、描述或正文中选出最能证明直接用途的一段，evidenceId 填该段的整数编号。允许跨语言理解，类目用中文，无需复述原文。没有依据时编号和置信度都填 0。不要把导航、语言切换或下载按钮所在段落当作用途证据。标题或描述若只是 Download、下载或安装，不能据此定为软件下载。' +
     'equivalent 可提供一个与 label 严格同义的常用别称，parent 只填能直接涵盖 label 的宽泛领域，另一种具体用途不能当父类，独立用途留空。不要把所收录的主题作为上级领域。没有合适值时留空。'
 
 export const PURPOSE_INSTRUCTIONS = EVIDENCE_INSTRUCTIONS +
@@ -77,6 +77,20 @@ export function decidePurpose(raw: unknown, sources: unknown[], names: string[])
     const p = readPurpose(raw, sources)
     if (p === undefined) return undefined
     return p ? localPurposeFallback(p, names) : null
+}
+
+const DOWNLOAD_PURPOSE = /下载|安装包|安装/
+const compactBrand = (s: string) => s.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, '')
+
+/** 软件自己的下载页不是软件园。对象名含站点品牌时，不能把「下载该产品」当成软件下载用途。 */
+export function ownBrandSoftwareDownload(
+    purpose: { label: string; action?: string; object?: string },
+    url: string,
+): boolean {
+    if (!DOWNLOAD_PURPOSE.test(purpose.label)) return false
+    const brand = compactBrand(canonicalizeUrl(url)?.registrableDomain.split('.')[0] ?? '')
+    if (brand.length < 4) return false
+    return compactBrand(purpose.object ?? '').includes(brand)
 }
 
 export function localPurposeFallback(p: Purpose, names: string[]) {

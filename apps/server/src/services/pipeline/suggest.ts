@@ -3,8 +3,8 @@ import { supportsPurpose } from './purpose-match'
 import { AUTO_MOVE_CONFIDENCE, canonicalizeUrl, checkPrivacy, classifyByRules, isPrivacyDomain, matchCategoryFolderGlobally, matchDomainLoose, matchFolderByCodePrefix, normalizeFolderName, rulePathOf, splitCategoryPath, type PrivacyRules } from '@mf/shared'
 import { crawlBudget, guardedFetch, fetchGuardConfigFromEnv } from '../../security/fetch-guard'
 import { bookmarkGate } from '../sensitive/sensitive'
-import { extractPageSnippet } from './crawl'
-import { PURPOSE_REUSE_MIN, readPurpose, localPurposeFallback, isCatchAllFolderName, BLIND_PURPOSE_INSTRUCTIONS, BLIND_PURPOSE_SCHEMA } from './purpose'
+import { extractClassifySnippet } from './classify-snippet'
+import { PURPOSE_REUSE_MIN, readPurpose, localPurposeFallback, isCatchAllFolderName, ownBrandSoftwareDownload, BLIND_PURPOSE_INSTRUCTIONS, BLIND_PURPOSE_SCHEMA } from './purpose'
 import { matchPurposeFolders, suggestionFolders, SUGGEST_TOTAL_MS } from './suggest-folders'
 export { isCatchAllFolderName } from './purpose'
 import { CLASSIFY_PRINCIPLE, userRulesNote } from './classify-prompt'
@@ -58,7 +58,7 @@ async function fetchClassifySnippet(
             .replace(/<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
             .replace(/<[^>]*$/, '')
             .replace(/<\/?(?:a|img)\b[^>]*>/gi, ' ')
-        return extractPageSnippet(html, SUGGEST_SNIPPET_CHARS, url)
+        return extractClassifySnippet(html, SUGGEST_SNIPPET_CHARS, url)
     } catch (err) {
         // D62③失败可观测：降级不报错，但原因进日志（suggest 是增强，失败不阻塞建议本身）
         console.warn('[suggest] snippet fetch failed (degraded to metadata):', String(err).slice(0, 120))
@@ -378,13 +378,56 @@ export const suggestMethods = {
             ),
                     ),
             )
-            const answer = out?.purpose
-            const numbered = !!answer && typeof answer === 'object' && 'evidenceId' in answer
-            const id = numbered ? answer.evidenceId : undefined
-            const passage = typeof id === 'number' && Number.isSafeInteger(id) ? passages[id - 1] : undefined
-            const purpose = numbered
-                ? readPurpose({ ...answer, evidence: passage }, passages)
-                : readPurpose(answer, [title, snippet?.title, snippet?.description, snippet?.text])
+            const readAnswer = (raw: unknown, sourcePassages = passages) => {
+                const numbered = !!raw && typeof raw === 'object' && 'evidenceId' in raw
+                const id = numbered ? (raw as { evidenceId?: unknown }).evidenceId : undefined
+                const passage = typeof id === 'number' && Number.isSafeInteger(id) ? sourcePassages[id - 1] : undefined
+                return numbered
+                    ? readPurpose({ ...(raw as object), evidence: passage }, sourcePassages)
+                    : readPurpose(raw, [title, snippet?.title, snippet?.description, snippet?.text])
+            }
+            let answer = out?.purpose
+            let purpose = readAnswer(answer)
+            if (purpose && ownBrandSoftwareDownload(purpose, url)) {
+                const retryMs = Math.min(SUGGEST_LLM_TIMEOUT_MS, Math.floor(deadline - performance.now()))
+                purpose = null
+                if (retryMs > 0) {
+                    try {
+                        // 下载页标题和描述本身就是安装入口，重试只保留正文，避免再次锁成软件下载。
+                        const bodyEvidence = suggestionEvidence('', snippet ? { title: null, description: null, text: snippet.text } : null)
+                        const retry = await runWithAiTask(
+                            this.store,
+                            { taskKey: `suggest_retry_${Date.now()}`, purpose: 'suggest', itemKeys: [], firstOrganize: false },
+                            () =>
+                                runWithAiCall(() =>
+                                    llm.chatJson<{ purpose?: unknown }>(
+                                        [
+                                            {
+                                                role: 'system',
+                                                content:
+                                                    '你是书签分类助手。' +
+                                                    CLASSIFY_PRINCIPLE + BLIND_PURPOSE_INSTRUCTIONS +
+                                                    '上一轮把下载该软件本身当成了用途。当前页面是这个软件自己的下载或安装页，必须改看它实际提供的能力，不要返回软件下载。' +
+                                                    `只返回 JSON：{${BLIND_PURPOSE_SCHEMA}}。` +
+                                                    userRulesNote(this.store.getOrganizeRules()),
+                                            },
+                                            {
+                                                role: 'user',
+                                                content: `URL: ${url}\nHOST: ${host}\n` + bodyEvidence.lines.join('\n'),
+                                            },
+                                        ],
+                                        { temperature: 0.1, timeoutMs: retryMs },
+                                    ),
+                                ),
+                        )
+                        answer = retry?.purpose
+                        const retried = readAnswer(answer, bodyEvidence.passages)
+                        if (retried && !ownBrandSoftwareDownload(retried, url)) purpose = retried
+                    } catch (err) {
+                        console.warn('[suggest] own-brand download retry failed:', String(err).slice(0, 120))
+                    }
+                }
+            }
             if (purpose !== undefined) {
                 const empty: SuggestResult = {
                     ...base, source: 'none', category: '未分类', confidence: 0, folderId: null,

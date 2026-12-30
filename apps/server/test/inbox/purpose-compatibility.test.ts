@@ -52,6 +52,12 @@ it.each([
     expect(supportsPurpose({ label }, name)).toBe(expected)
 })
 
+it('产品能力用途即使动作是下载，也不能配到资源下载', () => {
+    expect(supportsPurpose({ label: '软件下载', action: '下载' }, '资源下载')).toBe(true)
+    expect(supportsPurpose({ label: '跨设备文件传输', action: '下载安装' }, '资源下载')).toBe(false)
+    expect(supportsPurpose({ label: '跨设备文件传输', action: '下载安装' }, '远程控制')).toBe(true)
+})
+
 it('目录整理不能借主题合并或大类分配将社区变成托管', () => {
     const topics = ['开源社区', '代码托管']
     const result = applyTaxonomy(new Map(topics.map(t => [t, { count: 50, samples: [], subs: new Map() }])), {

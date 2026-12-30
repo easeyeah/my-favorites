@@ -15,7 +15,7 @@ import {
 import { enqueueMirrorMoves } from '../organize/organize'
 import { trackFeatureUsed, trackPlacements } from '../analytics'
 import { recordRuleUsage, runWithAiCall, runWithAiTask } from '../ai-usage'
-import { decidePurpose, PURPOSE_INSTRUCTIONS, PURPOSE_SCHEMA } from './purpose'
+import { decidePurpose, ownBrandSoftwareDownload, PURPOSE_INSTRUCTIONS, PURPOSE_SCHEMA, readPurpose } from './purpose'
 import { CLASSIFY_PRINCIPLE, userRulesNote } from './classify-prompt'
 import { currentUserId, runAsUser } from '../../db/tenancy'
 import { bookmarkGate } from '../sensitive/sensitive'
@@ -303,7 +303,10 @@ export const inboxMethods = {
                 try {
                     for (const [index, item] of pending.entries()) {
                         const row = out.results?.find(r => r?.index === index)
-                        const decision = decidePurpose(row?.purpose, [item.title, summaries[index]], folderNames)
+                        const extracted = readPurpose(row?.purpose, [item.title, summaries[index]])
+                        const decision = extracted && ownBrandSoftwareDownload(extracted, item.url)
+                            ? null
+                            : decidePurpose(row?.purpose, [item.title, summaries[index]], folderNames)
                         const r = decision === undefined && row ? row : {
                             category: decision?.category ?? '', confidence: decision?.confidence ?? 0,
                         }
